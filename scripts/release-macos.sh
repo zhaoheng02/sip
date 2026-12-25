@@ -5,6 +5,9 @@
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 # -- 在 Bash 内恢复所选工具链。系统启动脚本时会移除外层 DYLD 变量。 --
 sip_use_macos_rust() {
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+  export CMAKE_OSX_DEPLOYMENT_TARGET="${CMAKE_OSX_DEPLOYMENT_TARGET:-13.0}"
+  export PATH="$HOME/.nsh/bin:$HOME/.local/bin:$PATH"
   local cargo_path lib_dir
   cargo_path="$(rustup which cargo 2>/dev/null)" || return 0
   [[ "$cargo_path" == /*/bin/cargo ]] || return 0

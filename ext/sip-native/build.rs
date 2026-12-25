@@ -32,6 +32,13 @@ fn main() {
         return;
     }
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR missing"));
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    let min_macos = env::var("MACOSX_DEPLOYMENT_TARGET")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "13.0".to_string());
+    let min_os_flag = format!("-mmacosx-version-min={min_macos}");
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("x86_64") => "x86_64",
         _ => "arm64",
@@ -45,6 +52,7 @@ fn main() {
         .arg("rcs")
         .arg(out_dir.join("libsip_macos_cookies.a"));
     for module in [
+        "macos_ventura_compat",
         "macos_cookies",
         "macos_microphone",
         "macos_pdf",
@@ -57,7 +65,16 @@ fn main() {
         let obj = out_dir.join(format!("{module}.o"));
         println!("cargo:rerun-if-changed={src}");
         let status = Command::new("/usr/bin/clang")
-            .args(["-fobjc-arc", "-arch", arch, "-O2", "-c", &src, "-o"])
+            .args([
+                "-fobjc-arc",
+                &min_os_flag,
+                "-arch",
+                arch,
+                "-O2",
+                "-c",
+                &src,
+                "-o",
+            ])
             .arg(&obj)
             .status()
             .expect("failed to invoke /usr/bin/clang");
@@ -75,6 +92,7 @@ fn main() {
     for framework in [
         "WebKit",
         "AppKit",
+        "QuartzCore",
         "CoreGraphics",
         "Foundation",
         "AVFoundation",

@@ -14,6 +14,8 @@ import tempfile
 from release_api import require
 
 USAGE = "NSMicrophoneUsageDescription"
+MIN_SYS_KEY = "LSMinimumSystemVersion"
+MIN_MACOS = "13.0"
 AUDIO_INPUT = "com.apple.security.device.audio-input"
 DESCRIPTIONS = {
     "zh-CN": "Sip 使用麦克风将你说的话转成助理对话草稿，也用于录制跟读练习。",
@@ -38,6 +40,8 @@ def entitlements(target):
 
 def verify_app(app):
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    require(info.get(MIN_SYS_KEY) == MIN_MACOS, f"最低系统版本应为 {MIN_MACOS}，当前为：{info.get(MIN_SYS_KEY)}")
     for path, expected in usage_files(app):
         require(plistlib.loads(path.read_bytes()).get(USAGE) == expected, f"麦克风用途说明不符：{path}")
     require(entitlements(app).get(AUDIO_INPUT) is True, "Sip.app 缺少麦克风权限")
@@ -45,13 +49,16 @@ def verify_app(app):
 
 
 def sign_app(app, identity):
-    # 先写用途说明。保留 NSH 的其他字段和本地化资源。
+    # 先写用途说明与 macOS 13.0 最低系统基线，清除隔离扩展属性。保留 NSH 的其他字段和本地化资源。
+    subprocess.run(["xattr", "-cr", app], check=False)
     for path, value in usage_files(app):
         path.parent.mkdir(parents=True, exist_ok=True)
         fields = {}
         if path.is_file():
             fields = plistlib.loads(subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", path]))
         fields[USAGE] = value
+        if path.name == "Info.plist":
+            fields[MIN_SYS_KEY] = MIN_MACOS
         path.write_bytes(plistlib.dumps(fields))
 
     # 从内到外签名。仅发布证书启用 Hardened Runtime 和时间戳。

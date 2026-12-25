@@ -32,6 +32,8 @@ done
 
 source "$ROOT_DIR/scripts/release-macos.sh"
 sip_use_macos_rust
+export CARGO_PROFILE_RUNNER_LTO="${CARGO_PROFILE_RUNNER_LTO:-off}"
+export CARGO_PROFILE_RUNNER_CODEGEN_UNITS="${CARGO_PROFILE_RUNNER_CODEGEN_UNITS:-16}"
 python3 -B scripts/check-build-cache.py seed
 echo "▶ 清理可能陈旧的本地 runner 缓存与旧产物..."
 rm -f target/runner/nsh-app-*-macos-app
@@ -128,7 +130,24 @@ fi
 mkdir -p "$HOME/.local/bin"
 ln -sf "$INSTALLED_CLI" "$HOME/.local/bin/sip"
 
+# 同步生成可随时双击安装的 macOS 13 原生 DMG 安装包（含 /Applications 拖拽快捷方式）
+APP_VER="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
+HOST_ARCH="$(uname -m)"
+DIST_DIR="$ROOT_DIR/dist"
+DMG_OUT="$DIST_DIR/Sip-${APP_VER}-macos13-${HOST_ARCH}.dmg"
+DMG_STAGE="$DIST_DIR/.dmg-stage-${HOST_ARCH}"
+rm -rf "$DMG_STAGE" "$DMG_OUT"
+mkdir -p "$DMG_STAGE"
+ditto /Applications/Sip.app "$DMG_STAGE/Sip.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+STAGE_KB="$(du -sk "$DMG_STAGE" | awk '{print $1}')"
+DMG_MB="$((STAGE_KB / 1024 + 96))"
+hdiutil create -size "${DMG_MB}m" -fs HFS+ -volname "Sip" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT" >/dev/null
+rm -rf "$DMG_STAGE"
+xattr -cr /Applications/Sip.app "$DMG_OUT" 2>/dev/null || true
+
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Sip.app
 open /Applications/Sip.app
 echo "✓ 已安装并启动最新 /Applications/Sip.app（SHA-256: ${INSTALLED_SHA}）"
 echo "✓ 已安装 sip CLI：$(readlink "$HOME/.local/bin/sip") -> $HOME/.local/bin/sip（SHA-256: ${INSTALLED_CLI_SHA}）"
+echo "✓ 已生成 macOS 13 原生安装包：$DMG_OUT"

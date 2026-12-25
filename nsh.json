@@ -84,10 +84,10 @@
     }
   },
   "updater": {
-    "github": "joeseesun/sip",
+    "github": "zhaoheng02/sip",
     "publicKey": "fYkd6jSYWSSATKf9swnoylGkVEO5biDGcZ4E6SjXcR0=",
     "channels": {
-      "beta": "https://github.com/joeseesun/sip/releases/download/beta/latest.json"
+      "beta": "https://github.com/zhaoheng02/sip/releases/download/beta/latest.json"
     },
     "packages": {
       "roots": [

@@ -199,8 +199,17 @@ impl SipEngine {
     }
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn sip_macos_install_ventura_compat();
+}
+
 #[native_module("sip-native")]
 fn native(registry: &mut Registry) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        sip_macos_install_ventura_compat();
+    }
     // SubCast 用当前可执行文件隔离解码和 Whisper。子进程不启动 UI。
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--asr-worker")) {
