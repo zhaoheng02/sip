@@ -34,6 +34,8 @@ source "$ROOT_DIR/scripts/release-macos.sh"
 sip_use_macos_rust
 export CARGO_PROFILE_RUNNER_LTO="${CARGO_PROFILE_RUNNER_LTO:-off}"
 export CARGO_PROFILE_RUNNER_CODEGEN_UNITS="${CARGO_PROFILE_RUNNER_CODEGEN_UNITS:-16}"
+export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-off}"
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
 python3 -B scripts/check-build-cache.py seed
 echo "▶ 清理可能陈旧的本地 runner 缓存与旧产物..."
 rm -f target/runner/nsh-app-*-macos-app
