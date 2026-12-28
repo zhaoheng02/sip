@@ -4,13 +4,13 @@
  * [POS]: Native cross-platform WebView cookie bridge in ext/sip-native (WKWebView on macOS, WebView2 on Windows) powering one-click in-app X/Weibo/Jike/Zhihu/Xiaohongshu/Wechat/Reddit/YouTube/Bilibili/TED login without DevTools or Keychain prompts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 fn default_cookie_path() -> String {
     "/".to_string()
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WkCookieItem {
     pub name: String,
@@ -34,6 +34,7 @@ mod ffi {
     unsafe extern "C" {
         fn sip_read_wk_cookies_json() -> *mut c_char;
         fn sip_clear_wk_cookies(domains_csv: *const c_char) -> c_int;
+        fn sip_seed_wk_cookies_json(cookies_json: *const c_char);
         fn sip_wk_fetch_page_json(
             url_cstr: *const c_char,
             js_expr_cstr: *const c_char,
@@ -71,6 +72,14 @@ mod ffi {
             return 0;
         };
         unsafe { sip_clear_wk_cookies(c.as_ptr()) as i32 }
+    }
+
+    pub fn seed_json(json: &str) {
+        if let Ok(c) = CString::new(json) {
+            unsafe {
+                sip_seed_wk_cookies_json(c.as_ptr());
+            }
+        }
     }
 
     pub fn fetch_page_json(url: &str, js_expr: &str, timeout_ms: i32) -> Option<String> {
@@ -369,26 +378,177 @@ pub fn fetch_page_via_wkwebview_with_script(
     serde_json::from_str::<serde_json::Value>(&raw).ok()
 }
 
-pub fn read_all_wk_cookies() -> Vec<WkCookieItem> {
-    let raw = ffi::read_json();
+static LOCAL_COOKIE_STORE: parking_lot::RwLock<Option<std::path::PathBuf>> =
+    parking_lot::RwLock::new(None);
+
+pub fn set_local_cookie_store_path(path: Option<std::path::PathBuf>, seed_webview: bool) {
+    #[cfg(target_os = "macos")]
+    if seed_webview {
+        if let Some(ref p) = path {
+            if let Ok(raw) = std::fs::read_to_string(p) {
+                if !raw.trim().is_empty() {
+                    ffi::seed_json(&raw);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = seed_webview;
+    *LOCAL_COOKIE_STORE.write() = path;
+}
+
+fn load_persisted_local_cookies() -> Vec<WkCookieItem> {
+    let Some(path) = LOCAL_COOKIE_STORE.read().clone() else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
     serde_json::from_str::<Vec<WkCookieItem>>(&raw).unwrap_or_default()
 }
 
-pub fn clear_platform_wk_cookies(platform: &str) -> i32 {
-    match platform {
-        "pinterest" => ffi::clear_domains("pinterest.com"),
-        "x" => ffi::clear_domains("x.com,twitter.com"),
-        "weibo" => ffi::clear_domains("weibo.cn,weibo.com,sina.com.cn"),
-        "jike" => ffi::clear_domains("okjike.com,ruguoapp.com"),
-        "zhihu" => ffi::clear_domains("zhihu.com,zhuanlan.zhihu.com"),
-        "xiaohongshu" => ffi::clear_domains("xiaohongshu.com,www.xiaohongshu.com,edith.xiaohongshu.com"),
-        "youtube" => ffi::clear_domains("youtube.com,google.com"),
-        "bilibili" => ffi::clear_domains("bilibili.com,www.bilibili.com,api.bilibili.com,passport.bilibili.com,space.bilibili.com"),
-        "wechat" => ffi::clear_domains("mp.weixin.qq.com"),
-        "reddit" => ffi::clear_domains("reddit.com,www.reddit.com,old.reddit.com,oauth.reddit.com,accounts.reddit.com"),
-        "ted" => ffi::clear_domains("ted.com,www.ted.com,auth.ted.com,id.ted.com"),
-        _ => 0,
+fn save_persisted_local_cookies(cookies: &[WkCookieItem]) {
+    let Some(path) = LOCAL_COOKIE_STORE.read().clone() else {
+        return;
+    };
+    let Ok(text) = serde_json::to_string(cookies) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
+    let tmp = path.with_extension("json.tmp");
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+        {
+            if f.write_all(text.as_bytes()).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+                return;
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+pub fn read_all_wk_cookies() -> Vec<WkCookieItem> {
+    let raw = ffi::read_json();
+    let live = serde_json::from_str::<Vec<WkCookieItem>>(&raw).unwrap_or_default();
+    let disk = load_persisted_local_cookies();
+    if disk.is_empty() && live.is_empty() {
+        return Vec::new();
+    }
+    if disk.is_empty() {
+        save_persisted_local_cookies(&live);
+        return live;
+    }
+    let now = now_unix_secs();
+    let mut merged: std::collections::BTreeMap<(String, String, String), WkCookieItem> =
+        std::collections::BTreeMap::new();
+    let mut insert_one = |c: WkCookieItem| {
+        if c.name.trim().is_empty() || c.domain.trim().is_empty() {
+            return;
+        }
+        if c.expires > 0 && c.expires <= now {
+            return;
+        }
+        let key = (
+            norm_domain(&c.domain),
+            if c.path.trim().is_empty() {
+                "/".to_string()
+            } else {
+                c.path.trim().to_string()
+            },
+            c.name.trim().to_string(),
+        );
+        merged.insert(key, c);
+    };
+    for c in &disk {
+        insert_one(c.clone());
+    }
+    let mut changed = false;
+    for c in live {
+        let key = (
+            norm_domain(&c.domain),
+            if c.path.trim().is_empty() {
+                "/".to_string()
+            } else {
+                c.path.trim().to_string()
+            },
+            c.name.trim().to_string(),
+        );
+        if c.expires == 0 || c.expires > now {
+            if merged.get(&key) != Some(&c) {
+                changed = true;
+            }
+            merged.insert(key, c);
+        }
+    }
+    let out: Vec<WkCookieItem> = merged.into_values().collect();
+    if changed {
+        save_persisted_local_cookies(&out);
+    }
+    out
+}
+
+fn clear_persisted_domains(csv: &str) -> i32 {
+    let targets: Vec<String> = csv
+        .split(',')
+        .map(norm_domain)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return 0;
+    }
+    let existing = load_persisted_local_cookies();
+    if existing.is_empty() {
+        return 0;
+    }
+    let before = existing.len();
+    let kept: Vec<WkCookieItem> = existing
+        .into_iter()
+        .filter(|c| !targets.iter().any(|t| domain_matches(&c.domain, t)))
+        .collect();
+    let removed = before.saturating_sub(kept.len());
+    if removed > 0 {
+        save_persisted_local_cookies(&kept);
+    }
+    removed as i32
+}
+
+pub fn clear_platform_wk_cookies(platform: &str) -> i32 {
+    let csv = match platform {
+        "pinterest" => "pinterest.com",
+        "x" => "x.com,twitter.com",
+        "weibo" => "weibo.cn,weibo.com,sina.com.cn",
+        "jike" => "okjike.com,ruguoapp.com",
+        "zhihu" => "zhihu.com,zhuanlan.zhihu.com",
+        "xiaohongshu" => "xiaohongshu.com,www.xiaohongshu.com,edith.xiaohongshu.com",
+        "youtube" => "youtube.com,google.com",
+        "bilibili" => "bilibili.com,www.bilibili.com,api.bilibili.com,passport.bilibili.com,space.bilibili.com",
+        "wechat" => "mp.weixin.qq.com",
+        "reddit" => "reddit.com,www.reddit.com,old.reddit.com,oauth.reddit.com,accounts.reddit.com",
+        "ted" => "ted.com,www.ted.com,auth.ted.com,id.ted.com",
+        _ => return 0,
+    };
+    let cleared_wk = ffi::clear_domains(csv).max(0);
+    let cleared_disk = clear_persisted_domains(csv);
+    cleared_wk.max(cleared_disk)
 }
 
 fn norm_domain(domain: &str) -> String {

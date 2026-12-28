@@ -11,6 +11,8 @@ import { mediaPassage,translateTool } from "../store/selection";
 import { parseHighlightColor } from "../utils/textHighlights";
 import { createProgrammaticScrollGuard, isVerticalWheelIntent } from "../utils/scrollFollowIntent";
 import { isUpcomingOrLiveError } from "../utils/subtitlePieces";
+import { isYoutubeBotCheckError } from "../utils/youtubePlayer";
+import { openYouTubeLogin } from "./YouTubeLoginDialog";
 import { ShadowingBar } from "./ShadowingBar";
 import { LookupSentence, wordCardsEnabled } from "./WordCard";
 import { activeThemePalette, SIP_ACCENT, SIP_BACKDROP } from "../utils/tokens";
@@ -557,20 +559,31 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                         </Text>
                       </View>
                     </If>
-                    <SipButton
-                      testID="start-transcription"
-                      label={
-                        failedTranscribeError()
-                          ? "重试识别字幕"
-                          : current().engine==="local"&&!current().installed?"选择识别模型":"开始识别字幕"
-                      }
-                      loadingLabel="正在识别字幕…"
-                      icon={failedTranscribeError() ? RefreshCw : Cpu}
-                      size="md"
-                      variant="primary"
-                      loading={() => startingTranscribe() || Boolean(transcribeTask())}
-                      onPress={()=>start(false)}
-                    />
+                    <View class="flex-row items-center gap-2.5">
+                      <If when={isYoutubeBotCheckError(failedTranscribeError())}>
+                        <SipButton
+                          testID="transcript-youtube-login-btn"
+                          label="登录 YouTube 并重试"
+                          size="md"
+                          variant="primary"
+                          onPress={() => openYouTubeLogin(() => void start(false))}
+                        />
+                      </If>
+                      <SipButton
+                        testID="start-transcription"
+                        label={
+                          failedTranscribeError()
+                            ? "重试识别字幕"
+                            : current().engine==="local"&&!current().installed?"选择识别模型":"开始识别字幕"
+                        }
+                        loadingLabel="正在识别字幕…"
+                        icon={failedTranscribeError() ? RefreshCw : Cpu}
+                        size="md"
+                        variant={isYoutubeBotCheckError(failedTranscribeError()) ? "secondary" : "primary"}
+                        loading={() => startingTranscribe() || Boolean(transcribeTask())}
+                        onPress={()=>start(false)}
+                      />
+                    </View>
                     <View
                       onPress={() => props.setEnginePickerOpen(!props.enginePickerOpen())}
                       role="button"

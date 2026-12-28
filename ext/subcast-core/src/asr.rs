@@ -706,6 +706,10 @@ pub fn reset_cookie_hint() {
     YT_NEEDS_COOKIES.store(false, Ordering::Relaxed);
 }
 
+pub fn prefer_cookies() {
+    YT_NEEDS_COOKIES.store(true, Ordering::Relaxed);
+}
+
 /// Explicit Netscape cookie file path supplied by CLI or settings (never deleted by SubCast).
 pub static YT_COOKIES_FILE: once_cell::sync::Lazy<parking_lot::RwLock<Option<PathBuf>>> =
     once_cell::sync::Lazy::new(|| parking_lot::RwLock::new(None));
@@ -1003,7 +1007,7 @@ where F: Fn(Vec<String>) -> Fut, Fut: std::future::Future<Output = Result<T>> {
             .map_err(|e3| {
                 let m = e3.to_string();
                 if bot_check(&m) { anyhow!("YouTube 仍然要求验证。请在 {browser} 里打开 youtube.com 确认已登录后再试") }
-                else if browser_locked(&m) { anyhow!("YouTube 要求验证「不是机器人」。{browser} 把登录信息加密了，SubCast 读不到，请在 SubCast 里登录 YouTube") }
+                else if browser_locked(&m) { anyhow!("YouTube 要求验证「不是机器人」。{browser} 把登录信息加密了，Sip 读不到，请在 Sip 里登录 YouTube") }
                 else { e3 }
             });
     }
@@ -1012,7 +1016,7 @@ where F: Fn(Vec<String>) -> Fut, Fut: std::future::Future<Output = Result<T>> {
         return Err(anyhow!(YT_SIGN_IN_AGAIN));
     }
     if bot_check(&last_err.to_string()) {
-        return Err(anyhow!("YouTube 要求验证「不是机器人」。请在 SubCast 里登录 YouTube，或在设置中选一个已登录 YouTube 的浏览器再试"));
+        return Err(anyhow!("YouTube 要求验证「不是机器人」。请在 Sip 里登录 YouTube，或在设置中选一个已登录 YouTube 的浏览器再试"));
     }
     Err(last_err)
 }

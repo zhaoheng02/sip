@@ -1511,17 +1511,21 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/media/youtube-auth/status" => {
             let signed_in = state
                 .rt
-                .block_on(tokio::task::spawn_blocking(crate::wk_cookies::youtube_signed_in))
+                .block_on(async {
+                    tokio::task::spawn_blocking(crate::wk_cookies::youtube_signed_in).await
+                })
                 .unwrap_or(false);
             json!({ "signedIn": signed_in })
         }
         "/media/youtube-auth/refresh" => {
             let signed_in = state
                 .rt
-                .block_on(tokio::task::spawn_blocking(crate::wk_cookies::youtube_signed_in))
+                .block_on(async {
+                    tokio::task::spawn_blocking(crate::wk_cookies::youtube_signed_in).await
+                })
                 .unwrap_or(false);
             if signed_in {
-                subcast_core::asr::reset_cookie_hint();
+                subcast_core::asr::prefer_cookies();
                 subcast_core::asr::streams::clear();
             }
             json!({ "ok": true, "signedIn": signed_in })
@@ -1529,9 +1533,12 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/media/youtube-auth/sign-out" => {
             let cleared = state
                 .rt
-                .block_on(tokio::task::spawn_blocking(|| {
-                    crate::wk_cookies::clear_platform_wk_cookies("youtube")
-                }))
+                .block_on(async {
+                    tokio::task::spawn_blocking(|| {
+                        crate::wk_cookies::clear_platform_wk_cookies("youtube")
+                    })
+                    .await
+                })
                 .unwrap_or(0);
             subcast_core::asr::reset_cookie_hint();
             subcast_core::asr::streams::clear();
@@ -1562,7 +1569,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/media/bilibili-auth/sign-out" => {
             state
                 .rt
-                .block_on(tokio::task::spawn_blocking(crate::bilibili::logout))
+                .block_on(async { tokio::task::spawn_blocking(crate::bilibili::logout).await })
                 .unwrap_or_else(|_| json!({ "ok": true, "signedIn": false }))
         }
         "/media/bilibili/search" => {
@@ -1601,7 +1608,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/media/ted-auth/sign-out" => {
             state
                 .rt
-                .block_on(tokio::task::spawn_blocking(crate::ted::logout))
+                .block_on(async { tokio::task::spawn_blocking(crate::ted::logout).await })
                 .unwrap_or_else(|_| json!({ "ok": true, "signedIn": false }))
         }
         "/media/ted/search" => {

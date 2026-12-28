@@ -1660,10 +1660,11 @@ pub(crate) async fn load_briefing(
         let now_ts = chrono::Utc::now().timestamp_millis();
         let req_a = format!("daily-briefing-deep:{now_ts}");
         let req_b = format!("daily-briefing-quick:{now_ts}");
+        let lane_timeout_secs = if resolved.provider.protocol == "cli" { 90 } else { 32 };
 
         let lane_a = async {
             match tokio::time::timeout(
-                std::time::Duration::from_secs(32),
+                std::time::Duration::from_secs(lane_timeout_secs),
                 ops::llm_chat(
                     &state.subcast,
                     &req_a,
@@ -1688,7 +1689,7 @@ pub(crate) async fn load_briefing(
 
         let lane_b = async {
             match tokio::time::timeout(
-                std::time::Duration::from_secs(32),
+                std::time::Duration::from_secs(lane_timeout_secs),
                 ops::llm_chat(
                     &state.subcast,
                     &req_b,

@@ -25,8 +25,8 @@ static BOOL sip_domain_matches_list(NSString *domain, NSArray<NSString *> *targe
 }
 
 char *sip_read_wk_cookies_json(void) {
-    // Must not block main thread waiting on a main-queue async callback
-    if ([NSThread isMainThread]) {
+    // Must not block main thread waiting on a main-queue async callback, and must not wait 3s in headless CLI
+    if ([NSThread isMainThread] || NSApp == nil || ![NSApp isRunning]) {
         return strdup("[]");
     }
 
@@ -73,7 +73,7 @@ char *sip_read_wk_cookies_json(void) {
 }
 
 int sip_clear_wk_cookies(const char *domains_csv) {
-    if (!domains_csv || domains_csv[0] == '\0' || [NSThread isMainThread]) {
+    if (!domains_csv || domains_csv[0] == '\0' || [NSThread isMainThread] || NSApp == nil || ![NSApp isRunning]) {
         return 0;
     }
 
@@ -147,6 +147,59 @@ int sip_clear_wk_cookies(const char *domains_csv) {
         return -1;
     }
     return cookieDeleted + storageDeleted;
+}
+
+void sip_seed_wk_cookies_json(const char *cookies_json) {
+    if (!cookies_json || cookies_json[0] == '\0') {
+        return;
+    }
+    NSString *jsonStr = [NSString stringWithUTF8String:cookies_json];
+    if (!jsonStr || jsonStr.length < 3) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (NSApp == nil) return;
+            NSData *data = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
+            if (!data) return;
+            id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![parsed isKindOfClass:[NSArray class]]) return;
+            WKHTTPCookieStore *cookieStore = [[WKWebsiteDataStore defaultDataStore] httpCookieStore];
+            for (id item in (NSArray *)parsed) {
+                if (![item isKindOfClass:[NSDictionary class]]) continue;
+                NSDictionary *d = (NSDictionary *)item;
+                NSString *name = [d[@"name"] isKindOfClass:[NSString class]] ? d[@"name"] : nil;
+                NSString *val = [d[@"value"] isKindOfClass:[NSString class]] ? d[@"value"] : nil;
+                NSString *domain = [d[@"domain"] isKindOfClass:[NSString class]] ? d[@"domain"] : nil;
+                if (!name.length || !val.length || !domain.length) continue;
+                NSString *path = [d[@"path"] isKindOfClass:[NSString class]] && ((NSString *)d[@"path"]).length > 0
+                    ? d[@"path"]
+                    : @"/";
+                NSMutableDictionary<NSHTTPCookiePropertyKey, id> *props = [NSMutableDictionary dictionaryWithDictionary:@{
+                    NSHTTPCookieName: name,
+                    NSHTTPCookieValue: val,
+                    NSHTTPCookieDomain: domain,
+                    NSHTTPCookiePath: path,
+                }];
+                if ([d[@"secure"] respondsToSelector:@selector(boolValue)] && [d[@"secure"] boolValue]) {
+                    props[NSHTTPCookieSecure] = @"TRUE";
+                }
+                if ([d[@"httpOnly"] respondsToSelector:@selector(boolValue)] && [d[@"httpOnly"] boolValue]) {
+                    props[@"HttpOnly"] = @"TRUE";
+                }
+                if ([d[@"expires"] respondsToSelector:@selector(longLongValue)]) {
+                    long long exp = [d[@"expires"] longLongValue];
+                    if (exp > 0) {
+                        props[NSHTTPCookieExpires] = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)exp];
+                    }
+                }
+                NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:props];
+                if (cookie) {
+                    [cookieStore setCookie:cookie completionHandler:nil];
+                }
+            }
+        }
+    });
 }
 
 void sip_free_cstr(char *ptr) {

@@ -317,6 +317,15 @@ impl SipState {
                     }
                     val
                 }));
+                if !cfg!(test) {
+                    crate::wk_cookies::set_local_cookie_store_path(
+                        Some(arc.data_dir.join("web_cookies.local.json")),
+                        !headless,
+                    );
+                    if crate::wk_cookies::youtube_signed_in() {
+                        subcast_core::asr::prefer_cookies();
+                    }
+                }
                 subcast_core::asr::set_cookie_provider(Box::new(|| {
                     Box::pin(async {
                         tokio::task::spawn_blocking(crate::wk_cookies::write_youtube_temp_cookie_file)
