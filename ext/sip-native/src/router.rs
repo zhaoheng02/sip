@@ -1741,8 +1741,27 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .map(String::from);
+            let target_lang = payload
+                .get("targetLang")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from);
             let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
-            media::start_translate_job(state, id, mode, quality, force)?
+            media::start_translate_job(state, id, mode, quality, target_lang, force)?
+        }
+        "/media/translate-tts" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            let target_lang = payload
+                .get("targetLang")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .rt
+                .block_on(media::translate_episode_tts_lines(&state, id, target_lang, force))?
         }
         "/media/translate-line" => {
             let id = payload

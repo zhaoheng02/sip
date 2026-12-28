@@ -2849,6 +2849,10 @@ pub fn worker_main(args: &[String]) -> i32 {
         };
         use whisper_rs::{DtwMode, DtwModelPreset, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
         let mut ctx_params = WhisperContextParameters::default();
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        {
+            ctx_params.use_gpu(false);
+        }
         let model_low = Path::new(model).file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
         let preset = if model_low.contains("large-v3-turbo") {
             Some(DtwModelPreset::LargeV3Turbo)

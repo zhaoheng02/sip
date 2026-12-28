@@ -928,19 +928,28 @@ export const sipApi = {
     id: string,
     mode: "auto" | "google" | "llm" = "auto",
     force = false,
-    quality?: "fast" | "best"
+    quality?: "fast" | "best",
+    targetLang?: string
   ) =>
     rpc<{ taskId: string; alreadyRunning?: boolean }>("/media/translate", {
       id,
       mode,
       quality,
       force,
+      ...(targetLang ? { targetLang } : {}),
     }),
 
   retranslateLine: (id: string, index: number) =>
-    rpc<{ index: number; text: string; zh: (string | null)[] }>("/media/translate-line", {
+    rpc<{ index: number; text: string; zh: (string | null)[]; zhLang?: string }>("/media/translate-line", {
       id,
       index,
+    }),
+
+  translateEpisodeTtsLines: (id: string, targetLang: string, force = false) =>
+    rpc<{ episodeId: string; lang: string; source: string; lines: string[] }>("/media/translate-tts", {
+      id,
+      targetLang,
+      force,
     }),
 
   translateWalk: (payload: { id: string; title?: string; summary?: string }) =>

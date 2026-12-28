@@ -664,6 +664,7 @@ export interface EpisodeDetail {
   transcript?: Transcript | null;
   zh?: (string | null)[] | null;
   zhEngine?: string | null;
+  zhLang?: string | null;
   guide?: string | null;
   deepArticle?: string | null;
   chat: ChatTurn[];

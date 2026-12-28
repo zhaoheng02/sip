@@ -1948,9 +1948,9 @@ export function startTaskPolling() {
         const task=tasks.find(t=>t.id==="translate:"+openEp && !t.done);
         const before=activeEpisodeDetail();
         if(task && before?.study && task.updatedAt!==prev.find(t=>t.id===task.id)?.updatedAt){
-          void sipApi.study<{zh:EpisodeDetail["zh"];engine:string;revision:string}>(openEp,"translations").then(res=>{
+          void sipApi.study<{zh:EpisodeDetail["zh"];engine:string;lang?:string|null;revision:string}>(openEp,"translations").then(res=>{
             if(selectedEpisodeId()===openEp && before===activeEpisodeDetail() && res.revision===before.study?.revision && res.zh){
-              activeEpisodeDetail.set({...before,zh:res.zh,zhEngine:res.engine});
+              activeEpisodeDetail.set({...before,zh:res.zh,zhEngine:res.engine,zhLang:res.lang??before.zhLang});
             }
           }).catch(()=>{});
         }
@@ -6841,10 +6841,17 @@ export async function translateActiveEpisode(
   mode: "auto" | "google" | "llm" = "auto",
   force = false,
   quality?: "fast" | "best",
-  quiet = false
+  quiet = false,
+  targetLang?: string
 ) {
   try {
-    const res = await sipApi.translateEpisode(episodeId, mode, force, quality);
+    if (force && targetLang) {
+      const cur = activeEpisodeDetail();
+      if (cur && cur.episode.id === episodeId) {
+        activeEpisodeDetail.set({ ...cur, zhLang: targetLang });
+      }
+    }
+    const res = await sipApi.translateEpisode(episodeId, mode, force, quality, targetLang);
     auxiliaryModelHealth.reportSuccess("subtitleTranslate");
     if (!quiet && !res.alreadyRunning) {
       const label =
@@ -6870,7 +6877,7 @@ export async function retranslateEpisodeLine(episodeId: string, index: number) {
     const res = await sipApi.retranslateLine(episodeId, index);
     const cur = activeEpisodeDetail();
     if (cur && cur.episode.id === episodeId) {
-      activeEpisodeDetail.set({ ...cur, zh: res.zh });
+      activeEpisodeDetail.set({ ...cur, zh: res.zh, zhLang: res.zhLang ?? cur.zhLang });
     }
     notify("已重新翻译该句字幕");
   } catch (e) {

@@ -104,7 +104,12 @@ pub async fn action(state: &SipState, p: &Value) -> Result<Value> {
         "translations" => {
             let conn = ctx.db.lock();
             return Ok(
-                json!({"zh":blob(&conn,id,"zh")?,"engine":db::get_blob(&conn,id,"zh-engine")?,"revision":revision(&conn,id)?}),
+                json!({
+                    "zh": blob(&conn, id, "zh")?,
+                    "engine": db::get_blob(&conn, id, "zh-engine")?,
+                    "lang": db::get_blob(&conn, id, "zh-lang")?,
+                    "revision": revision(&conn, id)?
+                }),
             );
         }
         "export" => return export(&ep.title, field("format"), field("text")),

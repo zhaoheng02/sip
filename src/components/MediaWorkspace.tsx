@@ -9,7 +9,18 @@ import { t } from "../utils/i18n";
 import { StudyDialog } from "./StudyDialog";
 import { LookupSentence, wordCardsEnabled, wordCardVisible, type WordSource } from "./WordCard";
 import { listeningSession } from "../store/listening";
-import { timedLines,upNext,pane,editLine,playhead,findTick,finding,loopLine } from "../store/study";
+import {
+  effectiveSubtitleTargetLang,
+  isChineseDominantTranscript,
+  timedLines,
+  upNext,
+  pane,
+  editLine,
+  playhead,
+  findTick,
+  finding,
+  loopLine,
+} from "../store/study";
 import { sipButtonTransition, sipColorTransition, sipIconPressStyle, sipPressStyle } from "../utils/motion";
 import { Popup, popupAnchor, SipPopoverCard } from "./Popup";
 import {
@@ -100,7 +111,8 @@ import {
 import { formatClock, formatDuration, formatRelativeTime } from "../utils/format";
 import { showEpisodeMediaContextMenu } from "../utils/mediaContextMenu";
 import { normalizeSubColor } from "../utils/subtitleColors";
-import { isLiveGap, pieceAt, segmentProgress, wrapCjkLines } from "../utils/subtitlePieces";
+import { isLiveGap, pieceAt, segmentProgress, wrapCjkLines, wrapSubtitleLines } from "../utils/subtitlePieces";
+import { onBeforeTtsStart, sipTts } from "../utils/ttsController";
 import { isCjk } from "../utils/subtitleText";
 import { SubtitleStyleEditor } from "./SubtitleStyleEditor";
 import { openBilibiliLogin } from "./BilibiliLoginDialog";
@@ -309,6 +321,20 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
     return timedLines({ transcript: src.transcript, study: src.study } as Parameters<typeof timedLines>[0]);
   });
   const listening=listeningSession({lines:timed,paused,toggle:togglePlay,seek:seekTo,card:wordCardVisible,native:()=>videoMode()!=="embed" || embedReady(),stopReading:()=>readingStop.update(n=>n+1)});
+  cleanup(
+    onBeforeTtsStart(() => {
+      listening.cancel();
+      if (!paused()) {
+        if (videoMode() === "embed") {
+          paused.set(true);
+          videoBuffering.set(false);
+          sendEmbedCmd({ type: "pause" });
+        } else {
+          togglePlay();
+        }
+      }
+    })
+  );
   const surface=mediaSurface(action=>{
     if(action==="find"){
       if(!activeEpisodeDetail()?.transcript)return;
@@ -755,24 +781,24 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
         });
     }
 
-    // SubCast-style automatic streaming translation when a foreign transcript is ready in bilingual/Chinese mode
+    // Bidirectional automatic streaming translation:
+    // Foreign video -> Chinese bilingual subtitles; Chinese video -> Chinese-English bilingual subtitles
     if (
       det &&
       det.transcript &&
       det.transcript.segments.length > 0 &&
-      subMode() !== "en" &&
       sipSettings().autoTranslateSubtitles !== false &&
       !autoTranslatedIds.has(det.episode.id)
     ) {
+      const origIsZh = isChineseDominantTranscript(det);
+      const skipForSingleTrack =
+        (subMode() === "en" && !origIsZh) || (subMode() === "zh" && origIsZh);
       const hasZh = Boolean(det.zh && det.zh.some((line) => Boolean(line && line.trim())));
-      if (!hasZh) {
-        const sample = det.transcript.segments
-          .slice(0, 12)
-          .map((s) => s.text)
-          .join(" ");
-        const latin = (sample.match(/[A-Za-z]/g) ?? []).length;
-        const cjk = (sample.match(/[\u4e00-\u9fff]/g) ?? []).length;
-        if (latin >= 24 && cjk * 3 < latin) {
+      if (!hasZh && !skipForSingleTrack) {
+        const hasLetters = det.transcript.segments
+          .slice(0, 16)
+          .some((s) => /\p{L}/u.test(s.text));
+        if (hasLetters) {
           autoTranslatedIds.add(det.episode.id);
           void translateActiveEpisode(det.episode.id, "auto", false, undefined, true);
         }
@@ -782,8 +808,12 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
 
   // 节目与朗读只保留一个声源。
   effect(()=>{
-    if(!paused())readingStop.update(n=>n+1);
-    else untracked(()=>persistPosition(true));
+    if(!paused()){
+      readingStop.update(n=>n+1);
+      if(sipTts.ownerId()?.startsWith("media:")) sipTts.stop();
+    } else {
+      untracked(()=>persistPosition(true));
+    }
   });
 
   const locateSubtitle = computed(()=>subtitleAt(timed()));
@@ -816,8 +846,16 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
     const prog = segmentProgress({ start: timedSeg.start, end: timedSeg.end, words: seg.words }, t);
     const origPiece = pieceAt(seg.text, isCjk(seg.text), prog);
     const rawZh = det.zh?.[showIdx] ?? null;
-    const zhPiece = rawZh ? pieceAt(rawZh, true, prog) : null;
-    const wrapped = zhPiece ? wrapCjkLines(zhPiece, mediaFullscreen() ? 22 : 16) : { lines: [], compact: false };
+    const rawZhIsCjk = rawZh ? isCjk(rawZh) : true;
+    const zhPiece = rawZh ? pieceAt(rawZh, rawZhIsCjk, prog) : null;
+    const wrapped = zhPiece
+      ? wrapSubtitleLines(
+          zhPiece,
+          rawZhIsCjk,
+          mediaFullscreen() ? 22 : 16,
+          mediaFullscreen() ? 66 : 46
+        )
+      : { lines: [], compact: false };
     return {
       isLive: idx >= 0,
       inGap: false,
@@ -1218,6 +1256,27 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
     notify("该单集暂无可播放的音频或视频地址", "error");
   }
 
+  function seekSilent(seconds: number) {
+    const dur = duration();
+    const sec = Math.max(0, dur > 0 ? Math.min(dur, seconds) : seconds);
+    currentTime.set(sec);
+    playhead.set(sec);
+    playAnchorSec = sec;
+    const ep = activeEpisodeDetail()?.episode;
+    if (ep?.videoId && videoMode() === "embed" && embedReady()) {
+      sendEmbedCmd({ type: "seek", seconds: sec });
+      if (paused()) sendEmbedCmd({ type: "pause" });
+      return;
+    }
+    if (videoStreamUrl() && videoRef) {
+      videoRef.seek(sec);
+      return;
+    }
+    if (audioPlayer) {
+      audioPlayer.seek(sec);
+    }
+  }
+
   function seekTo(seconds: number) {
     clearHandoffAutoPlayTimer();
     const dur = duration();
@@ -1458,6 +1517,18 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
       (zhFirst() && Boolean(displaySubtitle()?.zh) ? "rgba(255, 255, 255, 0.82)" : "#ffffff");
     const outlineShadow = () =>
       subLook() === "outline" ? "0 1px 4px rgba(0,0,0,0.92), 0 0 8px rgba(0,0,0,0.75)" : undefined;
+    const origIsZh = () => isChineseDominantTranscript(activeEpisodeDetail());
+    const showTransOverlay = () =>
+      Boolean(displaySubtitle()?.zh) &&
+      (subMode() === "bilingual" ||
+        (subMode() === "zh" && !origIsZh()) ||
+        (subMode() === "en" && origIsZh()));
+    const showOrigOverlay = () =>
+      Boolean(displaySubtitle()?.orig) &&
+      (subMode() === "bilingual" ||
+        !displaySubtitle()?.zh ||
+        (subMode() === "zh" && origIsZh()) ||
+        (subMode() === "en" && !origIsZh()));
 
     const renderZhBlock = () => {
       const sub = displaySubtitle();
@@ -1465,7 +1536,42 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
       const baseSz = zhFirst()
         ? (mediaFullscreen() ? subFontSize() + 6 : subFontSize())
         : (mediaFullscreen() ? subFontSize() + 4 : Math.max(12, subFontSize() - 1));
-      const sz = sub.zhCompact ? Math.max(11, baseSz - 2) : baseSz;
+      const rawSz = sub.zhCompact ? Math.max(11, baseSz - 2) : baseSz;
+      const isEnZh = /[A-Za-z]/.test(sub.zh || "");
+      const sz = isEnZh
+        ? resolveEnglishFontSize(rawSz, sipSettings().englishFontSizeOffset, 11, 38)
+        : rawSz;
+      const fam = isEnZh ? activeEnglishFontFamily() : activeFontFamily();
+      const canClickTransWords =
+        isEnZh && wordCardsEnabled() && Boolean(activeEpisodeDetail()?.episode);
+      if (canClickTransWords) {
+        const detail = activeEpisodeDetail()!;
+        const ep = detail.episode;
+        const transWordSrc: WordSource = {
+          sentence: sub.fullZh || sub.zh || "",
+          sentenceZh: sub.segText || undefined,
+          episodeId: ep.id,
+          episodeTitle: ep.title,
+          showTitle: detail.show?.title || ep.showTitle || "",
+          start: sub.start ?? 0,
+          end: sub.end ?? 0,
+        };
+        return (
+          <LookupSentence
+            testID="video-subtitle-trans-words"
+            text={sub.zhLines.join(" ")}
+            source={transWordSrc}
+            selectable={false}
+            fontSize={sz}
+            lineHeight={Math.round(sz * 1.42)}
+            fontWeight="500"
+            family={fam}
+            color={zhHex()}
+            textAlign="center"
+            textShadow={outlineShadow()}
+          />
+        );
+      }
       return (
         <View class="items-center" style={{ pointerEvents: "none" }}>
           <Each of={sub.zhLines}>
@@ -1476,7 +1582,7 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
                   color: zhHex(),
                   fontSize: sz,
                   lineHeight: Math.round(sz * 1.42),
-                  fontFamily: activeFontFamily(),
+                  fontFamily: fam,
                   textShadow: outlineShadow(),
                 }}
               >
@@ -1513,10 +1619,10 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
                   maxWidth: mediaFullscreen() ? 920 : 720,
                 }}
               >
-                <If when={zhFirst() && subMode() !== "en" && Boolean(displaySubtitle()?.zh)}>
+                <If when={zhFirst() && showTransOverlay()}>
                   {renderZhBlock()}
                 </If>
-                <If when={(subMode() !== "zh" || !displaySubtitle()?.zh) && Boolean(displaySubtitle()?.orig)}>
+                <If when={showOrigOverlay()}>
                   {(() => {
                     const origTxt = () => displaySubtitle()?.orig ?? "";
                     const isEn = () => isNonChineseText(origTxt());
@@ -1592,7 +1698,7 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
                     );
                   })()}
                 </If>
-                <If when={!zhFirst() && subMode() !== "en" && Boolean(displaySubtitle()?.zh)}>
+                <If when={!zhFirst() && showTransOverlay()}>
                   {renderZhBlock()}
                 </If>
               </View>
@@ -1790,7 +1896,15 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
                         : "text-[11px] font-medium text-muted-foreground"
                   }
                 >
-                  {narrow()?"字幕":subMode()==="zh"?"中文字幕":subMode()==="en"?"原文字幕":"双语字幕"}
+                  {narrow()
+                    ? "字幕"
+                    : subMode() === "zh"
+                      ? "中文字幕"
+                      : subMode() === "en"
+                        ? isChineseDominantTranscript(det()) && /^en/i.test(effectiveSubtitleTargetLang(det()))
+                          ? "英文字幕"
+                          : "原文字幕"
+                        : "双语字幕"}
                 </Text>
               </View>
 
@@ -2785,6 +2899,7 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
                         enginePickerOpen={enginePickerOpen}
                         setEnginePickerOpen={(v) => enginePickerOpen.set(v)}
                         onSeek={listening.jump}
+                        onSilentSeek={seekSilent}
                         embedded
                       />
                     </View>
@@ -2857,6 +2972,7 @@ export function MediaWorkspace(props: { sidebarInline?: boolean; onToggleNavigat
                 enginePickerOpen={enginePickerOpen}
                 setEnginePickerOpen={(v) => enginePickerOpen.set(v)}
                 onSeek={listening.jump}
+                onSilentSeek={seekSilent}
                 stopReading={readingStop}
                 beforeReading={()=>{listening.cancel();if(!paused()){if(videoMode()==="embed"){paused.set(true);videoBuffering.set(false);sendEmbedCmd({type:"pause"});}else togglePlay();}}}
                 onCollapse={() => panelOpen.set(false)}

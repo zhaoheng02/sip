@@ -53,12 +53,74 @@ const RE_HAS_KANA = /[ぁ-ヿ]/;
 const RE_NON_ALNUM = /[^\p{L}\p{N}]/gu;
 const RE_WS = /\s+/;
 
+export interface SubtitleTargetLangOption {
+  code: string;
+  label: string;
+  shortLabel: string;
+  bilingualLabel: string;
+}
+
+export const SUBTITLE_TARGET_LANGUAGES: SubtitleTargetLangOption[] = [
+  { code: "en", label: "英语 English（学英语推荐）", shortLabel: "英语", bilingualLabel: "中英双语" },
+  { code: "zh-CN", label: "简体中文", shortLabel: "中文", bilingualLabel: "双语中字" },
+  { code: "zh-TW", label: "繁體中文", shortLabel: "繁中", bilingualLabel: "雙語繁中" },
+  { code: "ja", label: "日语 日本語", shortLabel: "日语", bilingualLabel: "双语日语" },
+  { code: "ko", label: "韩语 한국어", shortLabel: "韩语", bilingualLabel: "双语韩语" },
+  { code: "fr", label: "法语 Français", shortLabel: "法语", bilingualLabel: "双语法语" },
+  { code: "de", label: "德语 Deutsch", shortLabel: "德语", bilingualLabel: "双语德语" },
+  { code: "es", label: "西班牙语 Español", shortLabel: "西语", bilingualLabel: "双语西语" },
+  { code: "ru", label: "俄语 Русский", shortLabel: "俄语", bilingualLabel: "双语俄语" },
+  { code: "it", label: "意大利语 Italiano", shortLabel: "意语", bilingualLabel: "双语意语" },
+  { code: "pt", label: "葡萄牙语 Português", shortLabel: "葡语", bilingualLabel: "双语葡语" },
+  { code: "ar", label: "阿拉伯语 العربية", shortLabel: "阿语", bilingualLabel: "双语阿语" },
+];
+
+export function isChineseDominantTranscript(d: EpisodeDetail | null | undefined): boolean {
+  const segs = d?.transcript?.segments ?? [];
+  if (!segs.length) return false;
+  let han = 0;
+  let nonHan = 0;
+  for (const seg of segs.slice(0, 24)) {
+    for (const ch of seg.text) {
+      if (RE_HAS_HAN.test(ch)) han += 1;
+      else if (RE_HAS_LETTER.test(ch) && !RE_HAS_KANA.test(ch)) nonHan += 1;
+    }
+  }
+  return han >= 8 && han >= nonHan;
+}
+
+export function effectiveSubtitleTargetLang(d: EpisodeDetail | null | undefined): string {
+  const explicit = d?.zhLang?.trim();
+  if (explicit) return explicit;
+  const zh = d?.zh;
+  if (zh && zh.length > 0) {
+    const sample = zh.filter((s): s is string => Boolean(s && s.trim())).slice(0, 10).join(" ");
+    if (sample) {
+      const latin = (sample.match(/[A-Za-z]/g) ?? []).length;
+      const han = (sample.match(/[\u3400-\u9fff]/g) ?? []).length;
+      if (latin >= 16 && latin > han * 2) return "en";
+    }
+  }
+  return isChineseDominantTranscript(d) ? "en" : "zh-CN";
+}
+
+export function subtitleTargetOption(code: string): SubtitleTargetLangOption {
+  const low = (code || "").trim().toLowerCase();
+  const found = SUBTITLE_TARGET_LANGUAGES.find(
+    (item) => item.code.toLowerCase() === low || low.startsWith(item.code.toLowerCase() + "-")
+  );
+  return found ?? SUBTITLE_TARGET_LANGUAGES[0];
+}
+
 export function missing(d:EpisodeDetail){
   const result:number[]=[];
   const norm=(v:string)=>v.toLowerCase().replace(RE_NON_ALNUM,"");
+  const target = effectiveSubtitleTargetLang(d);
+  const targetIsZh = /^zh/i.test(target);
   d.transcript?.segments.forEach((s,i)=>{
     const raw=s.text.replace(RE_CUE_NOISE,"").trim();
-    if(!RE_HAS_LETTER.test(raw)||(RE_HAS_HAN.test(raw)&&!RE_HAS_KANA.test(raw)))return;
+    if(!RE_HAS_LETTER.test(raw))return;
+    if(targetIsZh && RE_HAS_HAN.test(raw) && !RE_HAS_KANA.test(raw))return;
     const value=d.zh?.[i]?.trim();
     if(!value || (raw.split(RE_WS).length>=4 && norm(raw)===norm(value)))result.push(i);
   });

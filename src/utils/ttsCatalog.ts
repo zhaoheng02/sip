@@ -65,16 +65,28 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
     docsUrl: "https://learn.microsoft.com/zh-cn/azure/ai-services/speech-service/language-support?tabs=tts",
     docsLabel: "微软神经音色全表",
     voices: [
-      { id: "zh-CN-YunxiNeural", label: "云希（男 · 沉稳播客）" },
-      { id: "zh-CN-XiaoxiaoNeural", label: "晓晓（女 · 自然清晰）" },
-      { id: "zh-CN-YunjianNeural", label: "云健（男 · 纪录片旁白）" },
-      { id: "zh-CN-XiaoyiNeural", label: "晓伊（女 · 温和叙事）" },
-      { id: "zh-CN-YunyangNeural", label: "云扬（男 · 新闻播报）" },
+      { id: "en-US-AvaMultilingualNeural", label: "Ava（英语美音 · 自然女声）" },
+      { id: "en-US-AndrewMultilingualNeural", label: "Andrew（英语美音 · 磁性男声）" },
+      { id: "en-GB-SoniaNeural", label: "Sonia（英语英音 · 知性女声）" },
+      { id: "en-GB-RyanNeural", label: "Ryan（英语英音 · 沉稳男声）" },
+      { id: "en-US-AriaNeural", label: "Aria（英语美音 · 清亮女声）" },
+      { id: "zh-CN-XiaoxiaoNeural", label: "晓晓（中文女声 · 自然清晰）" },
+      { id: "zh-CN-YunxiNeural", label: "云希（中文男声 · 沉稳播客）" },
+      { id: "zh-CN-YunjianNeural", label: "云健（中文男声 · 纪录片旁白）" },
+      { id: "zh-CN-XiaoyiNeural", label: "晓伊（中文女声 · 温和叙事）" },
+      { id: "zh-CN-YunyangNeural", label: "云扬（中文男声 · 新闻播报）" },
       { id: "zh-HK-HiuGaaiNeural", label: "晓佳（粤语女声）" },
-      { id: "zh-TW-HsiaoChenNeural", label: "晓臻（台湾女声）" },
-      { id: "en-US-AndrewMultilingualNeural", label: "Andrew（多语 · 英文男声）" },
-      { id: "en-US-AvaMultilingualNeural", label: "Ava（多语 · 英文女声）" },
-      { id: "en-US-AriaNeural", label: "Aria（英文女声）" },
+      { id: "zh-TW-HsiaoChenNeural", label: "晓臻（繁中台湾女声）" },
+      { id: "ja-JP-NanamiNeural", label: "七海 Nanami（日语女声）" },
+      { id: "ja-JP-KeitaNeural", label: "圭太 Keita（日语男声）" },
+      { id: "ko-KR-SunHiNeural", label: "善姬 SunHi（韩语女声）" },
+      { id: "fr-FR-DeniseNeural", label: "Denise（法语女声）" },
+      { id: "de-DE-KatjaNeural", label: "Katja（德语女声）" },
+      { id: "es-ES-ElviraNeural", label: "Elvira（西班牙语女声）" },
+      { id: "ru-RU-SvetlanaNeural", label: "Svetlana（俄语女声）" },
+      { id: "it-IT-ElsaNeural", label: "Elsa（意大利语女声）" },
+      { id: "pt-BR-FranciscaNeural", label: "Francisca（葡萄牙语女声）" },
+      { id: "ar-SA-ZariyahNeural", label: "Zariyah（阿拉伯语女声）" },
     ],
   },
   doubao: {
@@ -264,6 +276,52 @@ const ENGLISH_VOICE_IDS = new Set([
   "21m00Tcm4TlvDq8ikWAM",
 ]);
 
+export interface MediaVoicePreset {
+  id: string;
+  targetLang: string;
+  voice: string;
+  label: string;
+  shortLabel: string;
+}
+
+export const MEDIA_VOICE_PRESETS: MediaVoicePreset[] = [
+  { id: "en-us-f", targetLang: "en", voice: "en-US-AvaMultilingualNeural", label: "英语（美音女声 · Ava）", shortLabel: "英语美音" },
+  { id: "en-us-m", targetLang: "en", voice: "en-US-AndrewMultilingualNeural", label: "英语（美音男声 · Andrew）", shortLabel: "英语男声" },
+  { id: "en-gb-f", targetLang: "en", voice: "en-GB-SoniaNeural", label: "英语（英音女声 · Sonia）", shortLabel: "英语英音" },
+  { id: "en-gb-m", targetLang: "en", voice: "en-GB-RyanNeural", label: "英语（英音男声 · Ryan）", shortLabel: "英音男声" },
+  { id: "zh-cn-f", targetLang: "zh-CN", voice: "zh-CN-XiaoxiaoNeural", label: "中文（普通话女声 · 晓晓）", shortLabel: "中文女声" },
+  { id: "zh-cn-m", targetLang: "zh-CN", voice: "zh-CN-YunxiNeural", label: "中文（普通话男声 · 云希）", shortLabel: "中文男声" },
+  { id: "zh-hk-f", targetLang: "zh-TW", voice: "zh-HK-HiuGaaiNeural", label: "粤语（晓佳女声）", shortLabel: "粤语" },
+  { id: "ja-jp-f", targetLang: "ja", voice: "ja-JP-NanamiNeural", label: "日语（七海 Nanami）", shortLabel: "日语" },
+  { id: "ko-kr-f", targetLang: "ko", voice: "ko-KR-SunHiNeural", label: "韩语（善姬 SunHi）", shortLabel: "韩语" },
+  { id: "fr-fr-f", targetLang: "fr", voice: "fr-FR-DeniseNeural", label: "法语（Denise）", shortLabel: "法语" },
+  { id: "de-de-f", targetLang: "de", voice: "de-DE-KatjaNeural", label: "德语（Katja）", shortLabel: "德语" },
+  { id: "es-es-f", targetLang: "es", voice: "es-ES-ElviraNeural", label: "西班牙语（Elvira）", shortLabel: "西班牙语" },
+  { id: "ru-ru-f", targetLang: "ru", voice: "ru-RU-SvetlanaNeural", label: "俄语（Svetlana）", shortLabel: "俄语" },
+  { id: "it-it-f", targetLang: "it", voice: "it-IT-ElsaNeural", label: "意大利语（Elsa）", shortLabel: "意大利语" },
+  { id: "pt-br-f", targetLang: "pt", voice: "pt-BR-FranciscaNeural", label: "葡萄牙语（Francisca）", shortLabel: "葡萄牙语" },
+  { id: "ar-sa-f", targetLang: "ar", voice: "ar-SA-ZariyahNeural", label: "阿拉伯语（Zariyah）", shortLabel: "阿拉伯语" },
+];
+
+export function defaultEdgeVoiceForLang(langCode: string): string {
+  const low = (langCode || "").trim().toLowerCase();
+  if (low.startsWith("en-gb")) return "en-GB-SoniaNeural";
+  if (low.startsWith("en")) return "en-US-AvaMultilingualNeural";
+  if (low.startsWith("zh-hk") || low === "yue") return "zh-HK-HiuGaaiNeural";
+  if (low.startsWith("zh-tw")) return "zh-TW-HsiaoChenNeural";
+  if (low.startsWith("zh")) return "zh-CN-XiaoxiaoNeural";
+  if (low.startsWith("ja")) return "ja-JP-NanamiNeural";
+  if (low.startsWith("ko")) return "ko-KR-SunHiNeural";
+  if (low.startsWith("fr")) return "fr-FR-DeniseNeural";
+  if (low.startsWith("de")) return "de-DE-KatjaNeural";
+  if (low.startsWith("es")) return "es-ES-ElviraNeural";
+  if (low.startsWith("ru")) return "ru-RU-SvetlanaNeural";
+  if (low.startsWith("it")) return "it-IT-ElsaNeural";
+  if (low.startsWith("pt")) return "pt-BR-FranciscaNeural";
+  if (low.startsWith("ar")) return "ar-SA-ZariyahNeural";
+  return "en-US-AvaMultilingualNeural";
+}
+
 export function ttsPreviewTextForVoice(engine: string, voice: string): string {
   const v = voice.trim();
   if (
@@ -272,6 +330,15 @@ export function ttsPreviewTextForVoice(engine: string, voice: string): string {
   ) {
     return TTS_PREVIEW_EN;
   }
+  if (/^ja[-_]/i.test(v)) return "こんにちは、Sip の音声プレビューへようこそ。";
+  if (/^ko[-_]/i.test(v)) return "안녕하세요, Sip 다국어 음성 미리듣기입니다.";
+  if (/^fr[-_]/i.test(v)) return "Bonjour, bienvenue sur Sip pour apprendre les langues.";
+  if (/^de[-_]/i.test(v)) return "Hallo, willkommen bei Sip zum Sprachenlernen.";
+  if (/^es[-_]/i.test(v)) return "Hola, bienvenido a Sip para practicar idiomas.";
+  if (/^ru[-_]/i.test(v)) return "Здравствуйте, добро пожаловать в голосовой режим Sip.";
+  if (/^it[-_]/i.test(v)) return "Ciao, benvenuto su Sip per ascoltare in qualsiasi lingua.";
+  if (/^pt[-_]/i.test(v)) return "Olá, bem-vindo ao Sip para ouvir em qualquer idioma.";
+  if (/^ar[-_]/i.test(v)) return "مرحباً بك في Sip للاستماع بأي لغة.";
   return TTS_PREVIEW_ZH;
 }
 

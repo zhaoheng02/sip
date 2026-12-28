@@ -569,7 +569,7 @@ pub fn resolve_episode_id(state: &SipState, episode_id: &str) -> Result<String> 
 }
 
 pub fn get_episode_detail(state: &SipState, episode_id: &str) -> Result<Value> {
-    let (mut episode, transcript, zh_lines, zh_engine, guide, deep_article, chat, show, previous, study, local_meta, is_favorite) = {
+    let (mut episode, transcript, zh_lines, zh_engine, zh_lang, guide, deep_article, chat, show, previous, study, local_meta, is_favorite) = {
         let conn = state.subcast.db.lock();
         let episode = db::get_episode_resolved(&conn, episode_id)?
             .ok_or_else(|| anyhow!("单集不存在：{episode_id}"))?;
@@ -578,6 +578,7 @@ pub fn get_episode_detail(state: &SipState, episode_id: &str) -> Result<Value> {
         let zh_lines: Option<Vec<Option<String>>> = db::get_blob(&conn, eid, "zh")?
             .and_then(|raw| serde_json::from_str(&raw).ok());
         let zh_engine = db::get_blob(&conn, eid, "zh-engine")?;
+        let zh_lang = db::get_blob(&conn, eid, "zh-lang")?;
         let guide = db::get_blob(&conn, eid, "summary")?;
         let deep_article = db::get_blob(&conn, eid, "qiaomu-deep")?
             .or_else(|| db::get_blob(&conn, eid, "article").ok().flatten());
@@ -598,7 +599,7 @@ pub fn get_episode_detail(state: &SipState, episode_id: &str) -> Result<Value> {
             [eid],
             |r| r.get(0),
         )?;
-        (episode, transcript, zh_lines, zh_engine, guide, deep_article, chat, show, previous, study, local_meta, is_favorite)
+        (episode, transcript, zh_lines, zh_engine, zh_lang, guide, deep_article, chat, show, previous, study, local_meta, is_favorite)
     };
     if episode.origin == "local" || episode.guid.starts_with("local:") {
         if episode.video_id.is_none() {
@@ -626,6 +627,7 @@ pub fn get_episode_detail(state: &SipState, episode_id: &str) -> Result<Value> {
         "transcript": transcript,
         "zh": zh_lines,
         "zhEngine": zh_engine,
+        "zhLang": zh_lang,
         "guide": guide,
         "deepArticle": deep_article,
         "chat": chat,
@@ -1392,6 +1394,7 @@ pub fn start_translate_job(
     episode_id: String,
     mode: String,
     quality: Option<String>,
+    target_lang: Option<String>,
     force: bool,
 ) -> Result<Value> {
     let episode_id = resolve_episode_id(&state, &episode_id)?;
@@ -1430,6 +1433,11 @@ pub fn start_translate_job(
             kind: "translate".to_string(),
         };
         let m = if mode.trim().is_empty() { "auto" } else { mode.trim() };
+        let req_target = target_lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto");
         let res = ai::translate_episode(
             &state_bg.subcast,
             &episode_id,
@@ -1437,7 +1445,7 @@ pub fn start_translate_job(
             quality.as_deref(),
             None,
             None,
-            "zh-CN",
+            req_target,
             force,
             true,
             &sink,
@@ -1491,23 +1499,25 @@ pub async fn retranslate_line(state:&SipState,id:&str,index:usize)->Result<Value
 
 pub async fn translate_selected(state:&SipState,id:&str,ids:Vec<usize>)->Result<Value>{
     let ctx=&state.subcast;
-    let (ep,t,version)={
+    let (ep,t,version,saved_lang)={
         let conn=ctx.db.lock();
         let ep=db::get_episode_resolved(&conn,id)?.ok_or_else(||anyhow!("单集不存在"))?;
         let t=db::get_transcript(&conn,&ep.id)?.ok_or_else(||anyhow!("该单集尚无字幕"))?;
         let version=crate::study::revision(&conn,&ep.id)?;
-        (ep,t,version)
+        let saved_lang=db::get_blob(&conn,&ep.id,"zh-lang")?;
+        (ep,t,version,saved_lang)
     };
     let id = ep.id.as_str();
     if ids.is_empty()||ids.len()>16||ids.iter().any(|&i|i>=t.segments.len())||ids.windows(2).any(|w|w[0]>=w[1]){
         return Err(anyhow!("请重新选择字幕"))
     }
+    let effective_target = ai::infer_target_lang(&t.segments, saved_lang.as_deref());
     let resolved=settings::resolve_translate_provider(ctx,None,None);
     let map=if let Some(r)=resolved.as_ref().filter(|r|settings::provider_ready(r)){
-        ai::translate_batch(ctx,r,&t.segments,&ai::Batch{ids:ids.clone()},&ep.title,ep.show_title.as_deref().unwrap_or_default(),None,"zh-CN",true,&NoopSink).await?
+        ai::translate_batch(ctx,r,&t.segments,&ai::Batch{ids:ids.clone()},&ep.title,ep.show_title.as_deref().unwrap_or_default(),None,&effective_target,true,&NoopSink).await?
     }else{
         let texts=ids.iter().map(|&i|t.segments[i].text.clone()).collect::<Vec<_>>();
-        ids.iter().copied().zip(ops::translate_texts(ctx,&texts,Some("zh-CN")).await?).collect()
+        ids.iter().copied().zip(ops::translate_texts(ctx,&texts,Some(&effective_target)).await?).collect()
     };
     let mut conn=ctx.db.lock();
     let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1522,8 +1532,160 @@ pub async fn translate_selected(state:&SipState,id:&str,ids:Vec<usize>)->Result<
     }
     if count==0{return Err(anyhow!("没有收到译文"))}
     db::set_blob(&tx,id,"zh",&serde_json::to_string(&items)?)?;
+    db::set_blob(&tx,id,"zh-lang",&effective_target)?;
     tx.commit()?;
-    Ok(json!({"index":ids[0],"text":items[ids[0]],"zh":items,"count":count}))
+    Ok(json!({"index":ids[0],"text":items[ids[0]],"zh":items,"zhLang":effective_target,"count":count}))
+}
+
+fn segments_appear_in_target_lang(segments: &[subcast_core::model::Segment], norm_target: &str) -> bool {
+    let mut han = 0usize;
+    let mut latin = 0usize;
+    let mut kana = 0usize;
+    let mut hangul = 0usize;
+    let mut cyrillic = 0usize;
+    for s in segments.iter().take(24) {
+        for ch in s.text.chars() {
+            if ('\u{4e00}'..='\u{9fff}').contains(&ch) {
+                han += 1;
+            } else if ch.is_ascii_alphabetic() {
+                latin += 1;
+            } else if ('\u{3040}'..='\u{30ff}').contains(&ch) {
+                kana += 1;
+            } else if ('\u{ac00}'..='\u{d7af}').contains(&ch) {
+                hangul += 1;
+            } else if ('\u{0400}'..='\u{04ff}').contains(&ch) {
+                cyrillic += 1;
+            }
+        }
+    }
+    match norm_target {
+        "zh-CN" | "zh-TW" => han >= 8 && han * 2 >= latin && kana * 2 < han,
+        "en" => latin >= 20 && han * 4 < latin && kana == 0 && hangul == 0 && cyrillic == 0,
+        "ja" => kana >= 6,
+        "ko" => hangul >= 6,
+        "ru" => cyrillic >= 10,
+        _ => false,
+    }
+}
+
+/// Fast multi-language subtitle line resolver for voice playback / dubbing in ANY language.
+/// Reuses original transcript or active bilingual track when matching, otherwise translates in fast batches and caches in SQLite.
+pub async fn translate_episode_tts_lines(
+    state: &SipState,
+    episode_id: &str,
+    target_lang: &str,
+    force: bool,
+) -> Result<Value> {
+    let eid = resolve_episode_id(state, episode_id)?;
+    let (t, existing_zh, existing_zh_lang, cached_tts) = {
+        let conn = state.subcast.db.lock();
+        let t = db::get_transcript(&conn, &eid)?.ok_or_else(|| anyhow!("该视频暂无字幕，请先识别字幕"))?;
+        let norm = ai::normalize_target_lang_code(target_lang);
+        let eff = if norm == "auto" { ai::infer_target_lang(&t.segments, None) } else { norm };
+        let zh: Option<Vec<Option<String>>> = db::get_blob(&conn, &eid, "zh")?
+            .and_then(|s| serde_json::from_str(&s).ok());
+        let zh_lang = db::get_blob(&conn, &eid, "zh-lang")?;
+        let cache_key = format!("tts-lines:{eff}");
+        let cached: Option<Vec<String>> = db::get_blob(&conn, &eid, &cache_key)?
+            .and_then(|s| serde_json::from_str(&s).ok());
+        (t, zh, zh_lang, cached)
+    };
+    let norm = {
+        let n = ai::normalize_target_lang_code(target_lang);
+        if n == "auto" { ai::infer_target_lang(&t.segments, None) } else { n }
+    };
+    let seg_len = t.segments.len();
+    let orig_lines: Vec<String> = t.segments.iter().map(|s| s.text.trim().to_string()).collect();
+
+    if !force && segments_appear_in_target_lang(&t.segments, &norm) {
+        return Ok(json!({
+            "episodeId": eid,
+            "lang": norm,
+            "source": "original",
+            "lines": orig_lines,
+        }));
+    }
+
+    let default_bilingual_target = ai::infer_target_lang(&t.segments, None);
+    let zh_matches_target = match existing_zh_lang.as_deref() {
+        Some(saved) => ai::normalize_target_lang_code(saved).eq_ignore_ascii_case(&norm),
+        None => norm == "zh-CN" && default_bilingual_target == "zh-CN",
+    };
+
+    if !force && zh_matches_target {
+        if let Some(ref zh_vec) = existing_zh {
+            if zh_vec.len() == seg_len {
+                let filled_count = zh_vec.iter().filter(|x| x.as_deref().is_some_and(|s| !s.trim().is_empty())).count();
+                if filled_count * 10 >= seg_len * 8 {
+                    let lines: Vec<String> = zh_vec
+                        .iter()
+                        .enumerate()
+                        .map(|(i, opt)| {
+                            opt.as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| orig_lines[i].clone())
+                        })
+                        .collect();
+                    return Ok(json!({
+                        "episodeId": eid,
+                        "lang": norm,
+                        "source": "bilingual",
+                        "lines": lines,
+                    }));
+                }
+            }
+        }
+    }
+
+    if !force {
+        if let Some(cached) = cached_tts.filter(|v| v.len() == seg_len && v.iter().any(|s| !s.trim().is_empty())) {
+            return Ok(json!({
+                "episodeId": eid,
+                "lang": norm,
+                "source": "cache",
+                "lines": cached,
+            }));
+        }
+    }
+
+    let mut translated_lines: Vec<String> = Vec::with_capacity(seg_len);
+    for chunk in orig_lines.chunks(36) {
+        let chunk_vec = chunk.to_vec();
+        let got = ops::translate_texts(&state.subcast, &chunk_vec, Some(&norm)).await?;
+        for (i, src) in chunk_vec.iter().enumerate() {
+            let line = got
+                .get(i)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| src.clone());
+            translated_lines.push(line);
+        }
+    }
+
+    {
+        let conn = state.subcast.db.lock();
+        let cache_key = format!("tts-lines:{norm}");
+        let _ = db::set_blob(&conn, &eid, &cache_key, &serde_json::to_string(&translated_lines)?);
+        // Also populate main bilingual track if empty or targeting the episode's primary bilingual target
+        let has_any_zh = existing_zh
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|x| x.as_deref().is_some_and(|s| !s.trim().is_empty())));
+        if !has_any_zh && norm.eq_ignore_ascii_case(&default_bilingual_target) {
+            let as_opts: Vec<Option<String>> = translated_lines.iter().cloned().map(Some).collect();
+            let _ = db::set_blob(&conn, &eid, "zh", &serde_json::to_string(&as_opts)?);
+            let _ = db::set_blob(&conn, &eid, "zh-engine", "google");
+            let _ = db::set_blob(&conn, &eid, "zh-lang", &norm);
+        }
+    }
+
+    Ok(json!({
+        "episodeId": eid,
+        "lang": norm,
+        "source": "translated",
+        "lines": translated_lines,
+    }))
 }
 
 pub async fn generate_episode_article(

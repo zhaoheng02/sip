@@ -176,6 +176,7 @@ export interface MediaCompanionPanelProps {
   enginePickerOpen: () => boolean;
   setEnginePickerOpen: (v: boolean) => void;
   onSeek: (sec: number) => void;
+  onSilentSeek?: (sec: number) => void;
   onCollapse: () => void;
   stopReading:()=>number;
   beforeReading:()=>void;
@@ -1750,6 +1751,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
           enginePickerOpen={props.enginePickerOpen}
           setEnginePickerOpen={props.setEnginePickerOpen}
           onSeek={props.onSeek}
+          onSilentSeek={props.onSilentSeek}
         />
       </If>
 

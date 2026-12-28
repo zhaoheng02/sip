@@ -90,6 +90,39 @@ export function wrapCjkLines(
   };
 }
 
+/** Balanced 1- or 2-line display wrapping for both CJK and word-spaced Latin/multilingual subtitles. */
+export function wrapSubtitleLines(
+  text: string,
+  cjk: boolean,
+  maxCjk = 16,
+  maxLatin = 48
+): { lines: string[]; compact: boolean } {
+  if (cjk) return wrapCjkLines(text, maxCjk);
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return { lines: [], compact: false };
+  if (clean.length <= maxLatin) return { lines: [clean], compact: false };
+  const words = clean.split(" ");
+  if (words.length <= 1) return { lines: [clean], compact: clean.length > maxLatin * 1.4 };
+  const half = clean.length / 2;
+  let bestIdx = 1;
+  let bestDiff = Infinity;
+  let acc = 0;
+  for (let i = 0; i < words.length - 1; i++) {
+    acc += (i > 0 ? 1 : 0) + words[i].length;
+    const diff = Math.abs(acc - half);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i + 1;
+    }
+  }
+  const line1 = words.slice(0, bestIdx).join(" ");
+  const line2 = words.slice(bestIdx).join(" ");
+  return {
+    lines: [line1, line2].filter(Boolean),
+    compact: clean.length > maxLatin * 2,
+  };
+}
+
 /** Reading progress [0, 1] within a segment at playback time `t`, preferring word-level timestamps. */
 export function segmentProgress(
   seg: { start: number; end: number; words?: WordTiming[] | null },
