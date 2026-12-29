@@ -384,12 +384,21 @@ fn is_valid_youtube_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate: f64) -> Option<String> {
+fn build_youtube_embed_html(
+    video_id: &str,
+    start_sec: u64,
+    autoplay: bool,
+    rate: f64,
+    init_muted: bool,
+) -> Option<String> {
     if !is_valid_youtube_id(video_id) {
         return None;
     }
     let clamped_rate = if rate.is_finite() { rate.clamp(0.5, 2.0) } else { 1.0 };
     let auto_str = if autoplay { "1" } else { "0" };
+    let mute_num = if init_muted { "1" } else { "0" };
+    let init_vol = if init_muted { 0 } else { 100 };
+    let init_muted_js = if init_muted { "true" } else { "false" };
     Some(format!(
         r#"<!doctype html>
 <html lang="zh-CN">
@@ -424,8 +433,10 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
   var readyTimer = null;
   var autoplayTimer = null;
   var desiredRate = RATE;
-  var desiredVol = 100;
-  var desiredMuted = false;
+  var desiredVol = {init_vol};
+  var desiredMuted = {init_muted_js};
+  var seekGuardUntil = 0;
+  var seekTarget = 0;
 
   function post(payload) {{
     try {{
@@ -439,6 +450,7 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
     try {{
       if (player && typeof player.setOption === "function") {{
         player.setOption("captions", "track", {{}});
+        player.setOption("cc", "track", {{}});
       }}
       if (player && typeof player.unloadModule === "function") {{
         player.unloadModule("captions");
@@ -487,6 +499,7 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
       modestbranding: "1",
       cc_load_policy: "0",
       iv_load_policy: "3",
+      mute: "{mute_num}",
       autoplay: AUTOPLAY ? "1" : "0",
       start: String(Math.max(0, Math.floor(START_SEC))),
       origin: origin,
@@ -524,13 +537,19 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
           pollTimer = setInterval(function() {{
             if (disposed || !player || !ready) return;
             try {{
+              hideCaptions();
               var ct = player.getCurrentTime();
               var d = Number(player.getDuration()) || 0;
+              if (Date.now() < seekGuardUntil && Math.abs(ct - seekTarget) > 1.5) return;
               if (typeof ct === "number" && isFinite(ct) && (started || ct > 0)) {{
                 post({{ type: "time", currentTime: ct, duration: d }});
               }}
             }} catch (_) {{}}
-          }}, 250);
+          }}, 200);
+        }},
+        onApiChange: function() {{
+          if (disposed) return;
+          hideCaptions();
         }},
         onStateChange: function(e) {{
           if (disposed) return;
@@ -600,6 +619,8 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
         case "seek":
           var sec = Math.max(0, Number(cmd.seconds) || 0);
           START_SEC = sec;
+          seekTarget = sec;
+          seekGuardUntil = Date.now() + 650;
           player.seekTo(sec, true);
           break;
         case "setRate":
@@ -965,7 +986,8 @@ async fn handle_conn(
             let rate = parse_query_param(query, "rate")
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(1.0);
-            if let Some(html) = build_youtube_embed_html(&vid, start, autoplay, rate) {
+            let init_muted = parse_query_param(query, "muted").as_deref() == Some("1");
+            if let Some(html) = build_youtube_embed_html(&vid, start, autoplay, rate, init_muted) {
                 return write_bytes_response(
                     &mut stream,
                     "200 OK",
@@ -1627,14 +1649,16 @@ mod tests {
 
     #[test]
     fn youtube_embed_html_validates_id_and_enforces_referrer_policy() {
-        assert!(build_youtube_embed_html("bad", 0, true, 1.0).is_none());
-        assert!(build_youtube_embed_html("dQw4w9WgXc;", 0, true, 1.0).is_none());
-        let html = build_youtube_embed_html("dQw4w9WgXcQ", 42, true, 1.5).expect("valid id");
+        assert!(build_youtube_embed_html("bad", 0, true, 1.0, false).is_none());
+        assert!(build_youtube_embed_html("dQw4w9WgXc;", 0, true, 1.0, false).is_none());
+        let html = build_youtube_embed_html("dQw4w9WgXcQ", 42, true, 1.5, true).expect("valid id");
         assert!(html.contains(r#"<meta name="referrer" content="strict-origin-when-cross-origin" />"#));
         assert!(html.contains(r#"iframe.referrerPolicy = "strict-origin-when-cross-origin";"#));
         assert!(html.contains("https://www.youtube-nocookie.com"));
         assert!(html.contains("window.__sipYtCmd"));
         assert!(html.contains(r#"controls: "0""#));
+        assert!(html.contains(r#"mute: "1""#));
+        assert!(html.contains("onApiChange"));
         assert!(html.contains(r#"id="yt-shield""#));
         assert!(html.contains("surface-click"));
         assert!(html.contains("START_SEC = 42"));

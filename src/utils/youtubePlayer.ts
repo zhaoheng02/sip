@@ -59,24 +59,28 @@ export function buildYoutubeEmbedUrl(
   videoId: string,
   startSec: number,
   autoplay: boolean,
-  rate: number
+  rate: number,
+  initMuted = false
 ): string {
   const cleanBase = toLocalhostUrl(baseUrl).replace(/\/+$/, "");
   const clampedStart = Math.max(0, Math.floor(Number.isFinite(startSec) ? startSec : 0));
   const clampedRate = Math.min(2, Math.max(0.5, Number.isFinite(rate) ? rate : 1));
-  return `${cleanBase}/yt-embed?v=${encodeURIComponent(videoId)}&start=${clampedStart}&autoplay=${autoplay ? "1" : "0"}&rate=${clampedRate}`;
+  return `${cleanBase}/yt-embed?v=${encodeURIComponent(videoId)}&start=${clampedStart}&autoplay=${autoplay ? "1" : "0"}&rate=${clampedRate}${initMuted ? "&muted=1" : ""}`;
 }
 
 export function buildYoutubeEmbedHtml(
   videoId: string,
   startSec: number,
   autoplay = true,
-  rate = 1
+  rate = 1,
+  initMuted = false
 ): string {
   const safeId = isValidYoutubeId(videoId) ? videoId : "";
   const clampedStart = Math.max(0, Math.floor(Number.isFinite(startSec) ? startSec : 0));
   const clampedRate = Math.min(2, Math.max(0.5, Number.isFinite(rate) ? rate : 1));
   const autoNum = autoplay ? 1 : 0;
+  const initVol = initMuted ? 0 : 100;
+  const muteStr = initMuted ? "1" : "0";
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -110,8 +114,10 @@ export function buildYoutubeEmbedHtml(
   var readyTimer = null;
   var autoplayTimer = null;
   var desiredRate = RATE;
-  var desiredVol = 100;
-  var desiredMuted = false;
+  var desiredVol = ${initVol};
+  var desiredMuted = ${initMuted ? "true" : "false"};
+  var seekGuardUntil = 0;
+  var seekTarget = 0;
 
   function post(payload) {
     try {
@@ -125,6 +131,7 @@ export function buildYoutubeEmbedHtml(
     try {
       if (player && typeof player.setOption === "function") {
         player.setOption("captions", "track", {});
+        player.setOption("cc", "track", {});
       }
       if (player && typeof player.unloadModule === "function") {
         player.unloadModule("captions");
@@ -173,6 +180,7 @@ export function buildYoutubeEmbedHtml(
       modestbranding: "1",
       cc_load_policy: "0",
       iv_load_policy: "3",
+      mute: "${muteStr}",
       autoplay: AUTOPLAY ? "1" : "0",
       start: String(Math.max(0, Math.floor(START_SEC))),
       origin: origin,
@@ -214,13 +222,19 @@ export function buildYoutubeEmbedHtml(
           pollTimer = setInterval(function() {
             if (disposed || !player || !ready) return;
             try {
+              hideCaptions();
               var ct = player.getCurrentTime();
               var d = Number(player.getDuration()) || 0;
+              if (Date.now() < seekGuardUntil && Math.abs(ct - seekTarget) > 1.5) return;
               if (typeof ct === "number" && isFinite(ct) && (started || ct > 0)) {
                 post({ type: "time", currentTime: ct, duration: d });
               }
             } catch (_) {}
-          }, 250);
+          }, 200);
+        },
+        onApiChange: function() {
+          if (disposed) return;
+          hideCaptions();
         },
         onStateChange: function(e) {
           if (disposed) return;
@@ -290,6 +304,8 @@ export function buildYoutubeEmbedHtml(
         case "seek":
           var sec = Math.max(0, Number(cmd.seconds) || 0);
           START_SEC = sec;
+          seekTarget = sec;
+          seekGuardUntil = Date.now() + 650;
           player.seekTo(sec, true);
           break;
         case "setRate":

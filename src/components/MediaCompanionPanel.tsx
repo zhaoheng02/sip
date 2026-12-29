@@ -157,6 +157,7 @@ import { MediaTranscriptBody } from "./MediaTranscriptBody";
 import { SipAiCraftStage } from "./SipAiCraftStage";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipSpinner } from "./SipArt";
+import type { MediaVoicePreset } from "../utils/ttsCatalog";
 import { SipButton } from "./SipButton";
 import { SipSegmentedControl } from "./SipChrome";
 import { SipSwitch } from "./SipMotion";
@@ -176,7 +177,7 @@ export interface MediaCompanionPanelProps {
   enginePickerOpen: () => boolean;
   setEnginePickerOpen: (v: boolean) => void;
   onSeek: (sec: number) => void;
-  onSilentSeek?: (sec: number) => void;
+  onSelectAudioTrack?: (preset: MediaVoicePreset | null) => void;
   onCollapse: () => void;
   stopReading:()=>number;
   beforeReading:()=>void;
@@ -1751,7 +1752,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
           enginePickerOpen={props.enginePickerOpen}
           setEnginePickerOpen={props.setEnginePickerOpen}
           onSeek={props.onSeek}
-          onSilentSeek={props.onSilentSeek}
+          onSelectAudioTrack={props.onSelectAudioTrack}
         />
       </If>
 

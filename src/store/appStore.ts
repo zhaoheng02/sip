@@ -595,6 +595,7 @@ export interface CompanionTypographyPrefs {
   subtitleZhColor: string;
   subtitleOrigColor: string;
   subtitleLook: "box" | "outline";
+  subtitleMaskMode: "standard" | "tall" | "off";
   cardExportDir: string;
 }
 
@@ -652,6 +653,10 @@ export const companionPrefs = computed<CompanionTypographyPrefs>(() => {
     subtitleZhColor: typeof sub.sipSubtitleZhColor === "string" ? sub.sipSubtitleZhColor : "",
     subtitleOrigColor: typeof sub.sipSubtitleOrigColor === "string" ? sub.sipSubtitleOrigColor : "",
     subtitleLook: sub.sipSubtitleLook === "outline" ? "outline" : "box",
+    subtitleMaskMode:
+      sub.sipSubtitleMaskMode === "tall" || sub.sipSubtitleMaskMode === "off"
+        ? sub.sipSubtitleMaskMode
+        : "standard",
     cardExportDir: typeof sub.sipCardExportDir === "string" ? sub.sipCardExportDir : "",
   };
 });
@@ -694,6 +699,7 @@ export async function updateCompanionPrefs(patch: Partial<CompanionTypographyPre
   if (patch.subtitleZhColor !== undefined) nextSub.sipSubtitleZhColor = patch.subtitleZhColor;
   if (patch.subtitleOrigColor !== undefined) nextSub.sipSubtitleOrigColor = patch.subtitleOrigColor;
   if (patch.subtitleLook !== undefined) nextSub.sipSubtitleLook = patch.subtitleLook;
+  if (patch.subtitleMaskMode !== undefined) nextSub.sipSubtitleMaskMode = patch.subtitleMaskMode;
   if (patch.cardExportDir !== undefined) nextSub.sipCardExportDir = patch.cardExportDir;
 
   if (u) {

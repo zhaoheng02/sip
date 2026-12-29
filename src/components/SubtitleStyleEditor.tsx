@@ -13,7 +13,11 @@ import {
   updateSipTypography,
   resetTypographyScope,
 } from "../store/appStore";
-import { playhead } from "../store/study";
+import {
+  effectiveSubtitleTargetLang,
+  isChineseDominantTranscript,
+  playhead,
+} from "../store/study";
 import {
   isDarkHex,
   matchSubScenePreset,
@@ -59,8 +63,11 @@ export function SubtitleStyleEditor(props: { compact?: boolean }) {
     (s().subtitleOrder === "zh-first" ? "#cbd5e1" : "#ffffff")
   );
   const look = computed<"box" | "outline">(() => cp().subtitleLook ?? "box");
+  const maskMode = computed<"standard" | "tall" | "off">(() => cp().subtitleMaskMode ?? "standard");
   const order = computed<"zh-first" | "orig-first">(() => s().subtitleOrder ?? "zh-first");
   const mode = computed<"bilingual" | "zh" | "en">(() => s().subtitleMode ?? "bilingual");
+  const origIsZh = computed(() => isChineseDominantTranscript(activeEpisodeDetail()));
+  const targetIsEn = computed(() => /^en/i.test(effectiveSubtitleTargetLang(activeEpisodeDetail())));
   const fontSize = computed(() => s().subtitleFontSize || 15);
   const activeScene = computed(() =>
     matchSubScenePreset({
@@ -342,6 +349,48 @@ export function SubtitleStyleEditor(props: { compact?: boolean }) {
 
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5">
+            <Ico icon={Layers} size={12} class="text-muted-foreground" />
+            <Text class="text-[12px] text-muted-foreground">扣除原片硬字</Text>
+          </View>
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
+            <Each
+              of={[
+                { id: "standard" as const, label: "标准扣除" },
+                { id: "tall" as const, label: "加高扣除" },
+                { id: "off" as const, label: "不遮罩" },
+              ]}
+            >
+              {(opt) => {
+                const active = () => maskMode() === opt().id;
+                return (
+                  <View
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    onPress={() => void updateCompanionPrefs({ subtitleMaskMode: opt().id })}
+                    class={
+                      active()
+                        ? "rounded-md bg-card border border-border px-2 py-1 active:opacity-75"
+                        : "rounded-md border border-transparent px-2 py-1 hover:opacity-85 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11px] font-medium text-foreground"
+                          : "text-[11px] text-muted-foreground"
+                      }
+                    >
+                      {opt().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-1.5">
             <Ico icon={ArrowUpDown} size={12} class="text-muted-foreground" />
             <Text class="text-[12px] text-muted-foreground">语序与语言</Text>
           </View>
@@ -351,7 +400,10 @@ export function SubtitleStyleEditor(props: { compact?: boolean }) {
                 of={[
                   { id: "bilingual" as const, label: "双语" },
                   { id: "zh" as const, label: "中文" },
-                  { id: "en" as const, label: "原文" },
+                  {
+                    id: "en" as const,
+                    label: origIsZh() && targetIsEn() ? "英文" : "英文/原文",
+                  },
                 ]}
               >
                 {(opt) => {
@@ -360,7 +412,12 @@ export function SubtitleStyleEditor(props: { compact?: boolean }) {
                     <View
                       role="button"
                       style={{ cursor: "pointer" }}
-                      onPress={() => void updateSipTypography({ subtitleMode: opt().id })}
+                      onPress={() =>
+                        void updateSipTypography({
+                          subtitleMode: opt().id,
+                          videoSubtitleOverlay: true,
+                        })
+                      }
                       class={
                         active()
                           ? "rounded-md bg-card border border-border px-2 py-0.5 active:opacity-75"
@@ -384,7 +441,15 @@ export function SubtitleStyleEditor(props: { compact?: boolean }) {
             <SipButton
               size="xs"
               variant="secondary"
-              label={() => (order() === "zh-first" ? "中→原" : "原→中")}
+              label={() =>
+                origIsZh() && targetIsEn()
+                  ? order() === "zh-first"
+                    ? "英→中"
+                    : "中→英"
+                  : order() === "zh-first"
+                    ? "译→原"
+                    : "原→译"
+              }
               onPress={() =>
                 void updateSipTypography({
                   subtitleOrder: order() === "zh-first" ? "orig-first" : "zh-first",

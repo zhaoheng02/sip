@@ -34,16 +34,13 @@ import {
   SUBTITLE_TARGET_LANGUAGES,
   subtitleTargetOption,
 } from "../store/study";
-import { sipApi } from "../api/client";
 import {
-  defaultEdgeVoiceForLang,
   MEDIA_VOICE_PRESETS,
   type MediaVoicePreset,
 } from "../utils/ttsCatalog";
-import { sipTts } from "../utils/ttsController";
+import { dubPreparing, mediaAudioTrack } from "../store/mediaDubbing";
 import {Search,ChevronUp,ChevronDown,X} from "./Icons";
 import {
-  activeEpisodeDetail,
   activeTasks,
   cancelTranslateEpisode,
   fetchOfficialTranscript,
@@ -83,15 +80,10 @@ import {
   Ico,
   ImageIcon,
   Languages,
-  Pause,
   PenLine,
-  Play,
   RefreshCw,
   RotateCcw,
-  SkipBack,
-  SkipForward,
   SlidersHorizontal,
-  Square,
   Subtitles,
   Volume2,
 } from "./Icons";
@@ -107,7 +99,7 @@ export interface MediaTranscriptBodyProps {
   enginePickerOpen: () => boolean;
   setEnginePickerOpen: (v: boolean) => void;
   onSeek: (sec: number) => void;
-  onSilentSeek?: (sec: number) => void;
+  onSelectAudioTrack?: (preset: MediaVoicePreset | null) => void;
   embedded?: boolean;
   onRegisterSelectForTest?: (fn: (idx: number, text: string, bounds?: Bounds | null) => void) => void;
 }
@@ -223,175 +215,15 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   const langMenuAnchor = popupAnchor();
   const voiceMenuOpen = signal(false);
   const voiceMenuAnchor = popupAnchor();
-  const activeVoicePreset = signal<MediaVoicePreset>(MEDIA_VOICE_PRESETS[0]);
-  const preparingVoiceLang = signal<string | null>(null);
-  const speakingLineKey = signal<string | null>(null);
-  const ttsLinesCache = new Map<string, string[]>();
 
   const origIsZh = computed(() => isChineseDominantTranscript(props.detail()));
   const targetLangCode = computed(() => effectiveSubtitleTargetLang(props.detail()));
   const targetLangInfo = computed(() => subtitleTargetOption(targetLangCode()));
 
-  const mediaVoiceOwnerId = () => `media:${props.detail().episode.id}`;
-  const isEpisodeVoiceActive = computed(() => {
-    if (sipTts.ownerId() !== mediaVoiceOwnerId()) return false;
-    const st = sipTts.state();
-    return st === "loading" || st === "playing" || st === "paused";
-  });
-  const isEpisodeVoicePlaying = computed(
-    () => sipTts.ownerId() === mediaVoiceOwnerId() && sipTts.state() === "playing"
-  );
-  const isEpisodeVoiceLoading = computed(
-    () =>
-      Boolean(preparingVoiceLang()) ||
-      (sipTts.ownerId() === mediaVoiceOwnerId() && sipTts.state() === "loading")
-  );
-
   function closeToolbarMenus() {
     moreMenuOpen.set(false);
     langMenuOpen.set(false);
     voiceMenuOpen.set(false);
-  }
-
-  async function resolveVoiceLinesForLang(targetLang: string): Promise<string[]> {
-    const d = props.detail();
-    const epId = d.episode.id;
-    const segs = d.transcript?.segments ?? [];
-    if (!segs.length) return [];
-    const low = targetLang.trim().toLowerCase();
-    const origZh = isChineseDominantTranscript(d);
-    const rawOrigLang = (d.transcript?.language || "").trim().toLowerCase();
-    if ((low.startsWith("zh") && origZh) || (rawOrigLang && (rawOrigLang === low || rawOrigLang.startsWith(low + "-")))) {
-      return segs.map((s) => s.text);
-    }
-    const curTarget = effectiveSubtitleTargetLang(d).toLowerCase();
-    const zh = d.zh;
-    const hasCompleteZh =
-      Boolean(zh) &&
-      zh!.length >= segs.length &&
-      zh!.filter((s) => Boolean(s && s.trim())).length >= Math.floor(segs.length * 0.85);
-    if (hasCompleteZh && (curTarget === low || (curTarget.startsWith("zh") && low.startsWith("zh")))) {
-      return segs.map((s, i) => (zh?.[i]?.trim() ? zh[i]!.trim() : s.text));
-    }
-    const cacheKey = `${epId}::${low}`;
-    const cached = ttsLinesCache.get(cacheKey);
-    if (cached && cached.length === segs.length) return cached;
-    const res = await sipApi.translateEpisodeTtsLines(epId, targetLang, false);
-    const lines = segs.map((s, i) => (res.lines[i]?.trim() ? res.lines[i]!.trim() : s.text));
-    ttsLinesCache.set(cacheKey, lines);
-    const cur = activeEpisodeDetail();
-    if (
-      cur &&
-      cur.episode.id === epId &&
-      (!cur.zh || !cur.zh.some((x) => Boolean(x && x.trim()))) &&
-      (curTarget === low || (curTarget.startsWith("zh") && low.startsWith("zh")))
-    ) {
-      activeEpisodeDetail.set({
-        ...cur,
-        zh: lines,
-        zhEngine: res.source || "google",
-        zhLang: res.lang || targetLang,
-      });
-    }
-    return lines;
-  }
-
-  async function startEpisodeVoicePlayback(preset: MediaVoicePreset, fromIndex?: number) {
-    const d = props.detail();
-    const segs = d.transcript?.segments ?? [];
-    if (!segs.length) return;
-    closeToolbarMenus();
-    activeVoicePreset.set(preset);
-    const startIdx = Math.max(
-      0,
-      Math.min(
-        segs.length - 1,
-        fromIndex ??
-          (isEpisodeVoiceActive()
-            ? sipTts.index()
-            : props.activeSegmentIndex() >= 0
-              ? props.activeSegmentIndex()
-              : 0)
-      )
-    );
-    preparingVoiceLang.set(preset.label);
-    try {
-      const lines = await resolveVoiceLinesForLang(preset.targetLang);
-      if (!lines.length || props.detail().episode.id !== d.episode.id) return;
-      follow.set(true);
-      focusLine(startIdx, true);
-      props.onSilentSeek?.(timeAt(segs[startIdx].start));
-      sipTts.start({
-        ownerId: `media:${d.episode.id}`,
-        items: lines.map((text, idx) => ({ text, id: `${d.episode.id}:${idx}` })),
-        index: startIdx,
-        rate: sipTts.rate(),
-        profile: {
-          engine: "edge",
-          voice: preset.voice,
-          protocol: "edge",
-        },
-        nowPlaying: {
-          title: d.episode.title,
-          subtitle: preset.label,
-        },
-        callbacks: {
-          onSegment: (_item, idx) => {
-            if (props.detail().episode.id !== d.episode.id) return;
-            const seg = props.detail().transcript?.segments[idx];
-            focusLine(idx, true);
-            if (seg) props.onSilentSeek?.(timeAt(seg.start));
-          },
-        },
-      });
-    } catch (e) {
-      notify(`语音转译播放失败：${String(e)}`, "error");
-    } finally {
-      preparingVoiceLang.set(null);
-    }
-  }
-
-  async function speakSingleSentence(
-    idx: number,
-    text: string,
-    langCode: string,
-    voiceOverride?: string
-  ) {
-    const clean = text.trim();
-    if (!clean) return;
-    const key = `${idx}:${langCode}`;
-    const ownerId = `media-line:${props.detail().episode.id}:${key}`;
-    if (sipTts.ownerId() === ownerId && (sipTts.state() === "playing" || sipTts.state() === "loading")) {
-      sipTts.stop();
-      speakingLineKey.set(null);
-      return;
-    }
-    speakingLineKey.set(key);
-    const seg = props.detail().transcript?.segments[idx];
-    if (seg) props.onSilentSeek?.(timeAt(seg.start));
-    sipTts.start({
-      ownerId,
-      items: [{ text: clean, id: key }],
-      index: 0,
-      selectionOnly: true,
-      rate: sipTts.rate(),
-      profile: {
-        engine: "edge",
-        voice: voiceOverride || defaultEdgeVoiceForLang(langCode),
-        protocol: "edge",
-      },
-      callbacks: {
-        onClearHighlight: () => {
-          if (speakingLineKey() === key) speakingLineKey.set(null);
-        },
-      },
-    });
-  }
-
-  function cycleVoiceRate() {
-    const cur = sipTts.rate();
-    const next = cur < 0.95 ? 1.0 : cur < 1.15 ? 1.2 : cur < 1.35 ? 0.8 : 1.0;
-    sipTts.setRate(next);
   }
 
   async function copyAllTranscript() {
@@ -757,51 +589,6 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                 </If>
                 <If when={isFocused()}>
                   <View class="flex-row flex-wrap items-center gap-1 pt-0.5">
-                    <If when={/[A-Za-z]/.test(seg().text) || /[A-Za-z]/.test(zhLine() || "")}>
-                      <SipButton
-                        size="xs"
-                        variant="ghost"
-                        icon={Volume2}
-                        testID={"speak-en-" + idx()}
-                        label={() =>
-                          speakingLineKey() === `${idx()}:en` &&
-                          sipTts.ownerId()?.startsWith("media-line:")
-                            ? "停止英文"
-                            : "读英文"
-                        }
-                        onPress={() => {
-                          const enTxt = /[A-Za-z]/.test(seg().text) && !isChineseDominantTranscript(det())
-                            ? seg().text
-                            : /[A-Za-z]/.test(zhLine() || "")
-                              ? zhLine() || ""
-                              : seg().text;
-                          void speakSingleSentence(idx(), enTxt, "en");
-                        }}
-                      />
-                    </If>
-                    <If when={/[\u3400-\u9fff]/.test(seg().text) || (Boolean(zhLine()) && !/^en/i.test(targetLangCode()))}>
-                      <SipButton
-                        size="xs"
-                        variant="ghost"
-                        icon={Volume2}
-                        testID={"speak-other-" + idx()}
-                        label={() => {
-                          const isOrigZh = /[\u3400-\u9fff]/.test(seg().text);
-                          const lCode = isOrigZh ? "zh-CN" : targetLangCode();
-                          const active =
-                            speakingLineKey() === `${idx()}:${lCode}` &&
-                            sipTts.ownerId()?.startsWith("media-line:");
-                          const short = isOrigZh ? "中文" : targetLangInfo().shortLabel;
-                          return active ? `停止${short}` : `读${short}`;
-                        }}
-                        onPress={() => {
-                          const isOrigZh = /[\u3400-\u9fff]/.test(seg().text);
-                          const txt = isOrigZh ? seg().text : zhLine() || seg().text;
-                          const lCode = isOrigZh ? "zh-CN" : targetLangCode();
-                          void speakSingleSentence(idx(), txt, lCode);
-                        }}
-                      />
-                    </If>
                     <SipButton size="xs" variant="ghost" testID={"loop-"+idx()} label={()=>loopLine()===idx()?"取消循环":"单句循环"}
                       onPress={()=>{if(loopLine()===idx()){loopLine.set(null);return;}shadowMode.set(false);loopLine.set(idx());props.onSeek(timeAt(seg().start));}}/>
                     <SipButton size="xs" variant="ghost" label="校订" testID={"edit-"+idx()} onPress={()=>{editLine.set(idx());pane.set("校订");}}/>
@@ -1054,33 +841,31 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                     }}
                   />
                 </View>
-                <View ref={voiceMenuAnchor.ref}>
-                  <SipButton
-                    size="xs"
-                    icon={Volume2}
-                    label={() =>
-                      isEpisodeVoiceActive()
-                        ? activeVoicePreset().shortLabel
-                        : "多语语音"
-                    }
-                    variant={() =>
-                      isEpisodeVoiceActive()
-                        ? "accent"
-                        : voiceMenuOpen()
-                          ? "secondary"
-                          : "ghost"
-                    }
-                    loading={isEpisodeVoiceLoading}
-                    loadingLabel="转译中"
-                    testID="sub-voice-dub"
-                    tooltip="用任意语言语音朗读/配音播放全集"
-                    onPress={() => {
-                      const next = !voiceMenuOpen();
-                      closeToolbarMenus();
-                      voiceMenuOpen.set(next);
-                    }}
-                  />
-                </View>
+                <If when={Boolean(props.onSelectAudioTrack)}>
+                  <View ref={voiceMenuAnchor.ref}>
+                    <SipButton
+                      size="xs"
+                      icon={Volume2}
+                      label={() => mediaAudioTrack()?.shortLabel || "原声音轨"}
+                      variant={() =>
+                        mediaAudioTrack()
+                          ? "accent"
+                          : voiceMenuOpen()
+                            ? "secondary"
+                            : "ghost"
+                      }
+                      loading={dubPreparing}
+                      loadingLabel="准备音轨"
+                      testID="sub-voice-dub"
+                      tooltip="切换播放器音轨（原声 / 英语 / 12 国语言同步配音）"
+                      onPress={() => {
+                        const next = !voiceMenuOpen();
+                        closeToolbarMenus();
+                        voiceMenuOpen.set(next);
+                      }}
+                    />
+                  </View>
+                </If>
               </View>
               <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
                 <SipButton
@@ -1226,41 +1011,54 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   </SipPopoverCard>
                 </Popup>
               </If>
-              <If when={voiceMenuOpen()}>
+              <If when={voiceMenuOpen() && Boolean(props.onSelectAudioTrack)}>
                 <Popup anchor={voiceMenuAnchor} align="start" close={() => voiceMenuOpen.set(false)}>
                   <SipPopoverCard testID="sub-voice-menu" style={{ width: 264, maxHeight: 400 }} class="p-1.5 gap-0.5">
-                    <View class="px-2.5 py-1.5 border-b border-border/60 mb-0.5 flex-row items-center justify-between">
-                      <View class="gap-0.5">
-                        <Text class="text-[11.5px] font-semibold text-foreground">
-                          任意语言语音播放（12 种语言）
-                        </Text>
-                        <Text class="text-[10.5px] text-muted-foreground">
-                          自动转译并逐句同步画面与高亮字幕
-                        </Text>
-                      </View>
-                      <If when={isEpisodeVoiceActive()}>
-                        <SipButton
-                          size="xs"
-                          variant="ghost"
-                          label="停止"
-                          onPress={() => {
-                            voiceMenuOpen.set(false);
-                            sipTts.stop(mediaVoiceOwnerId());
-                          }}
-                        />
+                    <View class="px-2.5 py-1.5 border-b border-border/60 mb-0.5">
+                      <Text class="text-[11.5px] font-semibold text-foreground">
+                        视频播放音轨（深度同步）
+                      </Text>
+                      <Text class="text-[10.5px] text-muted-foreground">
+                        切换后视频正常连续播放，原音自动静音
+                      </Text>
+                    </View>
+                    <View
+                      role="button"
+                      testID="sub-voice-original"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
+                      onPress={() => {
+                        voiceMenuOpen.set(false);
+                        props.onSelectAudioTrack?.(null);
+                      }}
+                    >
+                      <Text
+                        class={
+                          !mediaAudioTrack()
+                            ? "text-[12px] font-medium text-sip-accent flex-1"
+                            : "text-[12px] text-foreground flex-1"
+                        }
+                      >
+                        原声（视频原音）
+                      </Text>
+                      <If when={!mediaAudioTrack()}>
+                        <Ico icon={Check} size={13} class="text-sip-accent" />
                       </If>
                     </View>
+                    <View class="h-px bg-border/60 my-0.5" />
                     <Each of={MEDIA_VOICE_PRESETS}>
                       {(preset) => {
-                        const isCur = () =>
-                          isEpisodeVoiceActive() && activeVoicePreset().id === preset().id;
+                        const isCur = () => mediaAudioTrack()?.id === preset().id;
                         return (
                           <View
                             role="button"
                             testID={`sub-voice-${preset().id}`}
                             style={{ cursor: "pointer" }}
                             class="flex-row items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
-                            onPress={() => void startEpisodeVoicePlayback(preset())}
+                            onPress={() => {
+                              voiceMenuOpen.set(false);
+                              props.onSelectAudioTrack?.(preset());
+                            }}
                           >
                             <View class="flex-row items-center gap-2 flex-1 min-w-0">
                               <Ico
@@ -1460,93 +1258,6 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
               <SipButton size="xs" label="" icon={ChevronUp} variant="ghost" tooltip="上一处匹配" accessibilityLabel="上一处匹配" disabled={() => results().length <= 1} onPress={()=>step(-1)}/>
               <SipButton size="xs" label="" icon={ChevronDown} testID="sub-next" variant="ghost" tooltip="下一处匹配" accessibilityLabel="下一处匹配" disabled={() => results().length <= 1} onPress={()=>step(1)}/>
               <SipButton size="xs" label="" icon={X} testID="sub-close" variant="ghost" tooltip="关闭搜索" accessibilityLabel="关闭搜索" onPress={()=>finding.set(false)}/>
-            </View>
-          </If>
-
-          {/* Active Multi-Language Voice Playback Control Strip */}
-          <If when={Boolean(preparingVoiceLang()) || isEpisodeVoiceActive()}>
-            <View
-              testID="media-voice-dub-bar"
-              class="mx-2.5 mb-1 px-2.5 py-1.5 rounded-xl border border-sip-dot/30 bg-sip-dot/[0.06] dark:bg-sip-dot/[0.12] flex-row items-center justify-between gap-2"
-              style={{ flexShrink: 0 }}
-            >
-              <View
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center gap-1.5 flex-1 min-w-0"
-                onPress={() => {
-                  closeToolbarMenus();
-                  voiceMenuOpen.set(true);
-                }}
-              >
-                <If
-                  when={isEpisodeVoiceLoading()}
-                  else={<Ico icon={Volume2} size={13} class="text-sip-accent" />}
-                >
-                  <SipSpinner size={12} color={SIP_ACCENT.mark} />
-                </If>
-                <Text class="text-[11.5px] font-medium text-sip-accent line-clamp-1">
-                  {preparingVoiceLang()
-                    ? `正在转译 ${preparingVoiceLang()}…`
-                    : `${activeVoicePreset().label}`}
-                </Text>
-                <If when={!preparingVoiceLang() && sipTts.items().length > 0}>
-                  <Text
-                    class="text-[11px] font-mono text-muted-foreground"
-                    style={{ fontVariant: ["tabular-nums"] }}
-                  >
-                    {`${sipTts.index() + 1}/${sipTts.items().length}`}
-                  </Text>
-                </If>
-              </View>
-              <If when={!preparingVoiceLang()}>
-                <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
-                  <SipButton
-                    size="xs"
-                    variant="ghost"
-                    icon={SkipBack}
-                    label=""
-                    tooltip="上一句"
-                    onPress={() => {
-                      const idx = Math.max(0, sipTts.index() - 1);
-                      sipTts.seek(idx);
-                    }}
-                  />
-                  <SipButton
-                    size="xs"
-                    variant="secondary"
-                    icon={isEpisodeVoicePlaying() ? Pause : Play}
-                    label={isEpisodeVoicePlaying() ? "暂停" : "播放"}
-                    onPress={() => sipTts.toggle()}
-                  />
-                  <SipButton
-                    size="xs"
-                    variant="ghost"
-                    icon={SkipForward}
-                    label=""
-                    tooltip="下一句"
-                    onPress={() => {
-                      const total = sipTts.items().length;
-                      if (sipTts.index() + 1 < total) sipTts.seek(sipTts.index() + 1);
-                    }}
-                  />
-                  <SipButton
-                    size="xs"
-                    variant="ghost"
-                    label={() => `${Number(sipTts.rate().toFixed(1))}x`}
-                    tooltip="切换语音语速"
-                    onPress={cycleVoiceRate}
-                  />
-                  <SipButton
-                    size="xs"
-                    variant="ghost"
-                    icon={Square}
-                    label=""
-                    tooltip="退出语音配音"
-                    onPress={() => sipTts.stop(mediaVoiceOwnerId())}
-                  />
-                </View>
-              </If>
             </View>
           </If>
 
