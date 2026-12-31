@@ -23,6 +23,7 @@ export type DiscoverSearchScope =
   | "wechat"
   | "bilibili"
   | "youtube"
+  | "podcast"
   | "ted"
   | "pinterest"
   | "reddit"
@@ -70,6 +71,9 @@ export const SCOPE_PREFIX_MAP: Record<string, DiscoverSearchScope> = {
   "b站:": "bilibili",
   "yt:": "youtube",
   "youtube:": "youtube",
+  "pod:": "podcast",
+  "podcast:": "podcast",
+  "播客:": "podcast",
   "ted:": "ted",
   "r:": "reddit",
   "pin:": "pinterest",
@@ -165,7 +169,9 @@ export function scopePlaceholder(scope: DiscoverSearchScope, showSocial: boolean
     case "bilibili":
       return "搜 B 站 UP 主或视频…";
     case "youtube":
-      return "搜 YouTube 频道或视频…";
+      return "搜 YouTube 频道、@handle 或视频…";
+    case "podcast":
+      return "搜任意播客节目或主播（Apple 播客 + 精选）…";
     case "ted":
       return "搜 TED 演讲或粘贴链接…";
     case "pinterest":
@@ -262,7 +268,7 @@ export function buildOrderedScopes(opts: {
       id: "wechat",
       label: "公众号",
       shortPrefix: "wx:",
-      connected: Boolean(c?.wechatMpConfigured || c?.wechatDajialaConfigured || c?.wechatBridgeBaseUrl),
+      connected: Boolean(c?.wechatDajialaConfigured || c?.wechatBridgeBaseUrl),
       requiresAuth: false,
       supportsContent: true,
       isSocialPlatform: false,
@@ -283,6 +289,15 @@ export function buildOrderedScopes(opts: {
       connected: opts.youtubeSignedIn,
       requiresAuth: false,
       supportsContent: true,
+      isSocialPlatform: false,
+    },
+    {
+      id: "podcast",
+      label: "播客",
+      shortPrefix: "pod:",
+      connected: false,
+      requiresAuth: false,
+      supportsContent: false,
       isSocialPlatform: false,
     },
     {
@@ -655,8 +670,8 @@ export function DiscoverScopeBar(props: {
                 <View class="border-t border-border mt-1 pt-1.5 flex-col gap-1">
                   <Text class="px-2 text-[10.5px] text-muted-foreground">
                     {props.socialConfig()?.everyinfraConfigured
-                      ? "点选上方范围，或输入 web: / xhs: / x: 快捷切换"
-                      : "点选上方范围，或输入 x: / bili: / gh: 快捷切换"}
+                      ? "点选上方范围，或输入 pod: / yt: / web: / xhs: 快捷切换"
+                      : "点选上方范围，或输入 pod: / yt: / x: 快捷切换"}
                   </Text>
                   <If when={Boolean(props.onOpenSettings)}>
                     <View

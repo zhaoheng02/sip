@@ -1,6 +1,6 @@
 /**
- * [INPUT]: requestStudy 从输入框发起选读。AssistantStudy 装载真实卡片和阅读器。合成书库按反馈顺序回传同主题原句。
- * [OUTPUT]: 检查对读重试、草稿保留和双出处各自展开、回跳与位置恢复。验证主动导读和五分钟选读的请求、原卡保留与跨文定位。覆盖同文跨卡改选、写入失败、迟到和无结果。
+ * [INPUT]: 对读回执用新编号替换临时问题。requestStudy 从输入框发起选读。AssistantStudy 装载真实卡片和阅读器。合成书库按反馈顺序回传同主题原句。
+ * [OUTPUT]: 区分自动跟随期间与结束后展开前后文。折叠后等排版稳定再记下回跳坐标。检查对读重试、草稿保留和双出处各自展开、回跳与位置恢复。验证主动导读和五分钟选读的请求、原卡保留与跨文定位。覆盖同文跨卡改选、写入失败、迟到和无结果。
  * [POS]: 通过 NSH 操作 macOS 和 Windows 窗口。独立于模型和本机书库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -177,7 +177,7 @@ async function discussPair(app: App, owner: "daily" | "pick", width: number) {
   return "1. " + first.quote + "\n2. " + second.quote;
 }
 
-test("zh-CN 主动导读对读两段，失败重试仍带双原句，前后文和回跳各归原文", async () => {
+for (const afterFollow of [false, true]) test("zh-CN 主动导读对读两段，失败重试仍带双原句，前后文和回跳各归原文" + (afterFollow ? "（跟随结束后展开）" : ""), async () => {
   using app = await open("./AssistantStudy.tsx", { platform: "macos", locale: "zh-CN", width: 720, height: 1020,
     storage: { "assistant.scenario": "daily", "assistant.related": "ready", "assistant.interrupt": "failed" },
     reducedMotion: true });
@@ -195,6 +195,7 @@ test("zh-CN 主动导读对读两段，失败重试仍带双原句，前后文�
   await app.press("text:重新回答");
   await settled(app, "assistant-context-a3");
   const first = JSON.parse(app.storage()["assistant.request.0"]!);
+  expect(app.layout("id:assistant-turn-saved-question-1")).toBeTruthy();
   const retry = JSON.parse(app.storage()["assistant.request.1"]!);
   expect(first.studyTurnId).toBeTruthy();
   expect(retry.studyTurnId).toBe(first.studyTurnId);
@@ -203,6 +204,8 @@ test("zh-CN 主动导读对读两段，失败重试仍带双原句，前后文�
   expect(app.texts().filter(text => text.includes(quotes)).length).toBe(1);
   expect(app.texts().join(" ")).toContain("1. 怎么判断一篇阅读笔记有没有用？");
   expect(app.texts().join(" ")).toContain("2. 从一道题到一次复测");
+  // 第二种操作时序跨过自动跟随的 400 ms 窗口。用户读完再展开前后文。
+  if (afterFollow) await app.wait(450);
   await app.press("id:assistant-context-a1");
   await settled(app, "assistant-evidence-a1");
   expect(app.texts().join(" ")).toContain("结果表只列出了交卷人数。");
@@ -212,10 +215,12 @@ test("zh-CN 主动导读对读两段，失败重试仍带双原句，前后文�
   expect(app.texts().join(" ")).toContain("缺席任意一次的学生都不计入分母。");
   fits(app, "evidence-a1", 720);
   fits(app, "evidence-a3", 720);
-  await shot(app, "related-pair-zh-CN");
+  if (!afterFollow) await shot(app, "related-pair-zh-CN");
   await app.press("id:assistant-context-a1");
   await app.waitFor("id:assistant-evidence-a1", { state: "gone" });
   expect(app.shows("id:assistant-evidence-a3")).toBe(true);
+  // 折叠第一段后，剩余原文和滚动区在后续布局帧内一同上移。
+  await settled(app, "assistant-evidence-a3");
   const evidenceY = app.layout("id:assistant-evidence-a3")!.y;
   await app.press("id:assistant-study-open-a1");
   await checkPassage(app, 0.54, 0.77);

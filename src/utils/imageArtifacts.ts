@@ -143,6 +143,7 @@ export interface AiImageArtifactData {
   style?: ImageStylePresetId;
   provider?: string;
   model?: string;
+  sourceType?: "builtin" | "mcp";
   elapsedMs?: number;
 }
 
@@ -281,8 +282,8 @@ export function wantsDerivedImage(raw: string): boolean {
  * Resolve final style for a generation request:
  * 1) Explicit override (e.g. redraw with a chosen style chip)
  * 2) Explicit style keyword in the prompt text (e.g. "用蓝图风画...")
- * 3) Infographic button / draw mode / infographic-like prompt -> user's selected default style
- * 4) Casual non-infographic image request (e.g. "画一只柴犬") -> "auto"
+ * 3) Infographic button / infographic-like prompt -> user's selected default style
+ * 4) Draw mode / casual non-infographic image request -> "auto" (use the user's own prompt)
  */
 export function resolveEffectiveImageStyle(opts: {
   explicitStyle?: ImageStylePresetId;
@@ -296,7 +297,7 @@ export function resolveEffectiveImageStyle(opts: {
   }
   const detected = extractImageStyleFromText(opts.rawPrompt);
   if (detected) return detected;
-  if (opts.isInfographic || opts.isDrawMode || isInfographicLikePrompt(opts.rawPrompt)) {
+  if (opts.isInfographic || isInfographicLikePrompt(opts.rawPrompt)) {
     return normalizeInfographicStyle(opts.defaultStyle);
   }
   return "auto";
@@ -338,6 +339,7 @@ export function parseImageArtifactBlock(rawCode: string): AiImageArtifactData | 
       style,
       provider: typeof parsed.provider === "string" ? parsed.provider : undefined,
       model: typeof parsed.model === "string" ? parsed.model : undefined,
+      sourceType: parsed.sourceType === "mcp" ? "mcp" : parsed.sourceType === "builtin" ? "builtin" : undefined,
       elapsedMs: typeof parsed.elapsedMs === "number" ? parsed.elapsedMs : undefined,
     };
   } catch {

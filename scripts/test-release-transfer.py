@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 [INPUT]: 临时目录、固定候选任务和模拟的 GitHub 草稿。
-[OUTPUT]: 验证云端八份副本、旧版复验、本机上传顺序与公开条件。
+[OUTPUT]: 核验 Intel 草稿来源、附件和下载摘要。验证云端八份副本、旧版复验、本机上传顺序与公开条件。
 [POS]: 覆盖 release_transfer.py。禁止发起真实网络写入。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -278,6 +278,71 @@ class TransferTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "只允许"):
             transfer.receive(plan, True)
         self.assertFalse(self.calls)
+
+
+class IntelImageTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = Path(tmp.name) / "Sip.dmg"
+        self.digest = hashlib.sha256(b"image").hexdigest()
+        self.plan = dict(source=SOURCE, draft_id=7, asset=11, sha256=self.digest,
+                         notes_sha=hashlib.sha256(b"notes").hexdigest())
+        self.asset = dict(id=11, name="Sip-1.2.3-macos-x86_64.dmg", state="uploaded", digest="sha256:" + self.digest)
+        self.row = dict(id=7, tag_name=TAG, name="Sip · 细品 v1.2.3 · CI 候选", draft=True, prerelease=False,
+                        author={"login": "joeseesun"}, body="notes", target_commitish=SOURCE, assets=[self.asset])
+        env = patch.dict(os.environ, GITHUB_REPOSITORY=transfer.REPO, GITHUB_REF="refs/heads/main",
+                         GITHUB_ACTOR="joeseesun", GITHUB_TRIGGERING_ACTOR="joeseesun",
+                         GITHUB_SHA=SOURCE, RUNNER_TEMP=tmp.name)
+        env.start()
+        self.addCleanup(env.stop)
+        def git(*args):
+            return {("rev-parse", "HEAD"): SOURCE, ("show", "HEAD:nsh.json"): '{"version":"1.2.2","build":5}'}[args]
+        patches = [patch.object(transfer, "git", side_effect=git),
+                   patch.object(transfer, "github", return_value=self.row),
+                   patch("subprocess.run", side_effect=lambda *args, **kw: kw["stdout"].write(b"image"))]
+        for entry in patches:
+            self.addCleanup(entry.stop)
+        _, self.read, self.run = [entry.start() for entry in patches]
+
+    def test_draft_only_gets_exact_asset(self):
+        transfer.intel_image(self.plan, True)
+        self.read.assert_called_once_with("releases/7")
+        self.assertEqual(self.run.call_args.args[0], ["gh", "api", "--method", "GET",
+                         "repos/joeseesun/sip/releases/assets/11", "-H", "Accept: application/octet-stream"])
+        self.assertEqual(self.file.read_bytes(), b"image")
+
+    def test_public_mode_does_not_need_draft(self):
+        transfer.intel_image(dict(source=SOURCE, asset=11, sha256=self.digest), False)
+        self.read.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), b"image")
+
+    def test_reject_untrusted_rerun_and_moved_source(self):
+        for key in ("GITHUB_REPOSITORY", "GITHUB_ACTOR", "GITHUB_TRIGGERING_ACTOR", "GITHUB_REF", "GITHUB_SHA"):
+            with self.subTest(key=key), patch.dict(os.environ, {key: "other"}), self.assertRaises(ValueError):
+                transfer.intel_image(self.plan, True)
+        self.read.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_wrong_release_or_asset_fails_before_download(self):
+        for change in (dict(id=8), dict(tag_name="v1.2.4"), dict(target_commitish=COMMIT), dict(body="changed"),
+                       dict(author={"login": "other"}), dict(draft=False), dict(prerelease=True),
+                       dict(assets=[self.asset, self.asset]), dict(assets=[dict(self.asset, state="starter")]),
+                       dict(assets=[dict(self.asset, name="Sip-macos-x86_64.dmg")])):
+            self.read.return_value = dict(self.row, **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                transfer.intel_image(self.plan, True)
+        self.read.return_value = self.row
+        for change in (dict(asset=True), dict(asset=10), dict(draft_id="../other"), dict(sha256="0"*64)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                transfer.intel_image(dict(self.plan, **change), True)
+        self.run.assert_not_called()
+        self.assertFalse(self.file.exists())
+
+    def test_corrupt_download_blocks_mount(self):
+        self.run.side_effect = lambda *args, **kw: kw["stdout"].write(b"truncated")
+        with self.assertRaisesRegex(ValueError, "下载文件摘要不符"):
+            transfer.intel_image(self.plan, True)
 
 
 class UploadTests(unittest.TestCase):

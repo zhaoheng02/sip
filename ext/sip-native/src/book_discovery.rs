@@ -1,6 +1,6 @@
 /**
- * [INPUT]: book_import 负责下载后的入库。depends on state::SipState, book_db, roxmltree, reqwest, serde_json, sha2
- * [OUTPUT]: exports Hacker Books personal lists, Project Gutenberg OPDS search & download, and Qiaomu Ebook Library (ebook-mcp.qiaomu.ai) activate/search/covers/download flows
+ * [INPUT]: book_search 读取本地索引并标识下载客户端。book_import 负责下载后的入库。depends on state::SipState, book_db, roxmltree, reqwest, serde_json, sha2
+ * [OUTPUT]: 古腾堡搜索排除已知有声书。exports Hacker Books personal lists, Project Gutenberg offline and single-page online search & download, and Qiaomu Ebook Library (ebook-mcp.qiaomu.ai) activate/search/covers/download flows
  * [POS]: Three-source book discovery backend seamlessly integrated into Sip DiscoverView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,7 +10,6 @@ use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use once_cell::sync::Lazy;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::time::Duration;
 
 const GUTENBERG_ORIGIN: &str = "https://www.gutenberg.org";
@@ -89,8 +88,8 @@ pub fn hackerbooks_toggle_list(state: &SipState, work_id: &str, list_kind: &str)
     Ok(current)
 }
 
-// ── 2. Project Gutenberg OPDS Public Search & EPUB Download ──────────────────
-pub async fn gutenberg_search(state: &SipState, query: &str) -> Result<Value> {
+// -- 未安装书目时每次只请求一页。 --
+pub(crate) async fn online_catalog(state: &SipState, query: &str) -> Result<Value> {
     let q = query.trim();
     if q.is_empty() {
         return Ok(json!({ "results": [] }));
@@ -99,13 +98,23 @@ pub async fn gutenberg_search(state: &SipState, query: &str) -> Result<Value> {
         "{GUTENBERG_ORIGIN}/ebooks/search.opds/?query={}",
         urlencoding::encode(q)
     );
-    let xml = state.http().get(&url).send().await?.text().await?;
+    let xml = gutenberg_get(state, &url).await?.text().await?;
     let doc = roxmltree::Document::parse(&xml)
         .map_err(|e| anyhow!("Gutenberg 目录解析失败：{e}"))?;
 
-    let mut seen = HashSet::new();
+    let mut seen = std::collections::HashSet::new();
     let mut results = Vec::new();
     for entry in doc.descendants().filter(|n| n.tag_name().name() == "entry") {
+        // 古腾堡搜索页仅用内嵌图标区分音频与图书。只排除已核对的音频标记。
+        let audio = entry.children()
+            .filter(|n| n.tag_name().name() == "link")
+            .filter_map(|n| n.attribute("href")?.strip_prefix("data:image/png;base64,"))
+            .filter(|data| data.len() < 4096)
+            .filter_map(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+            .any(|icon| sha256_bytes(&icon) == "5f527a0184106af7a886df7181e1d5b0164dd3244a94fefa6e69e12e1b491756");
+        if audio {
+            continue;
+        }
         let id_raw = entry
             .children()
             .find(|c| c.tag_name().name() == "id")
@@ -143,19 +152,37 @@ pub async fn gutenberg_search(state: &SipState, query: &str) -> Result<Value> {
             .collect::<Vec<_>>()
             .join(", ");
 
+        let author = if author.is_empty() {
+            entry.children().find(|n| n.has_tag_name("content")).and_then(|n| n.text()).unwrap_or("").to_string()
+        } else { author };
+        let language = if title.ends_with("(Chinese)") { "zh" }
+            else if title.ends_with("(English)") { "en" } else { "" };
         results.push(json!({
             "id": gid,
             "title": title,
             "author": author,
+            "language": language,
             "format": "epub",
-            "coverUrl": format!("{GUTENBERG_ORIGIN}/cache/epub/{gid}/pg{gid}.cover.medium.jpg"),
+            "coverUrl": "",
             "pageUrl": format!("{GUTENBERG_ORIGIN}/ebooks/{gid}"),
         }));
         if results.len() >= 25 {
             break;
         }
     }
-    Ok(json!({ "results": results }))
+    Ok(json!({ "results": results, "online": true }))
+}
+
+pub async fn gutenberg_search(state: &SipState, query: &str) -> Result<Value> {
+    crate::book_search::search(state, query, Vec::new()).await
+}
+
+static GUTENBERG_DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn gutenberg_get(state: &SipState, url: &str) -> Result<reqwest::Response> {
+    Ok(state.http().get(url)
+        .header(reqwest::header::USER_AGENT, crate::book_search::user_agent())
+        .send().await?.error_for_status()?)
 }
 
 pub async fn gutenberg_download(
@@ -164,11 +191,12 @@ pub async fn gutenberg_download(
     title: &str,
     author: &str,
 ) -> Result<Value> {
-    if !gid.chars().all(|c| c.is_ascii_digit()) {
+    if gid.is_empty() || !gid.chars().all(|c| c.is_ascii_digit()) {
         return Err(anyhow!("无效的 Gutenberg 书籍编号"));
     }
+    let _guard = GUTENBERG_DOWNLOAD.lock().await;
     let detail_url = format!("{GUTENBERG_ORIGIN}/ebooks/{gid}.opds");
-    let xml = state.http().get(&detail_url).send().await?.text().await?;
+    let xml = gutenberg_get(state, &detail_url).await?.text().await?;
     let doc = roxmltree::Document::parse(&xml)?;
 
     let mut choices: Vec<String> = Vec::new();
@@ -190,7 +218,7 @@ pub async fn gutenberg_download(
         .cloned()
         .unwrap_or_else(|| format!("{GUTENBERG_ORIGIN}/ebooks/{gid}.epub3.images"));
 
-    let bytes = state.http().get(&epub_url).send().await?.bytes().await?;
+    let bytes = gutenberg_get(state, &epub_url).await?.bytes().await?;
     if bytes.len() < 100 || bytes.len() > MAX_DOWNLOAD_BYTES || &bytes[0..4] != b"PK\x03\x04" {
         return Err(anyhow!("下载的文件不是有效的 EPUB 格式"));
     }
@@ -203,34 +231,7 @@ pub async fn gutenberg_download(
     let file_name = format!("{} (Gutenberg {}).epub", safe_title.trim(), gid);
     let book = import_downloaded_book(state, &bytes, &file_name, title, author, "gutenberg", None)?;
 
-    // Also try fetching cover image best-effort
-    let cover_url = format!("{GUTENBERG_ORIGIN}/cache/epub/{gid}/pg{gid}.cover.medium.jpg");
-    if let Ok(resp) = state.http().get(&cover_url).send().await {
-        if resp.status().is_success() {
-            if let Ok(cbytes) = resp.bytes().await {
-                if cbytes.len() > 200 {
-                    let cp = state
-                        .book_db
-                        .lock()
-                        .covers_dir()
-                        .join(format!("{}.jpg", book.id.replace(':', "_")));
-                    if std::fs::write(&cp, &cbytes).is_ok() {
-                        let _ = state.book_db.lock().update_book_meta(
-                            &book.id,
-                            None,
-                            None,
-                            None,
-                            None,
-                            Some(&cp.to_string_lossy()),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    let updated = state.book_db.lock().get_book(&book.id)?.unwrap_or(book);
-    Ok(json!({ "book": updated }))
+    Ok(json!({ "book": book }))
 }
 
 // ── 3. Qiaomu Ebook Library (ebook-mcp.qiaomu.ai, Opt-In Activation) ─────────

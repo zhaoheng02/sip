@@ -192,6 +192,7 @@ function brandFromProviderId(providerId: string): BrandId | null {
   if (p === "cli-pi" || p === "pi") return "pi";
   if (p === "cli-cursor" || p === "cursor") return "cursor";
   if (p === "cli-copilot" || p === "copilot") return "copilot";
+  if (p === "cli-doubao" || p === "doubao-cli") return "doubao";
   if (p === "chatgpt" || p === "openai") return "openai";
   if (p === "anthropic" || p === "claude") return "claude";
   if (p === "deepseek") return "deepseek";

@@ -10,6 +10,7 @@ import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, untracked, 
 import { sipApi } from "../api/client";
 import { notify, saveHighlight, vocabBook } from "../store/appStore";
 import { bookPopoverPreference, resolveHighlightColor, wordSource, type BookPopoverMode, type Passage } from "../store/selection";
+import { enabledTranslatorPlugins } from "../store/pluginStore";
 import { t } from "../utils/i18n";
 import type { BookLookupResponse } from "../types";
 import { BookOpen, Check, Copy, Highlighter, Ico, Languages, Plus, RefreshCw, X } from "./Icons";
@@ -26,6 +27,14 @@ interface BookSelectionPopoverProps {
 export function BookSelectionPopover(props: BookSelectionPopoverProps) {
   const savingVocab = signal(false);
   const savingHighlight = signal(false);
+  const pluginLookupBusy = signal(false);
+  const pluginLookupState = signal<{
+    key: string;
+    ok: boolean;
+    summary?: string;
+    definitions?: string[];
+    error?: string;
+  } | null>(null);
   const transEngine = () => bookPopoverPreference.get().engine;
   let disposed = false;
   cleanup(() => { disposed = true; });
@@ -167,6 +176,56 @@ export function BookSelectionPopover(props: BookSelectionPopoverProps) {
     openWordCard({ ...wordSource(p), choices: p.quote.quoteOrig }, term());
   }
 
+  async function handlePluginLookup() {
+    const plugins = enabledTranslatorPlugins();
+    if (plugins.length === 0 || pluginLookupBusy()) return;
+    const key = requestKey();
+    const p = props.passage();
+    pluginLookupBusy.set(true);
+    try {
+      const res = await sipApi.pluginLookupTerm({
+        pluginId: plugins[0].manifest.id,
+        id: plugins[0].manifest.id,
+        term: term(),
+        sentence: p.sentence,
+        target: p.target || "zh-CN",
+      });
+      if (disposed || requestKey() !== key) return;
+      const data = res.data ?? {};
+      const summary =
+        typeof data.summary === "string" && data.summary.trim()
+          ? data.summary.trim()
+          : typeof data.message === "string" && data.message.trim()
+            ? data.message.trim()
+            : typeof data.translation === "string" && data.translation.trim()
+              ? data.translation.trim()
+              : "";
+      const definitions = Array.isArray(data.definitions)
+        ? data.definitions.map((d) => String(d ?? "").trim()).filter(Boolean)
+        : [];
+      pluginLookupState.set({
+        key,
+        ok: true,
+        summary,
+        definitions,
+      });
+    } catch (e) {
+      if (disposed || requestKey() !== key) return;
+      pluginLookupState.set({
+        key,
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      if (!disposed) pluginLookupBusy.set(false);
+    }
+  }
+
+  const activePluginLookup = computed(() => {
+    const st = pluginLookupState();
+    return st && st.key === requestKey() ? st : null;
+  });
+
   return (
     <View
       style={{ width: 348 }}
@@ -254,14 +313,69 @@ export function BookSelectionPopover(props: BookSelectionPopoverProps) {
             </Scroll>
           </If>
 
-          <View class="flex-row items-center justify-between pt-2 border-t border-border/65">
+          <If when={Boolean(activePluginLookup())}>
             <View
-              onPress={handleOpenDeepWordCard}
-              role="button"
-              style={{ cursor: "pointer" }}
-              class="rounded-lg px-2 py-1 hover:bg-secondary active:opacity-75"
+              testID="book-popover-plugin-lookup-result"
+              class={`rounded-xl px-2.5 py-2 gap-1 ${
+                activePluginLookup()!.ok ? "bg-muted/60" : "bg-destructive/10"
+              }`}
             >
-              <Text class="text-[11.5px] text-muted-foreground">{t("bookSelection.deepCard")}</Text>
+              <If
+                when={activePluginLookup()!.ok}
+                else={
+                  <Text class="text-[11.5px] text-destructive leading-snug">
+                    {activePluginLookup()!.error}
+                  </Text>
+                }
+              >
+                <If when={Boolean(activePluginLookup()!.summary)}>
+                  <Text class="text-[12px] text-foreground leading-snug">
+                    {activePluginLookup()!.summary}
+                  </Text>
+                </If>
+                <If when={Boolean(activePluginLookup()!.definitions && activePluginLookup()!.definitions!.length > 0)}>
+                  <View class="gap-0.5">
+                    <Each of={(activePluginLookup()!.definitions ?? []).slice(0, 4)}>
+                      {(def) => (
+                        <Text class="text-[11.5px] text-muted-foreground leading-snug">
+                          • {def()}
+                        </Text>
+                      )}
+                    </Each>
+                  </View>
+                </If>
+              </If>
+            </View>
+          </If>
+
+          <View class="flex-row items-center justify-between pt-2 border-t border-border/65">
+            <View class="flex-row items-center gap-1">
+              <View
+                onPress={handleOpenDeepWordCard}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg px-2 py-1 hover:bg-secondary active:opacity-75"
+              >
+                <Text class="text-[11.5px] text-muted-foreground">{t("bookSelection.deepCard")}</Text>
+              </View>
+              <If when={enabledTranslatorPlugins().length > 0}>
+                <View
+                  testID="book-popover-plugin-lookup-btn"
+                  role="button"
+                  onPress={() => void handlePluginLookup()}
+                  style={{ cursor: pluginLookupBusy() ? "default" : "pointer", opacity: pluginLookupBusy() ? 0.65 : 1 }}
+                  class="flex-row items-center gap-1 rounded-lg px-2 py-1 border border-border/70 bg-background hover:bg-secondary active:opacity-75"
+                >
+                  <If when={pluginLookupBusy()}>
+                    <SipSpinner size={10} />
+                  </If>
+                  <Text class="text-[11px] font-medium text-foreground">
+                    {pluginLookupBusy()
+                      ? t("plugins.lookup.loading")
+                      : t("plugins.lookup.action")}
+                  </Text>
+                </View>
+              </If>
             </View>
 
             <View

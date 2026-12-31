@@ -5,6 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { toFileUrl } from "../utils/desktopFiles";
+import { safeDisposeAudioPlayer } from "../utils/safeAudioDispose";
 import { AudioPlayer, cleanup, computed, effect, Image, signal, Text, View, type InputRef } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -38,9 +39,7 @@ export function playVocabSfx(name: WordAtlasSfxName, enabled: boolean) {
     try {
       const player = new AudioPlayer(uri, { rate: 1, loop: false });
       const dispose = () => {
-        try {
-          player.dispose();
-        } catch {}
+        safeDisposeAudioPlayer(player);
       };
       player.on("end", dispose);
       player.on("error", dispose);

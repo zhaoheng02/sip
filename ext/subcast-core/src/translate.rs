@@ -1,6 +1,6 @@
 //! [INPUT]: 翻译引擎设置、原文及目标语言。net 提供共享客户端。
 //! [OUTPUT]: 按引擎优先级翻译单行和多行文本。返回实际提供译文的引擎。导出分片和分批工具。
-//! [POS]: 免费翻译入口。独立计算各服务的请求上限，保留原文行序。
+//! [POS]: 免费翻译入口。指定的服务刚失败时先用备用服务，一分钟后重新优先尝试。独立计算各服务的请求上限，保留原文行序。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 //!
 //! Fast multi-engine free translation (Bilibili Index-Translate-35B-A3B, Microsoft Edge, Google2, Google,
@@ -124,6 +124,32 @@ pub fn mark_endpoint_failed(key: &'static str) {
     cooldowns()
         .lock()
         .insert(key, Instant::now() + COOLDOWN_TTL);
+}
+
+pub fn clear_all_cooldowns() {
+    cooldowns().lock().clear();
+}
+
+/// 用户指定的服务刚失败过。每分钟仍会重试一次，服务恢复后能尽快切回。
+fn failed_just_now(key: &'static str) -> bool {
+    const RETRY_AFTER: Duration = Duration::from_secs(60);
+    cooldowns()
+        .lock()
+        .get(key)
+        .is_some_and(|&until| until > Instant::now() + (COOLDOWN_TTL - RETRY_AFTER))
+}
+
+/// 指定的服务刚失败过时排到最后，先用备用服务，省去每次等待超时。
+fn candidates(engine: FreeEngine) -> Vec<(FreeEngine, bool)> {
+    let mut order: Vec<_> = engine_order(engine)
+        .iter()
+        .enumerate()
+        .map(|(idx, &e)| (e, idx == 0 && engine != FreeEngine::Auto))
+        .collect();
+    if order.first().is_some_and(|&(e, explicit)| explicit && cooldown_key(e).is_some_and(failed_just_now)) {
+        order.rotate_left(1);
+    }
+    order
 }
 
 pub fn clear_endpoint_cooldown(key: &'static str) {
@@ -803,8 +829,12 @@ pub async fn translate_lines_with_source(
         return Ok((vec![], engine));
     }
     let mut last_err = None;
-    for (idx, &candidate) in engine_order(engine).iter().enumerate() {
-        let explicit = idx == 0 && engine != FreeEngine::Auto;
+    let is_tw = crate::shared::normalize_zh_lang(tl) == Some("zh-TW");
+    for (candidate, explicit) in candidates(engine) {
+        if !explicit && is_tw && candidate == FreeEngine::Yandex {
+            // Yandex maps all zh* targets to Simplified Chinese.
+            continue;
+        }
         if !explicit {
             if let Some(key) = cooldown_key(candidate) {
                 if is_endpoint_cooled_down(key) {
@@ -816,7 +846,7 @@ pub async fn translate_lines_with_source(
             FreeEngine::Bilibili => run_bilibili_lines(lines, tl).await,
             FreeEngine::Microsoft => run_microsoft_lines(lines, tl).await,
             FreeEngine::Google2 => run_google2_lines(lines, tl).await,
-            FreeEngine::Google | FreeEngine::Auto => run_google_lines(lines, tl, !explicit).await,
+            FreeEngine::Google | FreeEngine::Auto => run_google_lines(lines, tl, !explicit || failed_just_now("google_direct")).await,
             FreeEngine::Yandex => run_yandex_lines(lines, tl).await,
             FreeEngine::Deepl => run_deepl_lines(lines, tl).await,
         };
@@ -845,8 +875,12 @@ pub async fn translate_single_with_source(
     engine: FreeEngine,
 ) -> Result<(String, String, FreeEngine)> {
     let mut last_err = None;
-    for (idx, &candidate) in engine_order(engine).iter().enumerate() {
-        let explicit = idx == 0 && engine != FreeEngine::Auto;
+    let is_tw = crate::shared::normalize_zh_lang(tl) == Some("zh-TW");
+    for (candidate, explicit) in candidates(engine) {
+        if !explicit && is_tw && candidate == FreeEngine::Yandex {
+            // Yandex maps all zh* targets to Simplified Chinese.
+            continue;
+        }
         if !explicit {
             if let Some(key) = cooldown_key(candidate) {
                 if is_endpoint_cooled_down(key) {
@@ -866,7 +900,7 @@ pub async fn translate_single_with_source(
                 .await
                 .and_then(|mut v| v.pop().ok_or_else(|| anyhow!("Google2 空返回"))),
             FreeEngine::Google | FreeEngine::Auto => {
-                if !explicit && is_endpoint_cooled_down("google_direct") {
+                if (!explicit && is_endpoint_cooled_down("google_direct")) || failed_just_now("google_direct") {
                     google_relay(text, tl).await
                 } else {
                     match google_direct(text, tl).await {
@@ -890,6 +924,35 @@ pub async fn translate_single_with_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_yandex_for_traditional_chinese_when_not_explicit() {
+        let filtered: Vec<FreeEngine> = candidates(FreeEngine::Auto)
+            .into_iter()
+            .filter(|(c, explicit)| *explicit || *c != FreeEngine::Yandex)
+            .map(|(c, _)| c)
+            .collect();
+        assert!(!filtered.contains(&FreeEngine::Yandex));
+        assert!(filtered.contains(&FreeEngine::Bilibili));
+        assert!(filtered.contains(&FreeEngine::Microsoft));
+        assert!(filtered.contains(&FreeEngine::Google));
+        assert_eq!(map_microsoft_lang("zh-TW"), "zh-Hant");
+        assert_eq!(map_microsoft_lang("zh-CN"), "zh-Hans");
+    }
+
+    #[test]
+    fn preferred_engine_moves_last_only_right_after_a_failure() {
+        // 只用 Yandex 的状态，避免与其他测试共享冷却记录。
+        assert_eq!(candidates(FreeEngine::Yandex)[0], (FreeEngine::Yandex, true));
+        mark_endpoint_failed("yandex");
+        let order = candidates(FreeEngine::Yandex);
+        assert_eq!(order.last(), Some(&(FreeEngine::Yandex, true)));
+        assert_eq!(order.len(), engine_order(FreeEngine::Yandex).len());
+        // 一分钟后重新优先尝试。
+        cooldowns().lock().insert("yandex", Instant::now() + COOLDOWN_TTL - Duration::from_secs(61));
+        assert_eq!(candidates(FreeEngine::Yandex)[0], (FreeEngine::Yandex, true));
+        clear_endpoint_cooldown("yandex");
+    }
     #[test]
     fn chunking() {
         let lines: Vec<String> = (0..10).map(|i| format!("line number {i}")).collect();

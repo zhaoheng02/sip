@@ -28,9 +28,9 @@ Sip 的正式发布、抢先体验（Beta）发布与 Apple 公证（Notarizatio
   退出清理测试单独指定模拟工具。正式构建不读取这个开关。
   NSH 同时运行四个测试文件。大书架保留 2,923 本样本。
   后台计时器合并唤醒。仅两项长滚动各限时 45 秒，其他测试沿用各自上限。
-  从上一正式版还原两种架构的差分，比对完整归档。保留全量回退。
+  用上一正式版还原 Mac 双架构和可用的 Windows 差分。比对完整归档，保留全量回退。
 - 全部通过后，`release.sh` 的内部 `--stage-ci` 步骤预传未公开草稿。
-  当前四语双差分配置上传 18 件。清单和签名留在本机。
+  四语说明和 Mac 双架构差分共预传 18 件。有 Windows 差分时预传 19 件。清单和签名留在本机。
   草稿对有写权限的协作者可见。没有正式标签。不会更新官网或替换日用应用。
   同版新提交仅更新本机登记过的草稿，按编号和原摘要核对。未知附件、人工编辑、同版标签都会阻断。
 
@@ -117,7 +117,15 @@ Sip 拥有两条正交发布轴：**打包载体（`ota` vs `app`）** × **触�
 
 ## 二、客户端更新
 
-Windows 通过「设置 → 关于与更新 → 检查更新」读取最新正式版。客户端核对版本号、文件名和安装包状态。下载后退出 Sip，将完整的 ZIP 解压到新目录并运行 `Sip.exe`。Windows 不应用 macOS 的更新包或差分包。Linux 预览版使用官网完整包。
+### Windows x64
+
+- 旧版需手动换到带自动下载开关的版本。退出后将整个 ZIP 解压至独立的可写目录，运行 `Sip.exe`。个人文件和资料库放在目录外。NSH 会替换整个程序目录的内容。
+- 启动时和每 6 小时检查签名正式版。开关位于「设置 → 关于与更新」。默认后台下载，退出时安装，也可立即重启。关闭后手动下载。跳过的版本仅在手动检查时显示。
+- NSH 核对清单签名、版本、大小和 SHA-256。仅使用 `windows-x86_64` 的更新，不加载 Mac 的 TSX 更新。版本和本机文件匹配时下载差分包。跨版、基准不同或差分失败时回退到签名清单指定的完整 ZIP。用户取消时停止下载。程序目录顶层有额外文件、资料目录在程序目录内或安装无写入权限时，保留手动下载。
+- 全平台发布先收齐并验收 Windows 和 Linux 文件，再签署清单。上一正式版的 Windows ZIP 须与 GitHub 大小和摘要相符。本机缺少时按版本取回。NSH 仅在差分至少节省 10% 时生成补丁。候选验收核对 ZIP 的固定网址、大小和摘要，以及包内的版本、仓库和更新公钥。用旧版内置配置选择补丁。还原安装用的 tar，逐项比对完整 ZIP 中的路径与文件内容。仅 Mac 发布或 OTA 不提供 Windows 自动更新。
+- 真机验收用两个连续支持自动更新的版本和隔离资料。先关闭开关检查并跳过，再手动下载并取消。恢复下载后分别验证立即重启和正常退出。检查原路径、版本和资料。另用混放文件的副本验证仅能手动下载。
+
+Linux 预览版使用官网完整包。
 
 ### macOS
 
@@ -152,6 +160,26 @@ Release Notes 会直接展示在更新卡片和升级后的右下角「Sip 已�
 
 ## 四、环境与凭据前提
 
+### macOS 命令行验收
+
+正式发版前保留已公证的日用应用时，运行 `./scripts/install-local.sh --check-only --verify-symbol sip_fetch_content`。
+它清理本地 runner，构建本机应用，验证产物和签名后停止。它保留日用版与 Safari 登记。最终安装另行复验过的公证包。
+
+Mac 整包只放 `Sip` 与轻量 `sip-cli`。两者须同架构。签名后用临时软链接调用本机架构的启动器。核验版本、用法错误、独立书库、MCP 工具去重、管道连续性与音频解码。交叉编译时先核对另一架构和签名。
+
+所有者从 main 手动派发 `copy-release-assets.yml`。计划 JSON 使用当前主干完整提交 `source`、Intel 版本镜像的附件编号 `asset` 与本机核验过的 `sha256`。附件和草稿编号都用整数。禁止传令牌或下载地址。
+
+- 公开附件选择 `intel`。只授予读取权限。
+- `sip-ci status` 显示 `ready` 后，未公开的镜像选择 `intel-draft`。从本机 `.nsh/release-drafts/candidate-v<版本>.json` 的 `plan` 补充 `draft_id`（取 `id`）与 `notes_sha`。确认计划的 `source` 与当前主干一致。[GitHub 限制草稿访问](https://docs.github.com/en/rest/releases/releases#list-releases)。只读令牌下载返回 403。此任务授予 `contents: write`，下载步骤只发 GET。它先核对所有者、主干、版本、说明、文件名、编号和摘要。
+- 两种模式都在挂载前比对下载摘要。挂载和运行步骤不接收 Git 凭据或令牌。它复验签名身份、公证、内置扩展和 CLI。失败后保留草稿。
+
+### macOS 内置 Safari 扩展
+
+- Mac 构建机需安装完整 Xcode、Node.js 和 npm。先确认 `xcodebuild -version` 可用。构建机应能用锁文件安装扩展依赖。
+- 本机安装与正式整包共用 `macos_safari.py` 和 `macos_sign.py`。脚本在临时目录构建 Safari MV2，逐文件核对资源，复制通用扩展到 `Sip.app/Contents/PlugIns/`。只签入扩展，独立调试宿主不随包分发。
+- 用同一身份先签扩展和命令行，再签主程序。核对扩展版本、两种架构、签名与整包公证。扩展源码或构建输入变动须发整包。更新扩展时递增扩展版本或修订号。
+- 装好后从「设置 → 外部连接」打开 Safari 扩展设置。检查用户授权后的状态刷新。若开发包的签名检查失败，用已公证的正式包核对。系统登记后仍需打开 Safari 查看实际版本。若已安装旧独立宿主，先备份再退出旧宿主，核实 Safari 加载的路径属于当前 Sip.app。不要自动勾选或扩大网站授权。
+
 执行发布前确认以下本机凭据已就绪（切勿把私钥或密码写入仓库）：
 
 1. **NSH 更新与热更新签名密钥**（`~/.config/sip-release-keys/`）：
@@ -159,17 +187,17 @@ Release Notes 会直接展示在更新卡片和升级后的右下角「Sip 已�
    - `update.secret`：签名 `latest.json`（生成 `latest.json.sig`）。
    - `archives/`：存放上一版本 `Sip-<ver>-macos-*.tar.gz`，用于自动生成 `zstd` 差分补丁。
 2. **Apple Developer ID 签名证书**：本机登录钥匙串中存在 `"Developer ID Application: xiangyang qiao (BRCU3DPFH4)"`（Team `BRCU3DPFH4`）。
-3. **Apple 公证 Keychain Profile**：名称固定为 **`notary`**（与 SubCast 共用）。确认命令：
-   ```sh
-   xcrun notarytool history --keychain-profile "notary"
-   ```
-   若新机器尚未录入，一次性配置：
-   ```sh
-   xcrun notarytool store-credentials "notary" \
-     --apple-id "<apple-id>" \
-     --team-id "BRCU3DPFH4" \
-     --password "<app-specific-password>"
-   ```
+3. **Apple 公证凭据（优先免锁屏 `.p8` API Key，回退 Keychain Profile `notary`）**：
+   - 锁屏会锁定 macOS Data Protection Keychain，导致 `notarytool --keychain-profile` 报 `No Keychain password item found`。
+   - 脚本按顺序自动探测：① 环境变量 `NOTARY_KEY_PATH` / `NOTARY_KEY_ID` / `NOTARY_ISSUER_ID`；② `~/.config/sip-release-keys/notary.env`、`~/.appstoreconnect/sip.env`、`subcast.env`、`qmreader.env`（读取 `ASC_KEY_ID` / `ASC_ISSUER_ID` 及同名 `AuthKey_<ID>.p8`）；③ 回退 `--keychain-profile "notary"`。
+   - 若仅使用 Keychain profile，可用 `xcrun notarytool history --keychain-profile "notary"` 验证，或执行：
+     ```sh
+     xcrun notarytool store-credentials "notary" \
+       --apple-id "<apple-id>" \
+       --team-id "BRCU3DPFH4" \
+       --password "<app-specific-password>"
+     ```
+   - 设置 `NOTARY_USE_KEYCHAIN_ONLY=1` 可强制跳过 `.p8` 探测。
 4. **GitHub CLI**：`gh auth status` 已登录 `joeseesun` 且屏幕保持解锁（确保可以无阻塞访问钥匙串签名）。
 
 ---
@@ -284,7 +312,7 @@ SIP_WAIT_FOR_DESKTOP=1 ./scripts/release.sh app "$VERSION" "$NOTES" --notes-en "
 
 ### Windows 和 Linux 构建缓存
 
-Linux 分别记录软件包索引、GTK 和 NSH 下载耗时。更新 NSH 时同步更新工作流里的 `NSH_LINUX_SHA256`。
+Linux 分别记录软件包索引、GTK 和 NSH 下载耗时。更新 NSH 时同步修改两个工作流的 `NSH_VERSION`，核对 `NSH_LINUX_SHA256` 与 `NSH_WINDOWS_SHA256`。本机 CLI 版本须与 `ext/sip-native/Cargo.toml` 的精确版本一致。同步更新原生库与 CLI 的 Cargo.lock，首次打包走完整应用更新。
 对照 longbridge/nsh 发行页、校验文件和实际下载，三份 SHA-256 须一致。
 
 NSH 在根目录的 `target` 编译依赖。Cargo 清单在 `ext/sip-native` 和 `ext/subcast-core`。
@@ -295,7 +323,7 @@ NSH 在根目录的 `target` 编译依赖。Cargo 清单在 `ext/sip-native` 和
 
 Windows 布局任务使用原生窗口校验剪藏窄栏和纯墨深色开关。
 `Sip-Windows-clips` 保存 250 点剪藏栏的暗色截图和四语 115% 字号截图。
-`Sip-Windows-reading` 保存阅读和助理操作截图。366 点窄窗用合成回执检查听写确认、完成和取消。
+`Sip-Windows-reading` 保存阅读和助理操作截图。检查桌面字幕在 320 点宽时的调色、倍速和关闭入口。366 点窄窗用合成回执检查听写确认、完成和取消。
 `Sip-Windows-switch` 保存开关截图。这三组截图都不进入发布包。
 
 Windows 打包任务在包含中文、空格和井号的目录解压 ZIP。以隔离的 `SIP_DATA_DIR` 和 `SUBCAST_DATA_DIR` 启动 `Sip.exe`。确认进程持续响应，并验证本机剪藏与 X 书签握手。检查和启动均成功后，才能接收候选包。
@@ -338,6 +366,10 @@ Linux 重跑缺少完整构建作业时，需重新运行完整候选。AppImage
 发布前中断后，在同一提交和工作区重跑原命令。保留运行中的任务，复用已完成且未过期的产物。
 若未拿到派发结果，先核对 Actions。若版本已公开，只恢复未完成的同步。
 若要先发布 Mac，设置 `SIP_PARALLEL_DESKTOP=0`。该模式在公开后触发两端构建。
+仅在明确授权先发 Mac 时使用。已有同版预传记录时，禁止另起草稿。
+若已登记的预传中断且草稿为空，可同时设置 `SIP_MAC_FIRST_DRAFT=原编号`。
+在原备包目录持有 worker.lock 和构建锁，传入同版四语说明。
+脚本复验两份公证与差分还原。存在附件时停止，保留原草稿。
 
 同步脚本每 30 秒核对两端安装包与各自的 `.sha256`。
 读取 GitHub 数据时，单次请求限时 30 秒。遇到断连、超时或临时服务错误，依次等待 1、2、4 秒重试。

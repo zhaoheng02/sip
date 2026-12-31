@@ -59,7 +59,7 @@ export function GlobalShortcutHud() {
             onMouseLeave={() => {
               if (msg().action) resumeGlobalHudTimer(msg().id);
             }}
-            class="flex-row items-center gap-2.5 rounded-2xl border border-border bg-card/95 px-3.5 py-2.5 shadow-lg"
+            class="flex-row items-center gap-2.5 rounded-2xl border border-border bg-card px-3.5 py-2.5 shadow-lg"
           >
             <View
               testID="global-hud-dismiss"

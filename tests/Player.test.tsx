@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 中文界面断言指定 zh-CN。Player.tsx 的视频窗口及转写模型清单。
- * [OUTPUT]: 验证视频独立使用画面叠加开关。验证无译文时仅开放原文导出。验证万行双语轨换源、滚动、搜索、引用、校订和导出。验证恢复和切回字幕。验证引擎重选、暂停、继续、停止、全屏往返、独立倍速、精读跳句与模型选择。
+ * [OUTPUT]: 核对字幕跟随、滚轮与校准时间。核对单集菜单顶部标为已看/未看切换、对齐、分组与导出入口。验证视频只展示画面叠加开关，隐藏音频和桌面字幕开关。验证无译文时仅开放原文导出。验证万行双语轨换源、滚动、搜索、引用、校订和导出。验证恢复和切回字幕。验证引擎重选、暂停、继续、停止、全屏往返、独立倍速、精读跳句与模型选择。
  * [POS]: 覆盖原生播放器入口，不访问视频站点。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,6 +8,8 @@ import {open, test, expect} from "nsh/test";
 import {citeTimes, matches, missing, playbackTime, serialize, stamps} from "../src/store/study";
 import type {EpisodeDetail} from "../src/types";
 import {subtitleAt} from "../src/store/playback";
+import {extractWheelDelta, resolveTranscriptFollowTarget} from "../src/utils/scrollFollowIntent";
+import {segmentProgress} from "../src/utils/subtitlePieces";
 import {recognition, COHERE_ID} from "../src/store/transcription";
 import {
   buildYoutubeCmdScript,
@@ -37,12 +39,37 @@ test("本机选择不影响云端，缺少密钥时回到已安装模型",()=>{
   expect(recognition(s).unavailable).toBe(true);
   expect(recognition(s).engine).toBe("local");
 });
+test("单集更多按播放、字幕、导出分组，导出打开字幕面板", async () => {
+  using app = await open("./Player.tsx", { platform: "macos", locale: "zh-CN" });
+  await app.setViewport(1080, 720);
+  await app.waitFor("id:episode-more");
+  await app.press("id:episode-more");
+  await app.waitFor("text:播放队列与定时停止");
+  await app.waitFor("id:episode-menu-watched");
+  expect(app.shows("text:标为已看")).toBe(true);
+  const queue = app.layout("text:播放队列与定时停止")!;
+  const source = app.layout("text:字幕来源与补译")!;
+  const copy = app.layout("text:复制完整字幕文稿")!;
+  expect(queue.x).toBe(source.x);
+  expect(queue.x).toBe(copy.x);
+  expect(source.y).toBeGreaterThan(app.layout("text:节目章节")!.y);
+  expect(copy.y).toBeGreaterThan(source.y);
+  expect(app.layout("text:导出字幕")!.y).toBeGreaterThan(copy.y);
+  await app.press("id:episode-menu-watched");
+  await app.waitFor("text:已标为已看");
+  await app.press("id:episode-more");
+  await app.waitFor("text:标为未看");
+  await app.press("text:导出字幕");
+  await app.waitFor("id:study-export");
+  expect(app.shows("id:popup-content")).toBe(false);
+});
 test("视频 · 仅展示画面叠加字幕设置，不加载音频下方字幕",async()=>{
   using app=await open("./Player.tsx",{platform:"macos",locale:"zh-CN"});
   await app.setViewport(1380,860);
   await app.waitFor("id:video-surface");
   expect(app.shows("id:audio-subtitles")).toBe(false);
   expect(app.shows("id:audio-subtitle-toggle")).toBe(false);
+  expect(app.shows("id:desktop-subtitle-toggle")).toBe(false);
   await app.press("label:伴读排版设置");
   await app.waitFor("id:settings-player-subtitles");
   expect(app.shows("text:画面叠加双语字幕")).toBe(true);
@@ -78,7 +105,11 @@ test("视频双击与 F 全屏，精读逐句跳转，语速和节目倍速分�
   await app.press("id:read-toggle");
   await app.waitFor("text:已暂停 · 2 / 3");
   await app.press("id:read-rate");
-  await app.press("id:read-rate-1.1");
+  await app.waitFor("id:read-rate-inc");
+  await app.press("id:read-rate-inc");
+  await app.waitFor("text:1.05×");
+  await app.press("id:read-rate-3");
+  await app.waitFor("text:3.0×");
   expect(app.shows("text:1.5×")).toBe(true);
   await app.press("id:read-line-2");
   await app.waitFor("text:准备中 · 3 / 3");
@@ -331,4 +362,64 @@ test("YouTube 内嵌播放器与原生容灾辅助函数覆盖 Error 153 修复�
   );
   expect(youtubeErrorMessage(153).includes("153")).toBe(true);
   expect(youtubeErrorMessage(101).includes("禁止")).toBe(true);
+});
+
+test("字幕跟随目标、NSH 滚轮解析与校准词级进度", () => {
+  const segs = [
+    { start: 0, end: 5 },
+    { start: 8, end: 12 },
+    { start: 20, end: 25 },
+  ];
+  // 命中当前句
+  expect(resolveTranscriptFollowTarget({ segments: segs, activeIndex: 1, currentTime: 9, isTranscribing: false })).toBe(1);
+  // 正常已完成的字幕在句间静默期不乱跳
+  expect(resolveTranscriptFollowTarget({ segments: segs, activeIndex: -1, currentTime: 6.5, isTranscribing: false })).toBe(-1);
+  // 实时转写期间播放超过最后一句时跟踪前沿
+  expect(resolveTranscriptFollowTarget({ segments: segs, activeIndex: -1, currentTime: 30, isTranscribing: true })).toBe(2);
+  // 点击「回到当前句」超过末尾时落到末句而不是跳回第 0 句
+  expect(resolveTranscriptFollowTarget({ segments: segs, activeIndex: -1, currentTime: 40, isTranscribing: false, forceNearest: true })).toBe(2);
+  // 并发转写先返回靠后分块时，播放开头先等待而不跳到后段
+  expect(resolveTranscriptFollowTarget({ segments: [{ start: 30, end: 35 }], activeIndex: -1, currentTime: 2, isTranscribing: true })).toBe(-1);
+  expect(resolveTranscriptFollowTarget({ segments: [{ start: 30, end: 35 }], activeIndex: -1, currentTime: 2, isTranscribing: true, forceNearest: true })).toBe(0);
+
+  // NSH WheelEvent 使用 delta: { x, y }
+  expect(extractWheelDelta({ delta: { x: 18, y: 0 } })).toEqual({ deltaX: 18, deltaY: 0 });
+  expect(extractWheelDelta({ delta: { x: 0, y: 24 } })).toEqual({ deltaX: 0, deltaY: 24 });
+
+  // 校准后的词级进度
+  const prog = segmentProgress(
+    { start: 10, end: 14, words: [{ s: 10, e: 12, w: "Hello" }, { s: 12, e: 14, w: "world" }] },
+    11,
+  );
+  expect(prog).toBeGreaterThan(0.2);
+  expect(prog).toBeLessThan(0.3);
+});
+
+test("倍速规范化、0.05× 步进、AudioPlayer 上限夹紧与 TTS 分频合成", async () => {
+  const { normalizeRate, stepRate, clampAudioPlayerRate, formatRate, PLAYBACK_RATES } = await import("../src/components/PlaybackControls");
+  const { splitTtsPlaybackRate, ttsSupportsSpeedAbove2 } = await import("../src/utils/ttsController");
+  const { TTS_VOICE_CATALOG } = await import("../src/utils/ttsCatalog");
+  expect([...PLAYBACK_RATES]).toEqual([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3]);
+  expect(formatRate(0.5)).toBe("0.5×");
+  expect(formatRate(1)).toBe("1.0×");
+  expect(formatRate(2)).toBe("2.0×");
+  expect(formatRate(3)).toBe("3.0×");
+  expect(stepRate(1, 1)).toBe(1.05);
+  expect(stepRate(1.05, -1)).toBe(1);
+  expect(stepRate(0.5, -1)).toBe(0.5);
+  expect(stepRate(3, 1)).toBe(3);
+  expect(normalizeRate(1.23)).toBe(1.25);
+  expect(clampAudioPlayerRate(3)).toBe(2);
+  expect(splitTtsPlaybackRate(3, "edge")).toEqual({ synthRate: 1.5, playRate: 2 });
+  expect(splitTtsPlaybackRate(1.5, "edge")).toEqual({ synthRate: 1, playRate: 1.5 });
+  expect(splitTtsPlaybackRate(3, "neutts")).toEqual({ synthRate: 1, playRate: 2 });
+  expect(ttsSupportsSpeedAbove2("doubao")).toBe(true);
+  expect(ttsSupportsSpeedAbove2("qwen")).toBe(false);
+  expect(ttsSupportsSpeedAbove2("local", "pokka")).toBe(false);
+  expect(ttsSupportsSpeedAbove2("local", "mili")).toBe(true);
+  expect(splitTtsPlaybackRate(3, "local", "pokka")).toEqual({ synthRate: 1, playRate: 2 });
+  const doubaoIds = TTS_VOICE_CATALOG.doubao.voices.map((v) => v.id);
+  expect(doubaoIds).toContain("zh_male_shenyeboke_uranus_bigtts");
+  expect(doubaoIds).toContain("zh_female_cancan_uranus_bigtts");
+  expect(doubaoIds).toContain("en_male_tim_uranus_bigtts");
 });

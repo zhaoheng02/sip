@@ -1,9 +1,10 @@
 /**
- * [INPUT]: sipApi 读取内置榜单，bookStore 提供本地书名。
+ * [INPUT]: 精选书单按规范书名和作者别名匹配。sipApi 读取内置榜单，bookStore 提供本地书名。
  * [OUTPUT]: 共享静态书目、质量排序与 matchesBookName 检索。检索命中也包含无评分书目。按当前窗口的搜索、主题和个人清单筛选。
  * [POS]: 书架和全局发现共用。只缓存静态数据，读取失败后允许重试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { bookKey, bookMatcher } from "../utils/bookSearch";
 import { computed } from "nsh";
 import { sipApi } from "../api/client";
 import { books } from "../store/bookStore";
@@ -49,13 +50,13 @@ export function loadCatalog() {
 
 // 书目载入后只读。命令面板与书架复用书名和作者索引。
 const names = new WeakMap<HackerBookEntry, string>();
-export function matchesBookName(book: HackerBookEntry, lowerQuery: string) {
+export function matchesBookName(book: HackerBookEntry, matches: (key: string) => boolean) {
   let name = names.get(book);
   if (name === undefined) {
-    name = `${book.t} ${book.tz || ""} ${(book.a || []).join(" ")}`.toLowerCase();
+    name = bookKey(`${book.t} ${book.tz || ""} ${(book.a || []).join(" ")}`);
     names.set(book, name);
   }
-  return name.includes(lowerQuery);
+  return matches(name);
 }
 
 export function visibleBooks(
@@ -64,6 +65,7 @@ export function visibleBooks(
   hbTopic: () => string,
   hbView: () => Ranking,
   hbLists: () => { want: string[]; read: string[] },
+  extra: () => string[] = () => [],
 ) {
   const localTitleSet = computed(() => {
     const s = new Set<string>();
@@ -114,10 +116,11 @@ export function visibleBooks(
     const view = hbView();
     const limit = view === "mine" ? 60 : view === "foryou" ? 40 : 50;
     const matches: HackerBookEntry[] = [];
+    const match = bookMatcher(q, extra());
     for (const book of ordered()) {
       if (topic && !book.tp?.includes(topic)) continue;
       if (!q && view === "best" && book.q == null) continue;
-      if (q && !matchesBookName(book, q)) continue;
+      if (q && !matchesBookName(book, match)) continue;
       matches.push(book);
       if (matches.length === limit) break;
     }

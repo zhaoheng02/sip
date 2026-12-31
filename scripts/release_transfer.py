@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 [INPUT]: release.sh 的正式版文件、固定提交和两个已通过的候选任务。
-[OUTPUT]: 云端复制两个镜像别名与六个桌面文件。本机优先上传镜像和大文件，核对草稿后上传签名清单。
+[OUTPUT]: 按主干和摘要只读下载 Intel 镜像。云端复制两个镜像别名与六个桌面文件。本机优先上传镜像和大文件，核对草稿后上传签名清单。
 [POS]: 本机独占正式发布。预传草稿只替换已记账的旧附件。云端只写入指定草稿，不收签名密钥。audit 只读。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -112,6 +112,32 @@ def prepared_row(plan):
             and row["author"]["login"] == REPO.split("/")[0], "未知草稿来源")
     require(not MANIFESTS.intersection(a["name"] for a in row["assets"]), "预传时不应已有签名清单")
     return row
+
+
+def intel_image(plan, private):
+    # GitHub 仅允许有推送权限的身份取草稿。必须先绑定触发者、主干和本机摘要。
+    owner = REPO.split("/")[0]
+    source, asset, digest = plan["source"], plan["asset"], plan["sha256"]
+    require(os.environ.get("GITHUB_REPOSITORY") == REPO and os.environ.get("GITHUB_REF") == "refs/heads/main"
+            and os.environ.get("GITHUB_ACTOR") == os.environ.get("GITHUB_TRIGGERING_ACTOR") == owner
+            and os.environ.get("GITHUB_SHA") == source == git("rev-parse", "HEAD"), "Intel 任务来源或主干不符")
+    require(type(asset) is int and asset > 0 and re.fullmatch(r"[0-9a-f]{64}", digest), "Intel 镜像编号或摘要不符")
+    if private:
+        from ci_dispatch import candidate
+        version = candidate(json.loads(git("show", "HEAD:nsh.json"))).split("+")[0]
+        draft_id = plan["draft_id"]
+        require(type(draft_id) is int and draft_id > 0, "草稿编号不符")
+        row = prepared_row(dict(prepared=True, id=draft_id, version=version, source=source,
+                                commit=source, notes_sha=plan["notes_sha"]))
+        matches = [a for a in row["assets"] if a["name"] == f"Sip-{version}-macos-x86_64.dmg"]
+        require(len(matches) == 1 and matches[0]["id"] == asset and matches[0]["state"] == "uploaded"
+                and matches[0]["digest"] == "sha256:" + digest, "草稿内找不到匹配的 Intel 镜像")
+    path = Path(os.environ["RUNNER_TEMP"]) / "Sip.dmg"
+    with path.open("xb") as stream:
+        subprocess.run(["gh", "api", "--method", "GET", f"repos/{REPO}/releases/assets/{asset}",
+                        "-H", "Accept: application/octet-stream"], stdout=stream, check=True, timeout=240)
+    require(signature(path)[1] == "sha256:" + digest, "Intel 下载文件摘要不符")
+    print("Intel 镜像与本机摘要一致", digest)
 
 
 def put_prepared(plan, path):
@@ -366,7 +392,9 @@ def publish(tag, build, source, commit, body, *paths):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "promote":
+    if sys.argv[1] in ("intel", "intel-draft"):
+        intel_image(json.loads(os.environ["SIP_PLAN"]), sys.argv[1] == "intel-draft")
+    elif sys.argv[1] == "promote":
         from ci_draft import promote
         promote(*sys.argv[2:])
     elif sys.argv[1] == "publish":

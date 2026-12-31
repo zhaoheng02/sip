@@ -1,6 +1,6 @@
 /**
- * [INPUT]: SipShell 提供栏目的后退与前进。SipIconButton 统一按钮提示与可访问名称。
- * [OUTPUT]: SidebarHeader 显示字标、访问记录、折叠开关和全局搜索入口。
+ * [INPUT]: SipShell 提供栏目的后退与前进。XiaowaiLogo 提供顶部小歪主助理入口。SipIconButton 统一按钮提示与可访问名称。
+ * [OUTPUT]: SidebarHeader 显示小歪入口（sidebar-xiaowai）、字标、后退/前进、折叠开关和全局搜索入口。
  * [POS]: 侧栏固定区域。检索与命令复用 CommandModal，频道筛选留在列表。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,13 +10,14 @@ import { backTarget, forwardTarget, type BrowseDirection } from "../store/naviga
 import { resolveFontFamily } from "../utils/fonts";
 import { resolvedUiLocale, t } from "../utils/i18n";
 import { ChevronLeft, ChevronRight, Ico, PanelLeftClose, Search } from "./Icons";
-import { SipBrewLogo } from "./SipArt";
 import { SipIconButton } from "./SipChrome";
 import { isMacPlatform, SipTooltip } from "./SipTooltip";
+import { XiaowaiLogo } from "./XiaowaiLogo";
 
 export function SidebarHeader(props: {
   navigate: (direction: BrowseDirection) => void;
   collapse: () => void;
+  onAfterOpenXiaowai?: () => void;
 }) {
   const mac = isMacPlatform();
   const previous = () => {
@@ -34,7 +35,13 @@ export function SidebarHeader(props: {
     <View class="gap-2.5">
       <View class="flex-row items-center justify-between" style={{ height: 30 }}>
         <View class="flex-row items-center gap-2">
-          <SipBrewLogo size={22} />
+          <XiaowaiLogo
+            size={22}
+            testID="sidebar-xiaowai"
+            tooltipPlacement="bottom"
+            tooltipAlign="start"
+            onAfterOpen={props.onAfterOpenXiaowai}
+          />
           <If when={resolvedUiLocale().startsWith("zh")} else={
             <Text testID="brand-en" class="text-foreground"
               style={{ fontFamily: '"Arial Rounded MT Bold", "Segoe UI Variable Display", "Segoe UI", sans-serif', fontSize: 19, fontWeight: "700" }}>

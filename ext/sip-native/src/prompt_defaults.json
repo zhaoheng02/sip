@@ -1,0 +1,122 @@
+[
+  {
+    "id": "builtin-feynman",
+    "title": "费曼大白话讲透",
+    "slash": "feynman",
+    "scope": "all",
+    "builtin": true,
+    "body": "请用费曼学习法，把当前内容最核心的原理用通俗大白话讲透：1）给出一个日常生活中的精准类比；2）用 3 步讲清底层机制，尽量不用术语；3）指出初学者最容易误解的 1 个关键点。"
+  },
+  {
+    "id": "builtin-outline",
+    "title": "一页纸核心骨架",
+    "slash": "outline",
+    "scope": "all",
+    "builtin": true,
+    "body": "请提炼当前内容的「一页纸核心骨架」：1）一句话核心主旨；2）3~5 条关键论证与支撑证据；3）明确区分哪些是「原文客观事实/数据」，哪些是「作者观点或推断」。"
+  },
+  {
+    "id": "builtin-redteam",
+    "title": "红队反方挑战",
+    "slash": "redteam",
+    "scope": "all",
+    "builtin": true,
+    "body": "请扮演最挑剔的领域专家（红队），用编号列表对当前内容的核心论点提出 3 个最有力的反方观点、现实反例或潜在逻辑漏洞，并评估作者是否给出了足够回应（不要用表格）。"
+  },
+  {
+    "id": "builtin-assumptions",
+    "title": "隐含前提与边界条件",
+    "slash": "assumptions",
+    "scope": "all",
+    "builtin": true,
+    "body": "请帮我挖出当前内容里「作者默认成立、但没有明说」的 3 个隐含前提或幸存者偏差，并说明：在什么边界条件或场景变化下，这套结论会失效？"
+  },
+  {
+    "id": "builtin-action",
+    "title": "3 条可落地行动",
+    "slash": "action",
+    "scope": "all",
+    "builtin": true,
+    "body": "请把当前内容转化为 3 条明天就能执行的微行动清单。每条按「触发场景 → 具体动作 → 预期反馈」写出，拒绝空泛口号。"
+  },
+  {
+    "id": "builtin-socratic",
+    "title": "苏格拉底深度追问",
+    "slash": "socratic",
+    "scope": "all",
+    "builtin": true,
+    "body": "不要直接给我答案。请扮演苏格拉底，基于当前内容向我提出 3 个层层递进、最能检验深度理解的启发式问题，并说明每个问题背后想帮我看清的盲点。"
+  },
+  {
+    "id": "builtin-quotes",
+    "title": "金句摘录与跨界类比",
+    "slash": "quote",
+    "scope": "all",
+    "builtin": true,
+    "body": "请挑选 3 句最值得长期收藏的核心原句或洞见，并为每句配一句精准的跨领域类比，帮助我把这条认知挂钩到已有知识网络中。"
+  },
+  {
+    "id": "builtin-sip-compare",
+    "title": "结构化对照辨析",
+    "slash": "compare",
+    "scope": "all",
+    "builtin": true,
+    "body": "请用 ```sip-ui compare 代码块（key: value 行式语法，记录间用 --- 分隔）把当前内容的核心观点、方案或正反面做多维对比：首段写 title 与 columns（管道分隔），每条写 aspect、cells（管道分隔）与 note。"
+  },
+  {
+    "id": "builtin-sip-recall",
+    "title": "出 3 道主动回忆自测",
+    "slash": "quiz",
+    "scope": "all",
+    "builtin": true,
+    "body": "请基于当前内容出 3 道检验深度理解的自测题，严格使用 ```sip-ui recall 代码块（mode: choice，记录间用 --- 分隔），每题包含 q、options（4 项用 | 分隔）、answer（0~3 索引）、hint（渐进提示）和 explain。"
+  },
+  {
+    "id": "builtin-sip-lexicon",
+    "title": "核心概念与术语卡片",
+    "slash": "lexicon",
+    "scope": "all",
+    "builtin": true,
+    "body": "请提炼当前内容最关键的 3~5 个概念或专业术语，严格使用 ```sip-ui lexicon 代码块（记录间用 --- 分隔），每项包含 term、pron（可选音标或领域）、meaning、quote（原文例句）和 nuance（易混辨析）。"
+  },
+  {
+    "id": "builtin-pele-diagram",
+    "title": "Pele 思维导图 / 流程图",
+    "slash": "diagram",
+    "scope": "all",
+    "builtin": true,
+    "body": "请使用标准 ```mermaid 代码块（Sip 内置 obsidianmd/pele 渲染引擎）把当前内容画成清晰的思维导图（mindmap + root((中心主题)) 缩进语法）或流程图（flowchart TD），严禁用 ASCII 字符树替代。"
+  },
+  {
+    "id": "builtin-diagram",
+    "title": "画成核心逻辑信息图",
+    "slash": "diagram",
+    "scope": "all",
+    "builtin": true,
+    "body": "/画图 请将当前内容的核心逻辑、关键数据与反直觉结论提炼成一张高审美中文信息图（Infographic），突出视觉层级、数据锚点与留白构图，避免大段文字堆砌。"
+  },
+  {
+    "id": "builtin-infographic-svg",
+    "title": "生成矢量信息图",
+    "slash": "infographic",
+    "scope": "all",
+    "builtin": true,
+    "body": "请将当前内容的核心结构提炼为一张高信息密度的 AntV Infographic 矢量信息图，直接输出一个 ```infographic 代码块（不加多余解释）。规则：第一行从 `infographic list-row-simple-horizontal-arrow`、`infographic sequence-timeline-simple`、`infographic compare-binary-horizontal-simple-fold`、`infographic list-grid-badge-card` 中按内容结构择一；紧跟 `data`、`title`（≤10字）、`desc`（≤20字）及 `items`（3~5 项，每项包含简短 `label` ≤8字 和 `desc` ≤18字）。"
+  },
+  {
+    "id": "builtin-quiz",
+    "title": "3 题核心自测",
+    "slash": "quiz",
+    "scope": "all",
+    "builtin": true,
+    "body": "请基于当前内容的核心概念，出 3 道检验真正理解的选择或简答自测题（由浅入深，避免死记硬背的细节题）。先只列出题目与选项，把参考答案和简短解析折叠或放在最底部「参考答案」区，方便我先自己思考。"
+  },
+  {
+    "id": "builtin-share-post",
+    "title": "提炼为分享短文",
+    "slash": "post",
+    "scope": "all",
+    "builtin": true,
+    "body": "请把当前内容最有启发的一个洞见，改写成一篇适合发 X / 即刻 / 朋友圈的 250~350 字高密度分享短文：用反直觉或具象场景开头，中段讲透核心逻辑，结尾留一个值得讨论的启发句。"
+  }
+]

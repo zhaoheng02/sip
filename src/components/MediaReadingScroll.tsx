@@ -1,10 +1,10 @@
 /**
- * [INPUT]: 伴读栏提供单集、标签与纸色。Scroll 上报视口，内层 View 上报正文大小。
- * [OUTPUT]: MediaReadingScroll 记录当前标签的阅读位置。按排版宽度恢复正文或文末。
+ * [INPUT]: 伴读栏提供单集、标签、纸色与可选滚动/TOC 控制器回调。Scroll 上报视口与用户滚动，内层 View 上报正文大小。
+ * [OUTPUT]: MediaReadingScroll 记录当前标签的阅读位置，并暴露 MediaReadingScrollController 供精读目录跳转预滚动。按排版宽度恢复正文或文末。
  * [POS]: 精读、导读与问答共用。问答与生成中的正文只滚动，不显示百分比。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { effect, Scroll, View, type ScrollRef, type Size } from "nsh";
+import { cleanup, effect, Scroll, View, type ScrollRef, type Size } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { readingProgressMode } from "../store/readingProgress";
 import { createReadingPosition, ReadingProgress } from "./ReadingProgress";
@@ -12,12 +12,25 @@ import { createReadingPosition, ReadingProgress } from "./ReadingProgress";
 export type ReadingPosition = { episode: string; y: number; size: Size; end: boolean };
 export type ReadingPositions = Partial<Record<"deep" | "guide" | "chat", ReadingPosition>>;
 
+export interface MediaReadingScrollController {
+  scrollTo: (y: number) => void;
+  getMetrics: () => {
+    scrollY: number;
+    viewportHeight: number;
+    contentHeight: number;
+    maxScroll: number;
+  };
+}
+
 export function MediaReadingScroll(p: {
   id: keyof ReadingPositions;
   positions: ReadingPositions;
   episode: string;
   paper?: boolean;
   ready?: boolean;
+  onController?: (ctrl: MediaReadingScrollController | null) => void;
+  onUserScroll?: () => void;
+  onScrollPosition?: (y: number, max: number) => void;
   children: JSX.Element;
 }) {
   const chat = p.id === "chat";
@@ -28,6 +41,25 @@ export function MediaReadingScroll(p: {
   const move = (target: number) => ref?.scrollTo({y:target, animated:false});
   const progress = createReadingPosition(move);
   const surface = () => p.paper ? "bg-[#FBF8F1] dark:bg-[#161513]" : "bg-background";
+  const controller: MediaReadingScrollController = {
+    scrollTo(target: number) {
+      const clamped = Math.max(0, Math.min(max, target));
+      y = clamped;
+      move(clamped);
+      progress.record(y, max, false);
+    },
+    getMetrics() {
+      return {
+        scrollY: y,
+        viewportHeight: height,
+        contentHeight: content?.height ?? 0,
+        maxScroll: max,
+      };
+    },
+  };
+  p.onController?.(controller);
+  cleanup(() => p.onController?.(null));
+
   effect(() => {
     if (episode === p.episode) return;
     episode = p.episode;
@@ -41,6 +73,7 @@ export function MediaReadingScroll(p: {
     y = Math.max(0, Math.min(max, offset));
     if (content && (chat || p.ready)) p.positions[p.id] = {episode, y, size:content, end:max>0 && y>=max-1};
     progress.record(y, max, scrolling);
+    p.onScrollPosition?.(y, max);
   }
 
   function layout(size: Size) {
@@ -64,6 +97,9 @@ export function MediaReadingScroll(p: {
   return <View class="flex-1 relative overflow-hidden" onLayout={e=>progress.height.set(e.bounds.size.height)}>
     <Scroll ref={r=>{ref=r;}} testID={"media-scroll-"+p.id}
       smoothWheel scrollEventThrottle={32} class={chat ? "flex-1" : "flex-1 "+surface()}
+      onTouchStartCapture={() => p.onUserScroll?.()}
+      onScrollDragStart={() => p.onUserScroll?.()}
+      onWheel={() => p.onUserScroll?.()}
       onLayout={e=>{
         const first = !height;
         height=e.bounds.size.height;

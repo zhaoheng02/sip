@@ -29,9 +29,9 @@ function ratio(fg: string, bg: string) {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-test("五套阅读主题在深浅模式下均能辨认原文与强调色", () => {
+test("四套阅读主题在深浅模式下均能辨认原文与强调色", () => {
   for (const theme of SIP_THEMES) {
-    for (const colors of [theme.light, theme.dark]) {
+    for (const colors of [theme.light, theme.dark, { ...theme.light, paper: theme.light.article }]) {
       const resolve = articleInk(colors);
       for (const source of ["#000000", "#111111", "#333333", "#ffffff", "#673bb7", "#ffd800", "#790027"]) {
         const color = resolve(source) ?? colors.ink;

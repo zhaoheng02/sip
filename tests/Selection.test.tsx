@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Selection.tsx 的原生窗口。
- * [OUTPUT]: 验证工具位置、记忆色一键划线 Split Button、色板持久化与非法值回退、右键划线、笔记、颜色、收藏、生词与出处。
+ * [OUTPUT]: 验证笔记删除弹层的窗口边界、按钮可用性与工具位置、记忆色一键划线 Split Button、色板持久化与非法值回退、右键划线、笔记、颜色、收藏、生词与出处。
  * [POS]: 独立验证三类选文共用的操作。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -437,6 +437,42 @@ test("知识本隐藏微信读书只读摘录的删除入口，保留本地划�
   expect(app.shows("id:kv-hl-del-hl-local-kv-btn")).toBe(true);
 });
 
+test("知识本在窗口弹层确认删除划线和想法，取消不发送请求",async()=>{
+  using app=await open("./Selection.tsx",{platform:"macos",locale:"zh-CN"});
+  await app.press("id:seed-narrow-notes");
+  const prefix="id:kv-hl-del-hl-note";
+  await app.waitFor(prefix+"-btn");
+  await app.press(prefix+"-btn");
+  await app.waitFor(prefix+"-confirm-backdrop");
+  expect(app.shows("text:删除划线和想法？")).toBe(true);
+  await app.wait(250);
+  // NSH 0.11.1 的 layout().clipped 会越过 Modal 继续检查背后的列表。
+  // 弹窗以窗口为裁剪边界。逐边核对卡片和按钮，再实际按下两个操作。
+  const windowFrame=app.layout(prefix+"-confirm-backdrop")!;
+  const card=app.layout(prefix+"-confirm")!;
+  expect(windowFrame.width).toBeGreaterThan(app.layout("id:highlights-view")!.width);
+  const cancel=app.layout(prefix+"-cancel")!;
+  const confirm=app.layout(prefix+"-confirm-btn")!;
+  for(const [inner,outer] of [[card,windowFrame],[cancel,card],[confirm,card]]){
+    expect(inner.hidden).toBe(false);
+    expect(inner.width>0 && inner.height>0).toBe(true);
+    expect(inner.x>=outer.x && inner.y>=outer.y).toBe(true);
+    expect(inner.x+inner.width<=outer.x+outer.width).toBe(true);
+    expect(inner.y+inner.height<=outer.y+outer.height).toBe(true);
+  }
+  expect(cancel.x+cancel.width<=confirm.x || cancel.y+cancel.height<=confirm.y).toBe(true);
+  await app.press(prefix+"-cancel");
+  await app.wait(250);
+  expect(app.shows(prefix+"-confirm")).toBe(false);
+  expect(app.shows("text:ops:add=0|color=0|note=0|del=0|count=1")).toBe(true);
+  await app.press(prefix+"-btn");
+  await app.waitFor(prefix+"-confirm-btn");
+  await app.press(prefix+"-confirm-btn");
+  await app.waitFor("text:ops:add=0|color=0|note=0|del=1|count=0");
+  expect(app.shows(prefix+"-confirm")).toBe(false);
+  expect(app.shows(prefix+"-btn")).toBe(false);
+});
+
 test("重叠并发删除同一划线仅发一次 RPC 且 highlightCount 只扣减一次",async()=>{
   using app=await open("./Selection.tsx",{platform:"macos",locale:"zh-CN"});
   await app.press("id:test-concurrent-delete");
@@ -458,4 +494,16 @@ test("选文管理态改色失败不会污染下次默认记忆色",async()=>{
   await app.waitFor("text:ops:add=0|color=1|note=0|del=0|count=1");
   expect(app.shows("text:memColor:amber")).toBe(true);
   expect(app.shows("text:amber|||1")).toBe(true);
+});
+
+test("更多菜单同时展示「朗读」与「从这里开始朗读」，点击从这里开始朗读触发回调",async()=>{
+  using app=await open("./Selection.tsx",{platform:"macos",locale:"zh-CN"});
+  await app.press("id:article");
+  await app.press("id:sample-more");
+  await app.waitFor("id:sample-read");
+  await app.waitFor("id:sample-readFromHere");
+  expect(app.shows("text:从这里开始朗读")).toBe(true);
+  await app.press("id:sample-readFromHere");
+  await app.waitFor("text:speech:readFromHere");
+  expect(app.shows("id:sample-bar")).toBe(false);
 });

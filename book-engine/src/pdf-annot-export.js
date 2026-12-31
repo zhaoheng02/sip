@@ -78,6 +78,20 @@ async function resolveQuoteNormalizedRects(page, hl) {
   if (hl.regionRect && typeof hl.regionRect.x === "number") {
     return [hl.regionRect];
   }
+  // 2. If highlight carries exact normalized text rects saved at selection time
+  if (Array.isArray(hl.pdfRects) && hl.pdfRects.length > 0) {
+    const valid = hl.pdfRects.filter(
+      (r) =>
+        r &&
+        typeof r.x === "number" &&
+        typeof r.y === "number" &&
+        typeof r.width === "number" &&
+        typeof r.height === "number" &&
+        r.width > 0 &&
+        r.height > 0
+    );
+    if (valid.length > 0) return valid;
+  }
   const regMatch = /#region=([\d.]+),([\d.]+),([\d.]+),([\d.]+)/.exec(String(hl.locationCfi || ""));
   if (regMatch) {
     return [

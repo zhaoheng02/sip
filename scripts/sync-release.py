@@ -2,7 +2,7 @@
 """
 [INPUT]: Homebrew Tap 的单应用同步工作流、release_api 查询的 Sip 公开 Release、本地签名产物、sip-website 和 SIP_WAIT_FOR_DESKTOP。
 [OUTPUT]: 同步已上传的安装包。--with-cask 同步并复验双架构 Homebrew 校验值。仅在 AppImage 与校验文件匹配时写入官网元数据和 README 条目。
-[POS]: release.sh 的最后一步。并发核对官网五个入口。只重试 GitHub 读取。全平台发布可等齐 CI 文件再切换官网。
+[POS]: release.sh 的最后一步。核对官网 release.json、双语页面与 llms.txt。只重试 GitHub 读取。全平台发布可等齐 CI 文件再切换官网。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -189,18 +189,26 @@ def live(data):
     def get(path):
         return run("curl","-fsSL","--max-time","15",WEB+path)
     url = BASE + "/tag/" + data["tag"]
-    paths = ["/", "/en/", "/download/", "/en/download/", "/llms.txt"]
+    # 首页直接下载。标签与构建号由官网公开清单提供，OTA 沿用整包的下载地址。
+    paths = ["/", "/en/", "/download/", "/en/download/", "/llms.txt", "/release.json"]
+    version = data["version"]
+    names = ["macos-arm64.dmg", "macos-x86_64.dmg"]
+    names.extend(name for key, name in DESKTOP_ARCHIVES.items() if key + "Sha" in data)
+    urls = [f"{BASE}/download/v{version}/Sip-{version}-{name}" for name in names]
+    expected = dict(releaseUrl=url, appId="ai.qiaomu.sip", tag=data["tag"], build=data["build"], version=version)
     hashes = [data[k] for k in ("dmgSha256", "intelSha", "winSha", "linuxSha", "appImageSha") if k in data]
     appimage = f"{BASE}/download/v{data['version']}/{appimage_names(data['version'])[0]}"
     with ThreadPoolExecutor(max_workers=len(paths)) as pool:
         for _ in range(60):
             try:
-                zh, en, zh_download, en_download, llms = pool.map(get, paths)
-                if (all(url + '"' in home for home in (zh, en)) and url in llms and
+                zh, en, zh_download, en_download, llms, raw = pool.map(get, paths)
+                manifest = json.loads(raw)
+                if (isinstance(manifest, dict) and expected.items() <= manifest.items() and
+                        all(link in page for link in urls for page in (zh, en, zh_download, en_download, llms)) and
                         all(h in page for h in hashes for page in (zh_download, en_download)) and
                         ("appImageAsset" in data or all(appimage not in page for page in (zh_download, en_download)))):
                     return
-            except subprocess.CalledProcessError:
+            except (subprocess.CalledProcessError, json.JSONDecodeError):
                 pass
             time.sleep(3)
     raise RuntimeError("官网尚未同步，请检查 sip-website 的部署任务")

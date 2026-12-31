@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on state::SipState, reqwest (redirect::none), hmac, sha1, hex, qrcode, image, base64, tokio, serde_json
+ * [INPUT]: 释放本机凭据锁后再回读磁盘。depends on state::SipState, reqwest (redirect::none), hmac, sha1, hex, qrcode, image, base64, tokio, serde_json
  * [OUTPUT]: exports weread_upload_status, weread_upload_qr_start, weread_upload_qr_poll, weread_upload_logout, weread_upload_send_book, weread_upload_progress, weread_upload_cancel
  * [POS]: Native WeRead web QR login & Tencent COS direct personal-book upload (decoupled from official Agent Gateway sync)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -148,12 +148,13 @@ fn build_http_client(timeout_secs: u64) -> Result<Client> {
 }
 
 fn load_creds(state: &SipState) -> Option<WeReadWebCreds> {
-    let raw = state
+    // 回读磁盘也会获取同一把锁。先结束缓存读取。
+    let cached = state
         .local_keys
         .lock()
         .get(SESSION_KEY_SLOT)
-        .cloned()
-        .or_else(|| state.reload_local_api_key(SESSION_KEY_SLOT))?;
+        .cloned();
+    let raw = cached.or_else(|| state.reload_local_api_key(SESSION_KEY_SLOT))?;
     let creds: WeReadWebCreds = serde_json::from_str(&raw).ok()?;
     creds.valid().then_some(creds)
 }
@@ -1017,6 +1018,16 @@ fn async_stream_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_session_does_not_lock_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_state::make_test_state(dir.path());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || tx.send(load_creds(&state).is_none()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_secs(5)).expect("空缓存回读超时"));
+        task.join().unwrap();
+    }
 
     #[test]
     fn cos_signature_matches_rfc_shape() {

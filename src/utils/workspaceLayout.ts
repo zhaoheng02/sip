@@ -1,17 +1,47 @@
 /**
  * [INPUT]: 使用窗口内宽、工作区内容和用户保存的列宽。
- * [OUTPUT]: 双栏设置页空间不足时使用临时侧栏。fitWorkspace 计算临时列宽、拖拽上限和侧栏显示方式。
- * [POS]: SipShell 分配导航、列表和内容宽度。阅读器与播放器约束各自的右栏。
+ * [OUTPUT]: 双栏设置页空间不足时使用临时侧栏。fitWorkspace 计算临时列宽、拖拽上限和侧栏显示方式；导出书内、文章与音视频伴读栏的动态比例上限及自适应宽度（取消固定像素封顶，书内伴读最小 260px 并预留 8px 无缝 WebView 右内距使 ±8px 光标热区零遮挡，保留两侧最小可读宽度）。
+ * [POS]: SipShell 分配导航、列表和内容宽度。阅读器与播放器约束各自的伴读栏。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export const READING_MIN = 396;
+export const BOOK_READING_MIN = 320;
+export const BOOK_INSPECTOR_MIN = 260;
 export const INSPECTOR_MIN = 310;
 export const PLAYER_MIN = 380;
 export const COMPANION_MIN = 290;
 export const PLAYER_GUTTER = 8;
+export const BOOK_WEBVIEW_GUTTER = 8;
+export const COMPANION_FALLBACK_MAX = 720;
 const SIDEBAR_MIN = 184;
 const STREAM_MIN = 250;
 const SPLITTER = 1;
+
+export function bookInspectorMax(workspaceWidth: number): number {
+  return workspaceWidth > 0
+    ? Math.max(BOOK_INSPECTOR_MIN, Math.floor(workspaceWidth) - BOOK_READING_MIN - BOOK_WEBVIEW_GUTTER - SPLITTER)
+    : COMPANION_FALLBACK_MAX;
+}
+
+export function fitBookInspector(workspaceWidth: number, preferred: number): number {
+  return Math.min(bookInspectorMax(workspaceWidth), Math.max(BOOK_INSPECTOR_MIN, Math.round(preferred)));
+}
+
+export function articleInspectorMax(workspaceWidth: number): number {
+  return workspaceWidth > 0
+    ? Math.max(INSPECTOR_MIN, Math.floor(workspaceWidth) - READING_MIN - SPLITTER)
+    : COMPANION_FALLBACK_MAX;
+}
+
+export function fitArticleInspector(workspaceWidth: number, preferred: number): number {
+  return Math.min(articleInspectorMax(workspaceWidth), Math.max(INSPECTOR_MIN, Math.round(preferred)));
+}
+
+export function mediaCompanionMax(workspaceWidth: number): number {
+  return workspaceWidth > 0
+    ? Math.max(COMPANION_MIN, Math.floor(workspaceWidth) - PLAYER_MIN - PLAYER_GUTTER)
+    : COMPANION_FALLBACK_MAX;
+}
 
 type Pane = "article" | "notes" | "player" | "media" | "studio" | "settings";
 

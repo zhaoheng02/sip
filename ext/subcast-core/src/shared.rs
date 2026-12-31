@@ -17,8 +17,8 @@ const TC_ONLY: &str = "這為義樂書買亂爭亞產親僅從倉儀們眾會偉
 pub fn normalize_zh_lang(raw: &str) -> Option<&'static str> {
     let l = raw.trim().to_ascii_lowercase().replace('_', "-");
     match l.as_str() {
-        "zh" | "zh-cn" | "zh-hans" | "zh-sg" => Some("zh-CN"),
-        "zh-tw" | "zh-hant" | "zh-hk" | "zh-mo" => Some("zh-TW"),
+        "zh" | "zh-cn" | "zh-hans" | "zh-sg" | "zh-hans-cn" | "zh-hans-sg" => Some("zh-CN"),
+        "zh-tw" | "zh-hant" | "zh-hk" | "zh-mo" | "zh-hant-tw" | "zh-hant-hk" | "zh-hant-mo" => Some("zh-TW"),
         _ => None,
     }
 }

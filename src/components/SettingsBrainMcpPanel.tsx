@@ -90,6 +90,7 @@ export function SettingsBrainMcpSection(){
   const rearviewStats=signal<RearviewStats|null>(null);
   const rearviewRecent=signal<RearviewEntry[]>([]);
   const freezing=signal(false), freezeStatus=signal("");
+  const exportingBundle=signal(false), bundleDone=signal(false), bundleStatus=signal("");
   void sipApi.getMcpStatus().then(res=>info.set(res)).catch(()=>status.set("未能读取连接信息，请重新打开 Sip。"));
   void sipApi.getRearview(5).then(res=>{rearviewStats.set(res.stats);rearviewRecent.set(res.recent);}).catch(()=>{});
   async function copy(value:string){
@@ -144,6 +145,25 @@ export function SettingsBrainMcpSection(){
       freezing.set(false);
     }
   }
+  async function exportDiagnosticBundle(){
+    if(exportingBundle())return;
+    exportingBundle.set(true);
+    bundleStatus.set("");
+    try {
+      const res=await sipApi.exportDiagnosticBundle();
+      bundleDone.set(true);
+      setTimeout(()=>bundleDone.set(false),2600);
+      await Clipboard.write({text:res.summaryText}).catch(()=>{});
+      void sipApi.revealPath(res.path).catch(()=>{});
+      const kb=Math.max(1,Math.round(res.sizeBytes/1024));
+      bundleStatus.set(`已导出 ${res.fileName}（${kb} KB · ${res.stallCount} 份快照），摘要已复制。`);
+      notify("已导出问题诊断包并打开所在目录");
+    }catch(e){
+      bundleStatus.set("导出失败："+String(e).replace(/^Error:\s*/i,""));
+    }finally{
+      exportingBundle.set(false);
+    }
+  }
   return <View class="gap-4">
     <View testID="settings-target-mcp" ref={settingAnchor("mcp")} class={card}>
       <View class="flex-row items-center justify-between gap-3">
@@ -187,11 +207,15 @@ export function SettingsBrainMcpSection(){
         </View>
         <View class="flex-row items-center gap-2">
           <SipButton testID="sip-doctor-run" size="xs" variant="secondary" label="运行自检" loading={diagnosing} onPress={runDoctor}/>
+          <SipButton testID="sip-doctor-export-bundle" size="xs" variant="primary" label="导出诊断包 (.zip)" loadingLabel="打包中…" doneLabel="已导出" loading={exportingBundle} done={bundleDone} onPress={exportDiagnosticBundle}/>
           <If when={!!diagReport()}>
             <SipButton testID="sip-doctor-copy" size="xs" variant="ghost" icon={Copy} label="复制报告" onPress={()=>copy(diagReport()!.markdown)}/>
           </If>
         </View>
       </View>
+      <If when={!!bundleStatus()}>
+        <Text class={hint}>{bundleStatus()}</Text>
+      </If>
       <If when={!!diagError()}>
         <Text class="text-[12px] text-red-600 dark:text-red-400">{diagError()}</Text>
       </If>

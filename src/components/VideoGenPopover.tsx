@@ -1,13 +1,18 @@
 /**
  * [INPUT]: desktopFiles 提供本机路径或文件操作文案。VideoChoices 选择或改写风格。videoArtifacts 提供制作选项。原生播放器读取本地首镜。
- * [OUTPUT]: 导出视频配置、进度和重试面板。联网授权和检索词随本次弹层销毁。
+ * [OUTPUT]: 导出视频配置、进度和重试面板。首镜预览接入 videoPlayback 互斥与卸载即停。联网授权和检索词随本次弹层销毁。
  * [POS]: Shared frontend quick-config popover and progress bar mounted above AI chat composers in ArticleReader, MediaCompanionPanel, and BookReaderInspector
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { toFileUrl } from "../utils/desktopFiles";
-import { cleanup, Scroll, signal, Text, Video, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, Video, View } from "nsh";
 import { Input } from "nsh/base";
 import { openAiProviderSettings } from "../store/appStore";
+import {
+  claimActiveVideo,
+  nextVideoSessionId,
+  releaseActiveVideo,
+} from "../store/videoPlayback";
 import { classifyAiError } from "../utils/aiErrorAction";
 import { SIP_ACCENT } from "../utils/tokens";
 import {
@@ -194,8 +199,32 @@ export interface VideoGenProgressBarProps {
 
 export function VideoGenProgressBar(props: VideoGenProgressBarProps) {
   const previewing = signal(false);
+  const sessionId = nextVideoSessionId("video-gen-preview");
   const previewUrl = () => toFileUrl(props.previewPath());
   const pct = () => Math.max(4, Math.min(100, Math.round(props.progress() * 100)));
+
+  effect(() => {
+    const _path = props.previewPath();
+    previewing.set(false);
+    releaseActiveVideo(sessionId);
+  });
+
+  effect(() => {
+    if (!(previewing() && Boolean(props.previewPath()))) {
+      releaseActiveVideo(sessionId);
+      return;
+    }
+    claimActiveVideo({
+      id: sessionId,
+      leavePolicy: () => "stop",
+      stop: () => previewing.set(false),
+    });
+  });
+
+  cleanup(() => {
+    previewing.set(false);
+    releaseActiveVideo(sessionId);
+  });
   return (
     <View class="rounded-xl border border-primary/30 bg-primary/5 px-3 py-2.5 gap-2 my-1">
       <View class="flex-row items-center justify-between gap-2">

@@ -1,6 +1,6 @@
 //! [INPUT]: 本轮 JPEG 附件透传给 OAR。调试版设置 SUBCAST_TEST_AGENT_DIR 时只认测试目录内的程序。其余读取用户路径、系统代理、语言和并发设置。
 //! [OUTPUT]: installed 只查安装路径，detect 另查版本与登录状态。提供本机工具目录、登录状态、模型查询、流式问答、独立生图和退出清理。
-//! [POS]: 桌面端与命令行共用此入口。OAR 负责进程池和协议。
+//! [POS]: Claude 每轮使用独立进程，历史仅由调用方提供。桌面端与命令行共用此入口。OAR 负责进程池和协议。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 use anyhow::{Result, anyhow};
@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, atomic::AtomicBool},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 // Keep Sip's public enum, catalog order and concurrency policy independent of
@@ -23,7 +23,7 @@ macro_rules! sip_agents {
         pub enum Kind { $($kind),+ }
 
         impl Kind {
-            pub const ALL: [Self; 23] = [$(Self::$kind),+];
+            pub const ALL: [Self; 24] = [$(Self::$kind),+];
         }
 
         impl From<Kind> for Agent {
@@ -37,7 +37,7 @@ macro_rules! sip_agents {
 sip_agents! {
     Claude, Codex, Antigravity, Gemini, Qwen, Kimi, Opencode, Copilot, Cursor,
     Grok, Dsh, Codebuddy, Kilo, Mimo, Goose, Kiro, Auggie, Droid, Cline, Hermes,
-    Devin, Omp, QoderCn,
+    Devin, Omp, QoderCn, Doubao,
 }
 
 impl Kind {
@@ -108,6 +108,7 @@ pub fn catalog_meta(kind: Kind) -> AgentCatalogItem {
         Kind::Devin => "Devin CLI（进程内 ACP 模式）",
         Kind::Omp => "Oh My Pi（OMP）编码代理 CLI",
         Kind::QoderCn => "Qoder CLI（含中国版 qoderclicn）",
+        Kind::Doubao => "字节官方豆包 CLI（@bytedance/doubao-cli，ACP 模式，复用豆包登录）",
     };
     AgentCatalogItem {
         id: format!("cli-{}", kind.id()),
@@ -131,9 +132,9 @@ static POOL: LazyLock<Pool> = LazyLock::new(|| {
     Pool::new(PoolOptions {
         client_name: "subcast".into(),
         client_version: env!("CARGO_PKG_VERSION").into(),
-        max_parallel: 3,
-        // Preserve Sip's bounded history for matching Claude instructions and model.
-        claude_turns: 6,
+        max_parallel: 4,
+        // 相同指令和模型可来自不同会话。历史已随本轮请求发送。
+        claude_turns: 1,
         ..PoolOptions::default()
     })
 });
@@ -185,8 +186,34 @@ pub async fn shutdown_pool(budget: Duration) -> bool {
     POOL.shutdown(budget).await
 }
 
+static WARM_AT: LazyLock<parking_lot::RwLock<HashMap<Kind, Instant>>> =
+    LazyLock::new(Default::default);
+const WARM_TTL: Duration = Duration::from_secs(20);
+static PATH_CACHE: LazyLock<parking_lot::RwLock<Option<(Instant, HashMap<Kind, Option<(PathBuf, bool)>>)>>> =
+    LazyLock::new(Default::default);
+const PATH_CACHE_TTL: Duration = Duration::from_secs(30);
+
 pub async fn warm(kind: Kind, path: &Path) {
     let _ = POOL.warm(&target(kind, path)).await;
+}
+
+/// Debounced background pre-warm using the cached binary path (safe to call on panel open / focus / typing).
+pub async fn warm_kind(kind: Kind) {
+    let now = Instant::now();
+    {
+        let map = WARM_AT.read();
+        if map
+            .get(&kind)
+            .is_some_and(|last| now.duration_since(*last) < WARM_TTL)
+        {
+            return;
+        }
+    }
+    let Some(path) = path_of(kind) else {
+        return;
+    };
+    WARM_AT.write().insert(kind, now);
+    let _ = POOL.warm(&target(kind, &path)).await;
 }
 
 static PATH_OVERRIDES: LazyLock<parking_lot::RwLock<HashMap<Kind, PathBuf>>> =
@@ -194,6 +221,7 @@ static PATH_OVERRIDES: LazyLock<parking_lot::RwLock<HashMap<Kind, PathBuf>>> =
 
 pub fn set_path_overrides(map: HashMap<Kind, PathBuf>) {
     *PATH_OVERRIDES.write() = map;
+    *PATH_CACHE.write() = None;
 }
 
 pub fn path_overrides() -> HashMap<Kind, PathBuf> {
@@ -238,7 +266,32 @@ fn locate(paths: &SearchPath, kind: Kind) -> Option<(PathBuf, bool)> {
 }
 
 pub fn path_of(kind: Kind) -> Option<PathBuf> {
-    locate(&search_path(), kind).map(|(path, _)| path)
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SUBCAST_TEST_AGENT_DIR").is_some() {
+        return locate(&search_path(), kind).map(|(path, _)| path);
+    }
+    let now = Instant::now();
+    {
+        let guard = PATH_CACHE.read();
+        if let Some((at, map)) = guard.as_ref()
+            && now.duration_since(*at) < PATH_CACHE_TTL
+            && let Some(cached) = map.get(&kind)
+        {
+            return cached.as_ref().map(|(p, _)| p.clone());
+        }
+    }
+    let found = locate(&search_path(), kind);
+    let mut guard = PATH_CACHE.write();
+    let fresh = guard
+        .as_ref()
+        .is_some_and(|(at, _)| now.duration_since(*at) < PATH_CACHE_TTL);
+    if !fresh {
+        *guard = Some((now, HashMap::new()));
+    }
+    if let Some((_, map)) = guard.as_mut() {
+        map.insert(kind, found.clone());
+    }
+    found.map(|(path, _)| path)
 }
 
 // Apps launched from the Dock may have neither a shell PATH nor a proxy.
@@ -386,6 +439,8 @@ pub struct Request<'a> {
     /// The answer must be JSON (translation). The prompt asks for it; agents have no JSON mode, so it is only
     /// used to remind them once more.
     pub json: bool,
+    /// Interactive low-latency hint: when `effort` is unspecified, prefer `"low"` across local CLI/ACP agents.
+    pub quick: bool,
 }
 
 /// One answer from a local agent, streamed through `on_delta`. Uses a warm process when one is free.
@@ -434,7 +489,7 @@ pub(crate) async fn complete_with_images(
         .effort
         .map(str::trim)
         .filter(|e| !matches!(*e, "" | "auto" | "default"))
-        .or_else(|| (kind == Kind::Codex).then_some("low"));
+        .or_else(|| (kind == Kind::Codex || req.quick).then_some("low"));
     let prompt = Prompt {
         text,
         images,
@@ -527,8 +582,21 @@ fn friendly(kind: Kind, e: anyhow::Error) -> anyhow::Error {
     {
         e.context(format!(
             "{name} 需要登录：在终端运行 {} 完成登录后，回到 SubCast 点「重新检测」",
-            kind.exe()
+            Agent::from(kind).setup().login
         ))
+    } else if kind == Kind::Doubao
+        && [
+            "unknown command",
+            "unknown option",
+            "unknown flag",
+            "unrecognized",
+            "invalid command",
+            "unexpected argument",
+        ]
+        .iter()
+        .any(|needle| l.contains(needle))
+    {
+        e.context("当前检测到的 doubao 不支持官方 ACP 模式（可能是旧版或社区版 doubao-cli）。请安装字节官方 CLI：npm install -g @bytedance/doubao-cli，运行 doubao login 后回到 Sip 点「重新检测」")
     } else if l.contains("rate limit")
         || l.contains("usage limit")
         || l.contains("quota")
@@ -616,7 +684,7 @@ mod live {
                 let t0 = Instant::now();
                 let (model, ask) = (std::env::var("MODEL").ok(), std::env::var("ASK").ok());
                 let user = ask.as_deref().unwrap_or(r#"Reply exactly {"ok":true}"#);
-                let r = complete(f.kind, Path::new(&f.path), Request { system: if ask.is_some() { "" } else { "Answer with JSON only." }, user, model: model.as_deref(), effort: None, json: ask.is_none() }, Arc::new(AtomicBool::new(false)), |_| {}).await;
+                let r = complete(f.kind, Path::new(&f.path), Request { system: if ask.is_some() { "" } else { "Answer with JSON only." }, user, model: model.as_deref(), effort: None, json: ask.is_none(), quick: false }, Arc::new(AtomicBool::new(false)), |_| {}).await;
                 println!("  {round}: {:.1}s -> {:?}", t0.elapsed().as_secs_f64(), r.map(|s| s.chars().take(80).collect::<String>()));
             }
         }
@@ -764,7 +832,7 @@ mod catalog_tests {
 
     #[test]
     fn every_settings_id_and_binary_resolves_to_the_original_kind() {
-        assert_eq!(catalog().len(), 23);
+        assert_eq!(catalog().len(), 24);
         for (kind, item) in Kind::ALL.into_iter().zip(catalog()) {
             assert_eq!(item.kind, kind);
             assert_eq!(Kind::parse(&item.id), Some(kind));
@@ -784,11 +852,44 @@ mod catalog_tests {
             ("cli-agy", Kind::Antigravity),
             ("cursor-agent", Kind::Cursor),
             ("kiro-cli", Kind::Kiro),
+            ("doubao", Kind::Doubao),
+            ("cli-doubao", Kind::Doubao),
+            ("doubao-cli", Kind::Doubao),
         ] {
             assert_eq!(Kind::parse(alias), Some(kind));
         }
         assert_eq!(Kind::QoderCn.id(), "qoder-cn");
         assert_eq!(Kind::parse("cli-other"), None);
+        let doubao = catalog_meta(Kind::Doubao);
+        assert_eq!(doubao.id, "cli-doubao");
+        assert_eq!(doubao.exe, "doubao");
+        assert_eq!(doubao.login_command, "doubao login");
+        assert_eq!(doubao.install_command, "npm install -g @bytedance/doubao-cli");
+        assert_eq!(
+            doubao.windows_install_command.as_deref(),
+            Some("npm install -g @bytedance/doubao-cli")
+        );
+        assert_eq!(
+            doubao.docs_url,
+            "https://www.doubao.com/work/docs/zh-cn/doubao-cli"
+        );
+    }
+
+    #[test]
+    fn doubao_friendly_errors_guide_login_and_official_cli() {
+        let auth_err = friendly(
+            Kind::Doubao,
+            anyhow!("Authentication required: Run doubao login in a terminal and reconnect."),
+        )
+        .to_string();
+        assert!(auth_err.contains("doubao login"), "{auth_err}");
+
+        let incompat_err = friendly(Kind::Doubao, anyhow!("unknown command: acp")).to_string();
+        assert!(
+            incompat_err.contains("@bytedance/doubao-cli"),
+            "{incompat_err}"
+        );
+        assert!(incompat_err.contains("doubao login"), "{incompat_err}");
     }
 
     #[test]

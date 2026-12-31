@@ -1,11 +1,27 @@
 /**
- * [INPUT]: Player 合成节目、标签保存请求与 NSH 窗口几何。
+ * [INPUT]: mediaReading 提供双源单集的播放规则。Player 合成节目、标签保存请求与 NSH 窗口几何。
  * [OUTPUT]: 核对换位后的听写草稿。验证三项独立开关、回读与当前页回退。检查五标签窄栏、换位和专注往返。
  * [POS]: 覆盖伴读栏与播放器的协作，不依赖外部视频或 AI。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { expect, open, test, type App } from "nsh/test";
-import { readMediaTabs, visibleMediaTab } from "../src/store/mediaReading";
+import { playbackVideoId, readMediaTabs, visibleMediaTab } from "../src/store/mediaReading";
+
+test("精选播客优先播放音频，原视频、独立视频与本地媒体不变", () => {
+  const ep = { guid: "lex-507", videoId: "Ghu6Od2nCuA", audioUrl: "https://example.invalid/507.mp3" };
+  expect(playbackVideoId(ep)).toBe(null);
+  expect(ep.videoId).toBe("Ghu6Od2nCuA");
+  expect(playbackVideoId({...ep, audioUrl: ""})).toBe(ep.videoId);
+  expect(playbackVideoId({...ep, guid: ep.videoId})).toBe(ep.videoId);
+  expect(playbackVideoId({...ep, origin: "local"})).toBe(ep.videoId);
+});
+
+test("播客带视频时进入音频工作区，不加载视频画面", async () => {
+  using app = await player({"media.dual":"1"});
+  await app.waitFor("id:audio-subtitle-toggle");
+  expect(app.shows("id:video-frame")).toBe(false);
+  expect(app.shows(tab("deep"))).toBe(true);
+});
 
 function player(storage: Record<string,string> = {}, locale = "zh-CN") {
   return open("./Player.tsx", {platform:"macos", width:1480, height:840, locale, storage, clock:{}});

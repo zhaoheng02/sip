@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 从 media_save 读取下载详情。为 Sip 的单集数据库注册上一版快照。depends on subcast_core::ctx::{CoreCtx, ProgressEvent}, rss_db::{RssArticle, RssDb}, tokio::runtime::Runtime
- * [OUTPUT]: 预览全文只补齐同一篇订阅的空缺视频和图片。每个 SipState 独立保存媒体标题快照。exports SipState singleton (with bounded preview article cache, unified resolver, and `#[cfg(test)]` temp-dir data isolation), TaskStatus progress tracker, live stream text/status hub, and CLI concurrency/abort registries
- * [POS]: Process-wide native runtime container shared by all SipEngine RPC routes in ext/sip-native
+ * [OUTPUT]: 按单集缓存实时字幕。按时间排序去重。预览全文只补齐同一篇订阅的空缺视频和图片。每个 SipState 独立保存媒体标题快照。exports SipState singleton (with bounded preview article cache, unified resolver, and `#[cfg(test)]` temp-dir data isolation), TaskStatus progress tracker, live stream text/status hub, and CLI concurrency/abort registries
+ * [POS]: 读取优先使用空闲连接。Process-wide native runtime container shared by all SipEngine RPC routes in ext/sip-native
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::book_db::BookDb;
@@ -49,6 +49,95 @@ pub struct StreamRankSession {
     pub created_at: i64,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct LiveTranscriptBuffer {
+    pub revision: u64,
+    pub segments: Vec<subcast_core::model::Segment>,
+}
+
+pub fn push_live_segment(
+    store: &Mutex<HashMap<String, LiveTranscriptBuffer>>,
+    episode_id: &str,
+    seg: subcast_core::model::Segment,
+) {
+    if seg.text.trim().is_empty() || !seg.start.is_finite() || !seg.end.is_finite() {
+        return;
+    }
+    let mut map = store.lock();
+    let buf = map.entry(episode_id.to_string()).or_default();
+    let idx = buf
+        .segments
+        .partition_point(|s| (s.start, s.end) <= (seg.start, seg.end));
+    let dup_prev = idx > 0
+        && (buf.segments[idx - 1].start - seg.start).abs() < 0.01
+        && (buf.segments[idx - 1].end - seg.end).abs() < 0.01
+        && buf.segments[idx - 1].text == seg.text;
+    let dup_next = idx < buf.segments.len()
+        && (buf.segments[idx].start - seg.start).abs() < 0.01
+        && (buf.segments[idx].end - seg.end).abs() < 0.01
+        && buf.segments[idx].text == seg.text;
+    if dup_prev || dup_next {
+        return;
+    }
+    buf.segments.insert(idx, seg);
+    buf.revision = buf.revision.wrapping_add(1);
+}
+
+pub fn clear_live_transcript(
+    store: &Mutex<HashMap<String, LiveTranscriptBuffer>>,
+    episode_id: &str,
+) {
+    store.lock().remove(episode_id);
+}
+
+pub fn snapshot_live_transcript(
+    store: &Mutex<HashMap<String, LiveTranscriptBuffer>>,
+    episode_id: &str,
+    since_revision: Option<u64>,
+    active: bool,
+) -> serde_json::Value {
+    let map = store.lock();
+    let Some(buf) = map.get(episode_id) else {
+        if since_revision == Some(0) {
+            return serde_json::json!({
+                "active": active,
+                "revision": 0u64,
+                "count": 0usize,
+                "coveredSec": 0.0f64,
+                "segments": [],
+            });
+        }
+        return serde_json::json!({
+            "active": active,
+            "revision": 0u64,
+            "count": 0usize,
+            "coveredSec": 0.0f64,
+            "segments": [],
+        });
+    };
+    let count = buf.segments.len();
+    let covered_sec = buf
+        .segments
+        .iter()
+        .fold(0.0f64, |acc, s| acc.max(if s.end.is_finite() { s.end } else { 0.0 }));
+    if buf.revision > 0 && since_revision == Some(buf.revision) {
+        return serde_json::json!({
+            "active": active,
+            "revision": buf.revision,
+            "count": count,
+            "coveredSec": covered_sec,
+            "unchanged": true,
+        });
+    }
+    serde_json::json!({
+        "active": active,
+        "revision": buf.revision,
+        "count": count,
+        "coveredSec": covered_sec,
+        "segments": buf.segments,
+    })
+}
+
 pub struct SipState {
     pub rt: tokio::runtime::Runtime,
     pub rss_db: Mutex<RssDb>,
@@ -59,6 +148,7 @@ pub struct SipState {
     pub subcast: Arc<CoreCtx>,
     pub(crate) media_titles: crate::media_titles::MediaTitles,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
+    pub live_transcripts: Arc<Mutex<HashMap<String, LiveTranscriptBuffer>>>,
     pub streams: Arc<Mutex<HashMap<String, String>>>,
     pub stream_statuses: Arc<Mutex<HashMap<String, String>>>,
     pub translate_handles: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
@@ -197,6 +287,7 @@ impl SipState {
             .get_or_try_init(|| {
                 let rt = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(4)
+                    .thread_stack_size(16 * 1024 * 1024)
                     .enable_all()
                     .build()?;
                 let data_dir = sip_data_dir()?;
@@ -216,9 +307,75 @@ impl SipState {
                         }
                     }
                 }
-                let rss_db_path = data_dir.join("sip-rss.db");
-                let rss_db = RssDb::open(&rss_db_path)?;
                 let headless = is_headless_cli_mode();
+                let explicit_subcast_dir = std::env::var("SUBCAST_DATA_DIR")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty());
+                let media_dir_for_backup = explicit_subcast_dir
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| data_dir.join("media-core"));
+                if !cfg!(test) && !headless {
+                    if let Err(err) = crate::backup::apply_pending_restore_if_any(
+                        &data_dir,
+                        &media_dir_for_backup,
+                    ) {
+                        eprintln!("sip backup: apply pending restore error: {err:#}");
+                    }
+                    match crate::backup::maybe_run_pre_upgrade_backup(
+                        &data_dir,
+                        &media_dir_for_backup,
+                        crate::APP_VERSION,
+                    ) {
+                        Ok(Some(entry)) => {
+                            eprintln!(
+                                "sip backup: created pre-upgrade snapshot {} ({})",
+                                entry.id, entry.detail
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            eprintln!("sip backup: pre-upgrade snapshot failed: {err:#}");
+                        }
+                    }
+                }
+                let rss_db_path = data_dir.join("sip-rss.db");
+                let book_db_path = data_dir.join("sip-books.db");
+                let open_dbs = || -> Result<(RssDb, BookDb, Arc<CoreCtx>)> {
+                    let rss_db = RssDb::open(&rss_db_path)?;
+                    let book_db = BookDb::open(&book_db_path, &data_dir)?;
+                    let subcast = if explicit_subcast_dir.is_some() {
+                        Arc::new(CoreCtx::open(None)?)
+                    } else {
+                        let sip_media_dir = data_dir.join("media-core");
+                        if !cfg!(test) {
+                            migrate_legacy_subcast_dir_if_needed(&sip_media_dir);
+                        }
+                        Arc::new(CoreCtx::open(Some(sip_media_dir))?)
+                    };
+                    Ok((rss_db, book_db, subcast))
+                };
+                let (rss_db, book_db_raw, subcast) = match open_dbs() {
+                    Ok(v) => v,
+                    Err(err) if !cfg!(test) && !headless => {
+                        let recovered = crate::backup::quarantine_and_recover_corrupted_dbs(
+                            &data_dir,
+                            &media_dir_for_backup,
+                            &format!("{err:#}"),
+                        )
+                        .unwrap_or(false);
+                        if recovered {
+                            open_dbs()?
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                    Err(err) => return Err(err),
+                };
+                if !cfg!(test) && !headless {
+                    crate::backup::record_app_version(&data_dir, crate::APP_VERSION);
+                }
                 let mut rss_readers = Vec::new();
                 if !headless {
                     rss_readers.reserve(3);
@@ -228,10 +385,7 @@ impl SipState {
                         }
                     }
                 }
-                let book_db = Arc::new(Mutex::new(BookDb::open(
-                    &data_dir.join("sip-books.db"),
-                    &data_dir,
-                )?));
+                let book_db = Arc::new(Mutex::new(book_db_raw));
                 let book_server = if headless {
                     BookAssetServer::noop()
                 } else {
@@ -241,29 +395,35 @@ impl SipState {
                         data_dir.clone(),
                     )?
                 };
-                // Store Sip's media/AI/vocab core independently under `<sip_data_dir>/media-core`
-                // while performing a one-time, non-destructive import from legacy SubCast data
-                // if present (preserving subscriptions, transcripts, ASR models, and vocab).
-                // Explicit `SUBCAST_DATA_DIR` env override (used by tests) continues to be honored.
-                let explicit_subcast_dir = std::env::var("SUBCAST_DATA_DIR")
-                    .ok()
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty());
-                let subcast = if explicit_subcast_dir.is_some() {
-                    Arc::new(CoreCtx::open(None)?)
-                } else {
-                    let sip_media_dir = data_dir.join("media-core");
-                    if !cfg!(test) {
-                        migrate_legacy_subcast_dir_if_needed(&sip_media_dir);
-                    }
-                    Arc::new(CoreCtx::open(Some(sip_media_dir))?)
-                };
                 if let Ok(eff) = subcast_core::settings::load_effective(&subcast) {
                     if let Some(n) = eff["cliMaxConcurrency"].as_u64() {
                         subcast_core::agents::set_max_parallel(n as usize);
                     }
                 }
                 crate::transcript_history::install(&subcast.db.lock())?;
+                if !cfg!(test) {
+                    let media_show_urls: std::collections::HashSet<String> = {
+                        let conn = subcast.db.lock();
+                        subcast_core::db::list_shows(&conn)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|s| {
+                                s.id != subcast_core::model::SINGLE_SHOW_ID
+                                    && !s.feed_url.trim().is_empty()
+                            })
+                            .map(|s| s.feed_url)
+                            .collect()
+                    };
+                    if let Ok((removed, repaired)) =
+                        rss_db.repair_sync_polluted_feeds(&media_show_urls)
+                    {
+                        if removed > 0 || repaired > 0 {
+                            eprintln!(
+                                "sip: repaired sync-polluted feeds (removed {removed} media mirrors, restored {repaired} feed kinds)"
+                            );
+                        }
+                    }
+                }
                 let arc = Arc::new(SipState {
                     rt,
                     rss_db: Mutex::new(rss_db),
@@ -273,6 +433,7 @@ impl SipState {
                     book_server,
                     subcast,
                     tasks: Arc::new(Mutex::new(HashMap::new())),
+                    live_transcripts: Arc::new(Mutex::new(HashMap::new())),
                     streams: Arc::new(Mutex::new(HashMap::new())),
                     stream_statuses: Arc::new(Mutex::new(HashMap::new())),
                     translate_handles: Arc::new(Mutex::new(HashMap::new())),
@@ -337,6 +498,7 @@ impl SipState {
                 if !cfg!(test) && !headless {
                     crate::obsidian_source::start_or_refresh_watcher(Arc::clone(&arc));
                     crate::mcp_server::start_mcp_server(Arc::clone(&arc));
+                    crate::watchdog::ensure_started(arc.data_dir.clone());
                 }
                 Ok(arc)
             })
@@ -352,8 +514,12 @@ impl SipState {
         if self.rss_readers.is_empty() {
             return self.rss_db.lock();
         }
-        let idx = self.rss_read_cursor.fetch_add(1, Ordering::Relaxed) % self.rss_readers.len();
-        self.rss_readers[idx].lock()
+        let count = self.rss_readers.len();
+        let start = self.rss_read_cursor.fetch_add(1, Ordering::Relaxed) % count;
+        // 先用空闲连接。全部占用时才排队，避免慢查询挡住其他读取。
+        (0..count)
+            .find_map(|step| self.rss_readers[(start + step) % count].try_lock())
+            .unwrap_or_else(|| self.rss_readers[start].lock())
     }
 
     pub fn invalidate_stream_profile_cache(&self) {
@@ -397,6 +563,29 @@ impl SipState {
             streams: Arc::clone(&self.streams),
             statuses: Arc::clone(&self.stream_statuses),
             key,
+            pending_separator: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Creates a sink that preserves already-streamed text (e.g. across multi-round tool calls)
+    /// and keeps the current status line visible until the next visible token arrives.
+    pub fn append_stream_sink(
+        &self,
+        stream_key: Option<&str>,
+        separator_if_non_empty: Option<&str>,
+    ) -> LlmStreamSink {
+        let key = stream_key.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(ref k) = key {
+            self.streams.lock().entry(k.clone()).or_default();
+        }
+        let sep = separator_if_non_empty
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        LlmStreamSink {
+            streams: Arc::clone(&self.streams),
+            statuses: Arc::clone(&self.stream_statuses),
+            key,
+            pending_separator: Arc::new(Mutex::new(sep)),
         }
     }
 
@@ -642,6 +831,7 @@ pub struct TaskSink {
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
     pub task_id: String,
     pub kind: String,
+    pub live_transcripts: Option<Arc<Mutex<HashMap<String, LiveTranscriptBuffer>>>>,
 }
 
 pub(crate) fn normalize_transcribe_event(
@@ -669,6 +859,19 @@ pub(crate) fn normalize_transcribe_event(
             message.unwrap_or_else(|| "识别失败".to_string()),
             false,
         ));
+    }
+    let prev_stage = prev.map(|t| t.stage.to_ascii_lowercase()).unwrap_or_default();
+    let prev_in_asr = matches!(
+        prev_stage.as_str(),
+        "transcribe" | "postprocess" | "aligning" | "saving"
+    );
+    if prev_in_asr
+        && matches!(
+            stage_low.as_str(),
+            "download" | "downloading" | "runtime" | "preparing" | "extract"
+        )
+    {
+        return None;
     }
     let prev_p = prev.map(|t| t.progress).unwrap_or(0.0).clamp(0.0, 0.99);
     let p = if progress.is_finite() {
@@ -759,12 +962,20 @@ impl ProgressSink for TaskSink {
         let now = chrono::Utc::now().timestamp_millis();
         let (stage, progress, message, done) = match ev {
             ProgressEvent::Asr {
+                episode_id,
                 stage,
                 progress,
                 message,
-                ..
+                segment,
             } => {
                 if self.kind == "transcribe" {
+                    if stage.eq_ignore_ascii_case("segment") {
+                        if let (Some(seg), Some(store)) = (segment, &self.live_transcripts) {
+                            let ep_key = self.task_id.strip_prefix("transcribe:").unwrap_or(&episode_id);
+                            push_live_segment(store, ep_key, seg);
+                        }
+                        return;
+                    }
                     let mut map = self.tasks.lock();
                     let prev = map.get(&self.task_id);
                     let Some((st, prog, msg, is_done)) =
@@ -920,6 +1131,7 @@ pub struct LlmStreamSink {
     streams: Arc<Mutex<HashMap<String, String>>>,
     statuses: Arc<Mutex<HashMap<String, String>>>,
     key: Option<String>,
+    pending_separator: Arc<Mutex<Option<String>>>,
 }
 
 impl ProgressSink for LlmStreamSink {
@@ -930,11 +1142,28 @@ impl ProgressSink for LlmStreamSink {
         match event {
             ProgressEvent::LlmDelta { delta, .. } if !delta.is_empty() => {
                 self.statuses.lock().remove(key);
-                self.streams
+                let sep = self.pending_separator.lock().take();
+                let mut streams = self.streams.lock();
+                let buf = streams.entry(key.clone()).or_default();
+                if let Some(s) = sep
+                    && !buf.is_empty()
+                    && !buf.ends_with(&s)
+                {
+                    buf.push_str(&s);
+                }
+                buf.push_str(&delta);
+            }
+            ProgressEvent::LlmThinkingDelta { delta, .. } if !delta.is_empty() => {
+                let has_text = self
+                    .streams
                     .lock()
-                    .entry(key.clone())
-                    .or_default()
-                    .push_str(&delta);
+                    .get(key)
+                    .is_some_and(|s| !s.is_empty());
+                if !has_text {
+                    self.statuses
+                        .lock()
+                        .insert(key.clone(), "思考中…".to_string());
+                }
             }
             ProgressEvent::Info { stage, message, .. } => {
                 if stage == "queued" && !message.is_empty() {
@@ -1169,6 +1398,49 @@ mod tests {
     }
 
     #[test]
+    fn append_stream_sink_preserves_prior_text_and_defers_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_state::make_test_state(dir.path());
+        let key = "assistant-append-test";
+
+        let first = state.stream_sink(Some(key));
+        first.emit(ProgressEvent::LlmDelta {
+            request_id: "r0".into(),
+            delta: "先查一下资料".into(),
+        });
+        assert_eq!(state.read_stream(key), "先查一下资料");
+
+        state
+            .stream_statuses
+            .lock()
+            .insert(key.to_string(), "正在执行工具…".to_string());
+        let second = state.append_stream_sink(Some(key), Some("\n\n"));
+        // Prior text and live status remain intact before any new delta arrives
+        assert_eq!(state.read_stream(key), "先查一下资料");
+        assert_eq!(state.read_stream_status(key), "正在执行工具…");
+
+        // No trailing separator added if cancelled before round-1 emits text
+        let cancelled_before_delta = state.read_stream(key);
+        assert_eq!(cancelled_before_delta, "先查一下资料");
+
+        second.emit(ProgressEvent::LlmDelta {
+            request_id: "r1".into(),
+            delta: "查到了三条记录。".into(),
+        });
+        assert_eq!(state.read_stream(key), "先查一下资料\n\n查到了三条记录。");
+        assert_eq!(state.read_stream_status(key), "");
+
+        second.emit(ProgressEvent::LlmDelta {
+            request_id: "r1".into(),
+            delta: "总结如下。".into(),
+        });
+        assert_eq!(
+            state.read_stream(key),
+            "先查一下资料\n\n查到了三条记录。总结如下。"
+        );
+    }
+
+    #[test]
     fn migrates_legacy_subcast_dir_once_and_stays_isolated() {
         let root = std::env::temp_dir().join(format!("sip-migrate-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1225,6 +1497,7 @@ mod tests {
             tasks: tasks.clone(),
             task_id: "transcribe:ep-1".to_string(),
             kind: "transcribe".to_string(),
+            live_transcripts: None,
         };
         let asr = |stage: &str, progress: f64, message: Option<&str>| {
             sink.emit(ProgressEvent::Asr {
@@ -1300,6 +1573,7 @@ mod tests {
             tasks: tasks.clone(),
             task_id: "transcribe:ep-2".to_string(),
             kind: "transcribe".to_string(),
+            live_transcripts: None,
         };
         sink.emit(ProgressEvent::Download {
             episode_id: "ep-2".to_string(),
@@ -1308,6 +1582,93 @@ mod tests {
         let st = tasks.lock().get("transcribe:ep-2").cloned().unwrap();
         assert_eq!(st.stage, "download");
         assert!((st.progress - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn live_transcript_sorts_out_of_order_chunks_and_deduplicates() {
+        let store: Mutex<HashMap<String, LiveTranscriptBuffer>> = Mutex::new(HashMap::new());
+        let seg = |start: f64, end: f64, text: &str| subcast_core::model::Segment {
+            start,
+            end,
+            text: text.to_string(),
+            speaker: None,
+            words: None,
+        };
+        push_live_segment(&store, "ep-live", seg(30.0, 35.0, "Second chunk"));
+        push_live_segment(&store, "ep-live", seg(0.0, 5.0, "First chunk"));
+        push_live_segment(&store, "ep-live", seg(0.0, 5.0, "   "));
+        push_live_segment(&store, "ep-live", seg(30.0, 35.0, "Second chunk"));
+        push_live_segment(&store, "ep-live", seg(12.0, 18.0, "Middle chunk"));
+
+        let snap = snapshot_live_transcript(&store, "ep-live", None, true);
+        assert_eq!(snap["active"], true);
+        assert_eq!(snap["revision"], 3);
+        assert_eq!(snap["count"], 3);
+        assert!((snap["coveredSec"].as_f64().unwrap() - 35.0).abs() < 1e-6);
+        let arr = snap["segments"].as_array().unwrap();
+        assert_eq!(arr[0]["text"], "First chunk");
+        assert_eq!(arr[1]["text"], "Middle chunk");
+        assert_eq!(arr[2]["text"], "Second chunk");
+
+        let unchanged = snapshot_live_transcript(&store, "ep-live", Some(3), true);
+        assert_eq!(unchanged["unchanged"], true);
+        assert!(unchanged.get("segments").is_none());
+
+        clear_live_transcript(&store, "ep-live");
+        let empty = snapshot_live_transcript(&store, "ep-live", None, false);
+        assert_eq!(empty["count"], 0);
+        assert_eq!(empty["revision"], 0);
+    }
+
+    #[test]
+    fn task_sink_records_live_segments_without_regressing_progress() {
+        let tasks = Arc::new(Mutex::new(HashMap::new()));
+        let live = Arc::new(Mutex::new(HashMap::new()));
+        let sink = TaskSink {
+            tasks: tasks.clone(),
+            task_id: "transcribe:ep-9".to_string(),
+            kind: "transcribe".to_string(),
+            live_transcripts: Some(live.clone()),
+        };
+        sink.emit(ProgressEvent::Asr {
+            episode_id: "ep-9".to_string(),
+            stage: "transcribe".to_string(),
+            progress: 0.5,
+            message: Some("识别中".to_string()),
+            segment: None,
+        });
+        let before = tasks.lock().get("transcribe:ep-9").cloned().unwrap();
+        sink.emit(ProgressEvent::Asr {
+            episode_id: "ep-9".to_string(),
+            stage: "segment".to_string(),
+            progress: 0.0,
+            message: None,
+            segment: Some(subcast_core::model::Segment {
+                start: 10.0,
+                end: 14.0,
+                text: "Hello world".to_string(),
+                speaker: None,
+                words: None,
+            }),
+        });
+        let after = tasks.lock().get("transcribe:ep-9").cloned().unwrap();
+        assert_eq!(after.stage, "transcribe");
+        assert!((after.progress - before.progress).abs() < 1e-9);
+        let snap = snapshot_live_transcript(&live, "ep-9", None, true);
+        assert_eq!(snap["count"], 1);
+        assert_eq!(snap["segments"][0]["text"], "Hello world");
+
+        // Late background download/extract events must not regress stage or progress once transcribing.
+        sink.emit(ProgressEvent::Asr {
+            episode_id: "ep-9".to_string(),
+            stage: "download".to_string(),
+            progress: 0.9,
+            message: Some("正在下载音频 90%".to_string()),
+            segment: None,
+        });
+        let after_dl = tasks.lock().get("transcribe:ep-9").cloned().unwrap();
+        assert_eq!(after_dl.stage, "transcribe");
+        assert!((after_dl.progress - before.progress).abs() < 1e-9);
     }
 
     #[test]

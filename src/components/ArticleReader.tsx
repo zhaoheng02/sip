@@ -1,29 +1,43 @@
 /**
- * [INPUT]: wantsDerivedImage 识别读图后创作。输入框用当前会话标识隔离听写。companionPrefs.articleTabs 决定文章伴读栏的可选标签。inspectorTab 接收快捷键与笔记跳转。ReadingProgress 提供页脚与右侧位置。导出 PDF 取当前中文与英文阅读字体。articleImages 依据阅读主题调整原文字色。activity 记录 A4 导出与文件位置。globalShortcuts 显示本机组合键。desktopFiles 提供本机路径或文件操作文案。exportPdfHtml 生成 A4 排版和导出提示。外链正文统一通过 applyHydratedArticle 回填，保留阅读器收藏状态。空划线列表直接复用正文。ArticleFlow 提供标题、阅读估时和相邻文章。navigation 按文章 ID 接收当前阅读偏移。Scroll 与正文上报布局。SipShell 提供专注状态及切换操作。workspaceLayout 提供正文最小宽度。videoSource 提供原文。useChatVideoGen 隔离单次联网与视频编辑。Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。MarkdownNoteView 渲染多行 Markdown 批注。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。bilingual 分批翻译长文。articlePrefetch 按文章缓存成功译文，articleImages 提供文档内联图片归一化与全屏灯箱入口，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, socialMeta (incl. formatDisplaySocialHandle), textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
- * [OUTPUT]: 从助理或扩展回看时，定位当前正文中的原句。文章伴读保存锁定来源和消息。追加笔记写入按文章串行。过期回执不改当前草稿。文章伴读栏采用极淡 `bg-sip-companion` 底色（与音视频、电子书伴读栏统一）并保持方案 A 纯文字轻胶囊标签与齐平右侧工具栏，支持 `articlePanelLeft` 左右互换与专注模式平滑动效。网页剪藏 / 本地 Markdown 外文文章通过 `format="markdown"` 接入逐段双语对照。AI 对话常驻，移除顶部 Q1/Q2/Q3 导航条，采用方案 A「提问顶置 + 屏外静默生成 + 悬浮回底胶囊」，支持微信式多选消息（提问/回答独立 checkbox、Shift 连选、右键菜单、`/笔记`、`Cmd+Shift+S`）合并/逐条/AI 提炼/追加本篇笔记并排除 AI 伴读笔记于正文孤立检测外。卡片和笔记独立显示。隐藏笔记时，明确跳转只临时打开本篇笔记。只在正文、解析方式或基准网址变化时重建文档。长文从进度回顶后可返回原处。正文宽度变化时保留阅读位置。专注模式为系统窗口控件保留空间。按实际正文宽度换行语言选项、调整页边距和限制伴读栏。按文章 ID 区分问答忙碌状态。防止重复保存和导出。用收藏夹保存文章，非中文文章、动态与引用分批显示译文。重试只补缺段（失败或空返回时就近展示行内重试/AI 设置/仅看原文恢复条，零静默吞错），支持微博截断长文与引用按需展开（`/social/weibo-hydrate`）、行内视频播放、外链抓全文与 Hacker News 双核精读，正文/外链/问答图片点击直达全局 MediaLightbox。 exports ArticleReader with Readwise-style header, custom toolbar tooltips, persistent in-article TextView highlights, anchored selection pill, and configurable article inspector
+ * [INPUT]: readingProgress 提供本机文章滚轮设置。MoreMenu 统一图标、文字与快捷键。SavedBookmark 仅在当前条目收到收藏回执后播放。sipWorkspaceMotion 响应专注与换栏。knowledge 按当前来源提供划线。wantsDerivedImage 识别读图后创作。输入框用当前会话标识隔离听写。companionPrefs.articleTabs 决定文章伴读栏的可选标签。inspectorTab 接收快捷键与笔记跳转。ReadingProgress 提供页脚与右侧位置。导出 PDF 取当前中文与英文阅读字体。articleImages 依据阅读主题调整原文字色。activity 记录 A4 导出与文件位置。globalShortcuts 显示本机组合键。desktopPlatform 决定本机文件定位文案。exportPdfHtml 生成 A4 排版和导出提示。外链正文统一通过 applyHydratedArticle 回填，保留阅读器收藏状态。空划线列表直接复用正文。ArticleFlow 提供标题、阅读估时和相邻文章。navigation 按文章 ID 接收当前阅读偏移。Scroll 与正文上报布局。SipShell 提供专注状态及切换操作。workspaceLayout 提供正文最小宽度与伴读栏动态比例上限。videoSource 提供原文，articleVideos 按阅读顺序提取正文内嵌的多段视频与封面并去重。useChatVideoGen 隔离单次联网与视频编辑。Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。MarkdownNoteView 渲染多行 Markdown 批注。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。bilingual 分批翻译长文。articlePrefetch 按文章缓存成功译文，articleImages 提供文档内联图片归一化与全屏灯箱入口，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, socialMeta (incl. formatDisplaySocialHandle), textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [OUTPUT]: 向外壳注册正文翻屏与取消选文。只向双语全文播放条提供语种切换。按原段号续读。文章纸色同时用于正文、进度条和字色检查。 文末打开回顾。更多菜单切换舒适行宽与行距。从助理或扩展回看时，定位当前正文中的原句。文章伴读保存锁定来源和消息。追加笔记写入按文章串行。过期回执不改当前草稿。文章伴读栏采用极淡 `bg-sip-companion` 底色（与音视频、电子书伴读栏统一）并保持方案 A 纯文字轻胶囊标签与齐平右侧工具栏，支持 `articlePanelLeft` 左右互换与专注模式平滑动效。网页剪藏 / 本地 Markdown 外文文章通过 `format="markdown"` 接入逐段双语对照。AI 对话常驻，移除顶部 Q1/Q2/Q3 导航条，采用方案 A「提问顶置 + 屏外静默生成 + 悬浮回底胶囊」，问答选区浮条复用 `createAiAnswerSelectionState` 防止点击失焦误销毁，支持微信式多选消息（提问/回答独立 checkbox、Shift 连选、右键菜单、`/笔记`、`Cmd+Shift+S`）合并/逐条/AI 提炼/追加本篇笔记并排除 AI 伴读笔记于正文孤立检测外。卡片和笔记独立显示。隐藏笔记时，明确跳转只临时打开本篇笔记。只在正文、解析方式或基准网址变化时重建文档。长文从进度回顶后可返回原处。正文宽度变化时保留阅读位置。专注模式为系统窗口控件保留空间。按实际正文宽度换行语言选项、调整页边距和限制伴读栏。按文章 ID 区分问答忙碌状态。防止重复保存和导出。用收藏夹保存文章，非中文文章、动态与引用分批显示译文。重试只补缺段（失败或空返回时就近展示行内重试/AI 设置/仅看原文恢复条，零静默吞错），支持微博截断长文与引用按需展开（`/social/weibo-hydrate`）、行内视频播放、外链抓全文与 Hacker News 双核精读，正文/外链/问答图片点击直达全局 MediaLightbox。 目录跳转后键盘翻屏和切换正文版本会解除目录固定高亮。exports ArticleReader with Readwise-style header, custom toolbar tooltips, persistent in-article TextView highlights, anchored selection pill, and configurable article inspector
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { SavedBookmark } from "./ActionMotion";
+import { safeDisposeAudioPlayer } from "../utils/safeAudioDispose";
+import { highlightsForSource } from "../store/knowledge";
 import { formatGlobalShortcutLabel, resolveReadingFocusShortcut } from "../utils/globalShortcuts";
-import { desktopFiles } from "../utils/desktopFiles";
+import { resolveAppShortcuts } from "../utils/appShortcuts";
+import {
+  createTocJumpController,
+  extractDocumentToc,
+  resolveActiveTocIndex,
+  stepTocHeading,
+} from "../utils/articleToc";
+import { ArticleTocPanel } from "./ArticleTocPanel";
+import { desktopPlatform, isMacPlatform } from "../utils/desktopPlatform";
 import { createReadingPosition, ReadingProgress } from "./ReadingProgress";
-import { readingProgressMode } from "../store/readingProgress";
+import { articleWheel, readingProgressMode } from "../store/readingProgress";
+import { reportArticleVisitProgress } from "../store/historyStore";
+import { ReadingReview } from "./ReadingReview";
+import { articlePlace } from "../store/articlePlace";
 import { ArticleHeading, ArticleEnd } from "./ArticleFlow";
 import { noteReadingPosition } from "../store/navigation";
-import { sipButtonTransition, sipIconPressStyle, sipPressStyle } from "../utils/motion";
-import { Popup, popupAnchor } from "./Popup";
+import { sipWorkspaceMotion, sipButtonTransition, sipIconPressStyle, sipPressStyle } from "../utils/motion";
+import { MoreMenuDivider, MoreMenuItem } from "./MoreMenu";
+import { Popup, popupAnchor, SipPopoverCard } from "./Popup";
 import {
   AudioPlayer,
   type Bounds,
   cleanup,
   Clipboard,
   computed,
-  createMotion,
-  Easing,
   effect,
   Image,
   type InputRef,
   keymap,
+  reduceMotion,
   openUrl,
   Overlay,
   Scroll,
@@ -37,17 +51,24 @@ import {
 import { colorScheme } from "nsh";
 import { Menu } from "nsh/desktop";
 import { SelectionBar,selectionAction } from "./SelectionTools";
+import {
+  clearThoughtDraft,
+  getThoughtDraft,
+  hasThoughtDraft,
+  highlightDraftKey,
+  setThoughtDraft,
+} from "../store/thoughtDrafts";
 import { HighlightColorDotPicker, HighlightDeleteAction } from "./HighlightManageControls";
-import { findOverlappingHighlight } from "../utils/highlightOverlap";
+import { findOverlappingHighlight, isEditableHighlight } from "../utils/highlightOverlap";
 import { MarkdownNoteView } from "./MarkdownNoteView";
 import { FirstTouchQuickBar } from "./FirstTouchShowcase";
-import { TtsTransportBar } from "./TtsTransportBar";
 import { t } from "../utils/i18n";
-import { resolveActiveTtsProfile } from "../utils/ttsCatalog";
-import { sipTts } from "../utils/ttsController";
+import { speechHighlight, saveSpeechOption, speechSide, resolveActiveTtsProfile } from "../utils/ttsCatalog";
+import { sipTts, type TtsSessionActions } from "../utils/ttsController";
 import {
   extractArticleSpeechSentences,
-  getSavedTtsIndex,
+  articleSpeechBlocks, getSavedTtsIndex,
+  matchSpeechRanges,
   speechFingerprint,
   splitSpeechSentences,
   chunkingForEngine,
@@ -57,12 +78,14 @@ import { sentenceFor } from "./WordCard";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import { Input, TextView, type TextViewRef } from "nsh/base";
 import { passageRange } from "../utils/passageFocus";
+import { enabledExportersFor, pluginDisplayName } from "../store/pluginStore";
 import { exportPdfWithActivity, isExportingPdf, openActivityCenter } from "../store/activity";
 import { pdfSavedMessage, pdfErrorMessage, buildArticlePdfHtml } from "../utils/exportPdfHtml";
 import { sipApi } from "../api/client";
 import type { AmbientConnection } from "../types";
 import { xDeleteDialogTarget } from "../store/xBookmarks";
 import { openBookReader } from "../store/bookStore";
+import { stopGlobalEpisode } from "../store/globalAudio";
 import {
   activeArticle,
   activeChatModel,
@@ -90,7 +113,6 @@ import {
   fulltextLoadingArticleId,
   hasAiReady,
   articleSequence,
-  highlights,
   hydrateArticleFulltext,
   INSPECTOR_DEFAULT_WIDTH,
   INSPECTOR_MIN_WIDTH,
@@ -119,6 +141,7 @@ import {
   saveHighlight,
   saveIndividualChatNotes,
   updateHighlightNoteById,
+  updateHighlightRangeById,
   sidebarVisible,
   sipSettings,
   openArticleFromCommand,
@@ -139,6 +162,7 @@ import {
   toggleArticleBookmark,
   toggleArticleRead,
   translatedTitles,
+  translationTargetVersion,
   unifiedSettings,
   updateCompanionPrefs,
   updateSipTypography,
@@ -184,13 +208,18 @@ import {
   openMarkdownImageLightbox,
   prepareDocumentImages,
 } from "../utils/articleImages";
+import {
+  extractArticleInlineVideos,
+  isDirectInlineVideoUrl,
+  type ArticleInlineVideo,
+} from "../utils/articleVideos";
 import { BilingualArticleBody } from "./BilingualArticleBody";
 import { HnReaderPane } from "./HnReaderPane";
 import { ReadingType } from "./ReadingType";
 import { FontChipStrip } from "./FontPicker";
 import { SocialAvatar } from "./SocialAvatar";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
-import { READING_MIN } from "../utils/workspaceLayout";
+import { articleInspectorMax, fitArticleInspector } from "../utils/workspaceLayout";
 import {
   applyDifficultWordsToDocument,
   knownWordsTick,
@@ -221,6 +250,7 @@ import { projectMarkdownWithSipUi } from "../utils/sipUi";
 import {
   AiAnswerActionBar,
   AiAnswerSelectionPill,
+  createAiAnswerSelectionState,
   AiChatFindBar,
   AiComposerQueueTray,
   AiFollowUpChips,
@@ -289,7 +319,6 @@ import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
 import {
   ArrowLeftRight,
   ChevronRight,
-  Bookmark,
   BookMarked,
   Check,
   CheckCircle2,
@@ -298,6 +327,8 @@ import {
   Copy,
   Download,
   Ellipsis,
+  ListChevronsUpDown,
+  ListTree,
   ExternalLink,
   Feather,
   FileText,
@@ -307,12 +338,14 @@ import {
   Highlighter,
   Ico,
   ImageIcon,
+  ImageOff,
   Languages,
   Layers,
   Link2,
   Maximize2,
   MessageSquare,
   Minimize2,
+  MoveHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -342,13 +375,33 @@ import { Splitter } from "./Splitter";
 import { isFromWalk, WalkReturn } from "./WalkView";
 
 const articleContextMenu = () => [
+  { id: "resumeHere", label: t("readerV2.pin") },
   { id: "openLink", label: "打开链接" },
   { id: "copyLink", label: "复制链接" },
   { id: "clipLink", label: "抓取" },
   ...tools.filter(id=>id!=="read"&&prefs[id].enabled()).map(id=>({id,label:t(`selection.${id}`)})),
 ];
 
+export interface ArticleKeys {
+  page(direction: 1 | -1): void;
+  scroll(direction: 1 | -1): void;
+  cancelSelection(): boolean;
+  toggleToc(): void;
+  closeToc(): boolean;
+  stepHeading(delta: -1 | 1): void;
+  scrollTop(): void;
+  scrollBottom(): void;
+  hasActiveSelection(): boolean;
+  selectionHighlight(): boolean;
+  selectionNote(): boolean;
+  selectionAskAi(): boolean;
+}
+
+// 自动翻译前的停留时间。
+const AUTO_TRANSLATE_DWELL_MS = 350;
+
 export function ArticleReader(props: {
+  registerKeys?: (keys: ArticleKeys) => () => void;
   hideSidebarToggle?: boolean;
   sidebarInline?: boolean;
   onToggleNavigation?: () => void;
@@ -369,45 +422,78 @@ export function ArticleReader(props: {
     const id = activeArticle()?.id;
     if (id) void hydrateSipUiStates("article", id);
   });
-  const workspaceMotion = createMotion();
+  const workspaceMotion = sipWorkspaceMotion();
   let prevFocusedState = Boolean(props.focused);
   effect(() => {
-    const nextFocused = Boolean(props.focused);
-    if (nextFocused === prevFocusedState) return;
-    prevFocusedState = nextFocused;
-    if (nextFocused) {
-      void workspaceMotion.play({
-        keyframes: { opacity: [0.82, 1], scale: [0.988, 1] },
-        duration: 230,
-        easing: Easing.out(Easing.cubic),
-      });
-    } else {
-      void workspaceMotion.play({
-        keyframes: { opacity: [0.85, 1], scale: [1.006, 1] },
-        duration: 190,
-        easing: Easing.out(Easing.cubic),
-      });
-    }
+    const focused = Boolean(props.focused);
+    if (focused === prevFocusedState) return;
+    prevFocusedState = focused;
+    workspaceMotion.play(focused ? "enter" : "leave");
   });
   function playSwapMotion() {
-    void workspaceMotion.play({
-      keyframes: { opacity: [0.76, 1] },
-      duration: 180,
-      easing: Easing.out(Easing.cubic),
-    });
+    workspaceMotion.play("swap");
   }
   const workspaceWidth = signal(0);
   const readerWidth = signal(0);
-  const maxInspector = computed(() => {
-    const width = workspaceWidth();
-    return width > 0 ? Math.max(INSPECTOR_MIN_WIDTH, Math.min(520, width - READING_MIN - 1)) : 520;
+  const reviewOpen=signal(false), reviewOffset=signal(0), quietMeasure=signal(false);
+  const measureWidth=()=>quietMeasure()?Math.min(sipSettings().maxWidth,Math.round(sipSettings().fontSize*(isForeignBody()?34:32))):sipSettings().maxWidth;
+  let restoredArticle="",blockedRestore="",lastWidth=0;
+  let delayedSave:ReturnType<typeof setTimeout>|undefined;
+  let programmaticScrollUntil=0;
+  function clearDelayedSave(){
+    if(delayedSave!==undefined){clearTimeout(delayedSave);delayedSave=undefined;}
+  }
+  function markProgrammaticScroll(ms=120){
+    programmaticScrollUntil=Math.max(programmaticScrollUntil,Date.now()+ms);
+  }
+  const relay=articlePlace({
+    active:()=>!readerMounted||pendingPassage()||articleLoading()||pendingArticleScrollRestore()||articleVersion()!=="original"||bilingualMode()!=="orig"?"":activeArticle()?.id||"",
+    reveal:(start,end)=>{if(passageRef){markProgrammaticScroll(450);passageRef.revealRange({start,end});passageMatch.set({articleId:activeArticle()!.id,start,end})}},
+    pinned:()=>notify(t("readerV2.pinned")),missed:()=>notify(t("readerV2.miss")),failed:()=>notify(t("readerV2.failure"))
   });
-  const fittedInspector = () => Math.min(maxInspector(), Math.max(INSPECTOR_MIN_WIDTH, inspectorWidth()));
+  function savePosition(exact?:number){
+    const a=activeArticle();
+    if (a && readerMounted && !articleLoading() && lastArticleScrollMaxY > 0) {
+      reportArticleVisitProgress(a.id, currentArticleScrollY / Math.max(1, lastArticleScrollMaxY));
+    }
+    if(!a || !a.link || !readerMounted || articleLoading() || articleVersion()!=="original" || bilingualMode()!=="orig" || pendingPassage() || pendingArticleScrollRestore())return;
+    const raw=plainReading();
+    if(!raw || (!lastArticleScrollMaxY && exact===undefined))return;
+    const fraction=exact!==undefined?exact/raw.length:currentArticleScrollY/Math.max(1,lastArticleScrollMaxY);
+    relay.record(a.id,a.link,raw,fraction,exact);
+  }
+  function showReview(){
+    const raw=plainReading();
+    const pos=Math.min(Math.max(0,currentArticleScrollY/Math.max(1,lastArticleScrollMaxY)),1);
+    reviewOffset.set(selectedText()&&wordStart!==undefined?wordStart:Math.max(0,Math.min(raw.length-240,Math.floor(pos*raw.length))));
+    reviewOpen.set(true);
+  }
+  cleanup(clearDelayedSave);
+  const maxInspector = computed(() => articleInspectorMax(workspaceWidth()));
+  const fittedInspector = () => fitArticleInspector(workspaceWidth(), inspectorWidth());
   const narrow = () => readerWidth() > 0 && readerWidth() < 480;
   const typoOpenAnchor = popupAnchor();
   const typoOpen = signal(false);
   const moreOpenAnchor = popupAnchor();
   const moreOpen = signal(false);
+  const revealImagesArticleId = signal<string | null>(null);
+  const resizingHighlightId = signal<string | null>(null);
+  const resizingBusy = signal(false);
+  effect(() => {
+    const _id = activeArticle()?.id;
+    resizingHighlightId.set(null);
+  });
+  effect(() => {
+    if (!resizingHighlightId()) return;
+    return keymap.bind(
+      { escape: () => resizingHighlightId.set(null) },
+      { when: "always", overFocused: true }
+    );
+  });
+  const effectiveShowImages = computed(() => {
+    const id = activeArticle()?.id;
+    return sipSettings().showImages || Boolean(id && revealImagesArticleId() === id);
+  });
   const inspectorAaOpenAnchor = popupAnchor();
   const inspectorAaOpen = signal(false);
   const cardsEnabled = () => companionPrefs().articleTabs.includes("cards");
@@ -444,6 +530,7 @@ export function ArticleReader(props: {
     scrollRestoreTimer = setTimeout(() => {
       scrollRestoreTimer = null;
       if (activeArticle()?.id === targetId && articleScrollRef) {
+        markProgrammaticScroll(120);
         articleScrollRef.scrollTo({ y: targetY, animated: false });
         currentArticleScrollY = targetY;
         const p = pendingArticleScrollRestore();
@@ -476,7 +563,7 @@ export function ArticleReader(props: {
   const articlePastedBlocks = signal<PastedTextBlock[]>([]);
   const articleComposerFocused = signal(false);
   const articleDismissedContinueKey = signal<string | null>(null);
-  const articleAnswerSelection = signal<{ text: string; pageBounds: Bounds } | null>(null);
+  const articleAnswerSelection = createAiAnswerSelectionState();
   const articleFindOpen = signal(false);
   const articleFindQuery = signal("");
   const articleFindIdx = signal(0);
@@ -572,7 +659,7 @@ export function ArticleReader(props: {
     articleAttachedQuote.set(null);
     articlePastedBlocks.set([]);
     articleDismissedContinueKey.set(null);
-    articleAnswerSelection.set(null);
+    articleAnswerSelection.dismiss();
     articleFindOpen.set(false);
     articleFindQuery.set("");
   });
@@ -630,7 +717,30 @@ export function ArticleReader(props: {
   const editingHighlightId = signal<string | null>(null);
   const editingHighlightDraft = signal("");
   const editingHighlightHeight = signal(84);
+  const editingHighlightComposing = signal(false);
   const savingHighlightNoteId = signal<string | null>(null);
+  effect(() => {
+    const targetId = editingHighlightId();
+    if (!targetId || editingHighlightComposing()) return;
+    const submit = () => {
+      if (savingHighlightNoteId() === targetId) return;
+      savingHighlightNoteId.set(targetId);
+      void updateHighlightNoteById(targetId, editingHighlightDraft())
+        .then((ok) => {
+          if (ok) {
+            clearThoughtDraft(highlightDraftKey(targetId));
+            editingHighlightId.set(null);
+          }
+        })
+        .finally(() => {
+          savingHighlightNoteId.set(null);
+        });
+    };
+    return keymap.bind(
+      { "mod+enter": submit, "ctrl+enter": submit },
+      { when: "always", overFocused: true }
+    );
+  });
   let docNoteAutoTimer: ReturnType<typeof setTimeout> | null = null;
   let docNoteDirtyArticleId: string | null = null;
   let docNoteDirtyText = "";
@@ -785,17 +895,108 @@ export function ArticleReader(props: {
   const progress = createReadingPosition(y => {
     clearScrollRestoreTimer();
     currentArticleScrollY = y;
+    markProgrammaticScroll(120);
     articleScrollRef?.scrollTo({ y, animated:false });
   });
-  const surface = () => companionPrefs().articlePaper === "paper"
-    ? "bg-[#FBF8F1] dark:bg-[#141311]"
-    : companionPrefs().articlePaper === "mist" ? "bg-muted" : "bg-background";
+  const surface = () => {
+    switch (companionPrefs().articlePaper) {
+      case "paper": return "bg-[#FBF8F1] dark:bg-[#141311]";
+      case "mist": return "bg-muted";
+      default: return "bg-sip-article";
+    }
+  };
+  const documentColors = () => {
+    const palette = activeThemePalette();
+    const choice = companionPrefs().articlePaper;
+    const paper = choice === "mist" ? palette.card : choice === "paper"
+      ? (colorScheme() === "dark" ? "#141311" : "#FBF8F1") : palette.article;
+    return { ...palette, paper };
+  };
   const scrollToTop = () => {
     clearScrollRestoreTimer();
+    markProgrammaticScroll(120);
     articleScrollRef?.scrollTo({ y: 0, animated: false });
   };
+  let pageTarget: number | undefined;
+  let selecting = false, companionActive = false;
+  let userScrolling = false;
+  let lastUserScrollAt = 0;
+  let ambientIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingAmbientCommit: {
+    id: string;
+    reqId: number;
+    connections: AmbientConnection[];
+    engine?: "cache" | "ai" | "local";
+    aiReady?: boolean;
+    scheduleDwell?: boolean;
+  } | null = null;
+  const isActivelyScrolling = () => userScrolling || Date.now() - lastUserScrollAt < 450;
+  function clearAmbientIdleTimer() {
+    if (ambientIdleTimer) {
+      clearTimeout(ambientIdleTimer);
+      ambientIdleTimer = null;
+    }
+  }
+  function applyAmbientResult(data: NonNullable<typeof pendingAmbientCommit>) {
+    if (data.reqId !== ambientReqId || activeArticle()?.id !== data.id) return;
+    ambientConnections.set(data.connections);
+    if (data.engine) ambientEngine.set(data.engine);
+    if (data.aiReady !== undefined) ambientAiReady.set(data.aiReady);
+    if (data.scheduleDwell) {
+      clearAmbientDwellTimer();
+      ambientDwellTimer = setTimeout(() => {
+        ambientDwellTimer = null;
+        if (data.reqId === ambientReqId && activeArticle()?.id === data.id) {
+          runAmbientRefine(data.id, data.reqId, false);
+        }
+      }, 1500);
+    }
+  }
+  function flushPendingAmbient() {
+    clearAmbientIdleTimer();
+    const pending = pendingAmbientCommit;
+    if (!pending) return;
+    if (isActivelyScrolling()) {
+      ambientIdleTimer = setTimeout(flushPendingAmbient, 260);
+      return;
+    }
+    pendingAmbientCommit = null;
+    applyAmbientResult(pending);
+  }
+  function commitAmbientOrDefer(
+    data: NonNullable<typeof pendingAmbientCommit>,
+    immediate = false,
+  ) {
+    if (!immediate && isActivelyScrolling()) {
+      pendingAmbientCommit = data;
+      clearAmbientIdleTimer();
+      ambientIdleTimer = setTimeout(flushPendingAmbient, 320);
+      return;
+    }
+    pendingAmbientCommit = null;
+    clearAmbientIdleTimer();
+    applyAmbientResult(data);
+  }
+  function manualScroll() {
+    pageTarget = undefined;
+    clearScrollRestoreTimer();
+    tocJump.cancel();
+    relay.drag();
+    if (articleTtsMatchesView()) sipTts.markManualScroll();
+  }
   let viewportHeight = 0;
   let articleBox: Bounds | null = null;
+  let articleBodyBounds: { top: number; height: number } | null = null;
+  // 同尺寸切篇不再触发 onLayout。保留几何尺寸供翻屏，原文锚点仍按篇清空。
+  let measuredHeight = 0;
+  let measuredProgressHeight = 0;
+  const setProgressHeight = (content: number) => {
+    measuredHeight = content;
+    if (content !== measuredProgressHeight) {
+      measuredProgressHeight = content;
+      progress.measure(content);
+    }
+  };
   const laidOutHeight = (box: Bounds) => box.size.height + 2 * box.origin.y;
   function recordScroll(y: number, maxY: number) {
     currentArticleScrollY = y;
@@ -807,13 +1008,22 @@ export function ArticleReader(props: {
   function layoutArticle(id: string, next: Bounds) {
     if (id !== activeArticle()?.id || next.size.height <= 0) return;
     const prev = articleBox;
+    if (prev && prev.size.height !== next.size.height) pageTarget = undefined;
     articleBox = next;
     const contentHeight = laidOutHeight(next);
-    progress.measure(contentHeight);
+    setProgressHeight(contentHeight);
     if (viewportHeight > 0) progress.record(currentArticleScrollY, contentHeight - viewportHeight, false);
-    if (!prev || prev.size.width === next.size.width || !articleScrollRef || !viewportHeight ||
+    const widthChanged = lastWidth !== next.size.width;
+    const heightChanged = !!prev && Math.abs(prev.size.height - next.size.height) > 1;
+    const changed = widthChanged || heightChanged;
+    lastWidth = next.size.width;
+    if (!prev || !changed || !articleScrollRef || !viewportHeight ||
         currentArticleScrollY <= 0 || articleLoading() || pendingArticleScrollRestore()?.articleId === id) return;
-    // 以视口上方的正文为参照。忽略图片载入等只改变高度的事件。
+    if (heightChanged && !widthChanged && tocJump.onLayoutHeightChange()) return;
+    // 仅在栏宽变化（窗口缩放/开关侧栏）或滚动空闲时按比例回锚。
+    // 触控板滑动中禁止因下方图片或卡片增高而抢占 scrollTo()。
+    if (!widthChanged && isActivelyScrolling()) return;
+    // 以视口上方的正文为参照。同宽换字号和图片加载也要保持相对位置。
     const anchor = Math.min(100, viewportHeight / 4);
     const ratio = (currentArticleScrollY - prev.origin.y + anchor) / prev.size.height;
     const atEnd = lastArticleScrollMaxY > 0 && currentArticleScrollY >= lastArticleScrollMaxY - 1;
@@ -822,12 +1032,22 @@ export function ArticleReader(props: {
     const target = next.origin.y + ratio * next.size.height - anchor;
     const y = atEnd ? maxY : Math.max(0, Math.min(maxY, target));
     recordScroll(y, maxY);
+    markProgrammaticScroll(120);
     articleScrollRef.scrollTo({ y, animated: false });
   }
-  const ARTICLE_TTS_OWNER = "article-reader";
-  const ttsOpen = signal(false);
-  const ttsLoading = computed(() => ttsOpen() && sipTts.isOwner(ARTICLE_TTS_OWNER) && sipTts.state() === "loading");
-  const ttsPlaying = computed(() => ttsOpen() && sipTts.isOwner(ARTICLE_TTS_OWNER) && sipTts.state() === "playing");
+  const articleTtsOwner = computed(() => {
+    const id = activeArticle()?.id;
+    return id ? `article:${id}` : "";
+  });
+  const articleTtsMatchesView = computed(() => {
+    const owner = articleTtsOwner();
+    if (!owner || !sipTts.isOwner(owner) || sipTts.state() === "idle") return false;
+    const meta = sipTts.sessionMeta();
+    return !meta?.articleVersion || meta.articleVersion === articleVersion();
+  });
+  const ttsOpen = articleTtsMatchesView;
+  const ttsLoading = computed(() => articleTtsMatchesView() && sipTts.state() === "loading");
+  const ttsPlaying = computed(() => articleTtsMatchesView() && sipTts.state() === "playing");
   let player: AudioPlayer | null = null;
   let loadedAudioUrl = "";
   let audioAnchorSec = 0;
@@ -837,16 +1057,14 @@ export function ArticleReader(props: {
 
   cleanup(() => {
     readerMounted = false;
+    tocJump.cancel();
     cancelDismissTimer();
-    stopTts();
+    const owner = untracked(articleTtsOwner);
+    if (owner) sipTts.detachCallbacks(owner);
     if (player) {
-      try {
-        player.pause();
-        player.dispose();
-      } catch {
-        // ignore
-      }
+      const old = player;
       player = null;
+      safeDisposeAudioPlayer(old);
     }
   });
   let lastBilingualTick = bilingualToggleTick();
@@ -884,8 +1102,10 @@ export function ArticleReader(props: {
   });
 
   function stopTts() {
-    sipTts.stop(ARTICLE_TTS_OWNER);
-    ttsOpen.set(false);
+    pendingZhRead.set(null);
+    tempOrigFallback.set(false);
+    const owner = articleTtsOwner();
+    if (owner) sipTts.stop(owner);
   }
 
   let lastResetArticleId: string | null = null;
@@ -893,7 +1113,10 @@ export function ArticleReader(props: {
     const art = activeArticle();
     const nextId = art?.id ?? null;
     if (nextId === lastResetArticleId) return;
-    if (lastResetArticleId) untracked(leaveTemporaryNotes);
+    if (lastResetArticleId) {
+      untracked(leaveTemporaryNotes);
+      sipTts.detachCallbacks(`article:${lastResetArticleId}`);
+    }
     clearDocNoteTimer();
     if (docNoteDirtyArticleId && docNoteDirtyArticleId !== nextId) {
       const flushId = docNoteDirtyArticleId;
@@ -901,8 +1124,21 @@ export function ArticleReader(props: {
       docNoteDirtyArticleId = null;
       void saveArticleDocNote(flushId, flushText);
     }
+    clearDelayedSave();
+    relay.begin(nextId||"");
+    reviewOpen.set(false);
+    restoredArticle="";
+    blockedRestore=nextId && (pendingPassage()?.articleId===nextId||pendingArticleScrollRestore()?.articleId===nextId)?nextId:"";
     lastResetArticleId = nextId;
+    pageTarget = undefined;
+    selecting = companionActive = false;
+    userScrolling = false;
+    lastUserScrollAt = 0;
+    clearAmbientIdleTimer();
+    pendingAmbientCommit = null;
     articleBox = null;
+    articleBodyBounds = null;
+    measuredProgressHeight = 0;
     progress.reset();
     const pendingScroll = nextId ? pendingArticleScrollRestore() : null;
     if (pendingScroll && pendingScroll.articleId === nextId) {
@@ -912,6 +1148,7 @@ export function ArticleReader(props: {
     } else {
       clearScrollRestoreTimer();
       recordScroll(0, 0);
+      markProgrammaticScroll(120);
       articleScrollRef?.scrollTo({ y: 0, animated: false });
     }
     selectedText.set("");
@@ -942,6 +1179,8 @@ export function ArticleReader(props: {
     }
     bilingualMap.set(art?.id ? (getPrefetchedBilingual(art.id) ?? {}) : {});
     bilingualError.set(null);
+    pendingZhRead.set(null);
+    tempOrigFallback.set(false);
     quotedZhMap.set({});
     expandedLinkUrl.set(null);
     expandedLinkHtml.set("");
@@ -962,13 +1201,12 @@ export function ArticleReader(props: {
         })
         .catch(() => {});
     }
-    stopTts();
     const url = art?.audioUrl ?? "";
     if (url !== loadedAudioUrl) {
       if (player) {
-        player.pause();
-        player.dispose();
+        const old = player;
         player = null;
+        safeDisposeAudioPlayer(old);
       }
       loadedAudioUrl = url;
       audioReqId++;
@@ -993,6 +1231,8 @@ export function ArticleReader(props: {
   }
   cleanup(() => {
     clearAmbientDwellTimer();
+    clearAmbientIdleTimer();
+    pendingAmbientCommit = null;
   });
 
   function runAmbientRefine(id: string, reqId: number, force: boolean) {
@@ -1002,8 +1242,15 @@ export function ArticleReader(props: {
       .refineAmbientConnections({ articleId: id, limit: 4, force })
       .then((res) => {
         if (reqId === ambientReqId && activeArticle()?.id === id) {
-          ambientConnections.set(res.connections ?? []);
-          if (res.engine) ambientEngine.set(res.engine);
+          commitAmbientOrDefer(
+            {
+              id,
+              reqId,
+              connections: res.connections ?? [],
+              engine: res.engine,
+            },
+            force,
+          );
         }
       })
       .catch(() => {})
@@ -1037,6 +1284,8 @@ export function ArticleReader(props: {
       lastAmbientKey = "";
       ambientReqId++;
       clearAmbientDwellTimer();
+      clearAmbientIdleTimer();
+      pendingAmbientCommit = null;
       ambientConnections.set([]);
       ambientRefining.set(false);
       ambientEngine.set("local");
@@ -1051,42 +1300,187 @@ export function ArticleReader(props: {
     if (key === lastAmbientKey) return;
     lastAmbientKey = key;
     clearAmbientDwellTimer();
+    clearAmbientIdleTimer();
+    pendingAmbientCommit = null;
     ambientRefining.set(false);
     const reqId = ++ambientReqId;
     void sipApi
       .getAmbientConnections({ articleId: id, limit: 4 })
       .then((res) => {
         if (reqId !== ambientReqId || activeArticle()?.id !== id) return;
-        ambientConnections.set(res.connections ?? []);
-        ambientEngine.set(res.engine ?? "local");
         const aiReady = Boolean(res.aiReady);
-        ambientAiReady.set(aiReady);
-        if (!res.cached && aiReady) {
-          ambientDwellTimer = setTimeout(() => {
-            ambientDwellTimer = null;
-            if (reqId === ambientReqId && activeArticle()?.id === id) {
-              runAmbientRefine(id, reqId, false);
-            }
-          }, 1500);
-        }
+        commitAmbientOrDefer({
+          id,
+          reqId,
+          connections: res.connections ?? [],
+          engine: res.engine ?? "local",
+          aiReady,
+          scheduleDwell: !res.cached && aiReady,
+        });
       })
       .catch(() => {});
   });
 
-  function startArticleReadAloud(opts: { selectionText?: string; fromStart?: boolean } = {}) {
+  const readSide = () => bilingualMode() === "zh" || (bilingualMode() === "bilingual" &&
+    speechSide(sipSettings().bilingualOrder === "zh-first") === "zh");
+  let readingBlocks: number[] = [];
+  const readingSide = signal<boolean | undefined>(undefined);
+  const tempOrigFallback = signal(false);
+  const pendingZhRead = signal<{
+    articleId: string;
+    fromPosition?: number;
+    fromStart?: boolean;
+  } | null>(null);
+  const ttsWaitingZh = computed(
+    () => Boolean(pendingZhRead() && pendingZhRead()!.articleId === activeArticle()?.id)
+  );
+  function swapReadSide(zh: boolean) {
+    const currentSide = readingSide() ?? readSide();
+    if (zh === currentSide) return;
+    if (zh && !Object.keys(bilingualMap()).length) {
+      return notify(bilingualBusy() ? "翻译中，稍后再切" : "暂无译文");
+    }
+    if (zh === readSide() && tempOrigFallback()) {
+      tempOrigFallback.set(false);
+      const state = sipTts.state();
+      const block = state === "ended" ? -1 : readingBlocks[sipTts.index()];
+      if (block != null) {
+        startArticleReadAloud({ block, paused: state === "paused" || state === "ended", forceSide: true });
+      }
+      return;
+    }
+    tempOrigFallback.set(false);
+    void saveSpeechOption({ sipSpeechSide: zh ? "zh" : "orig" }).catch(() => notify(t("speech.failed"), "error"));
+  }
+  function buildArticleTtsActions(): TtsSessionActions {
+    return {
+      language: {
+        current: () =>
+          isForeignBody() &&
+          bilingualMode() === "bilingual" &&
+          articleTtsMatchesView() &&
+          readingSide() != null
+            ? readingSide()
+              ? "zh"
+              : "orig"
+            : undefined,
+        select: (side) => swapReadSide(side === "zh"),
+      },
+      onLocate: () => {
+        const range = readingRanges()[sipTts.index()];
+        if (range) {
+          const target = dual() ? dualRef : passageRef;
+          markProgrammaticScroll(500);
+          target?.revealRange(range);
+        }
+      },
+      onRestart: () => startArticleReadAloud({ fromStart: true }),
+      isViewingSource: () => articleTtsMatchesView(),
+    };
+  }
+
+  function startArticleReadAloud(opts: { block?:number; paused?:boolean; selectionText?: string; fromSelectionText?: string; fromStart?: boolean; fromPosition?:number; forceSide?: boolean } = {}) {
     const art = activeArticle();
     if (!art) return;
+    pendingZhRead.set(null);
+    const ownerId = `article:${art.id}`;
     const prof = resolveActiveTtsProfile();
     let sentences: string[];
     let selectionOnly = false;
     let progressKey: string | undefined;
     let fingerprint: string | undefined;
     let startIdx = 0;
+    let blocks: number[] = [];
+    let side: boolean | undefined;
 
     if (opts.selectionText && opts.selectionText.trim()) {
       const { maxLength, clauses } = chunkingForEngine(prof.engine);
       sentences = splitSpeechSentences(opts.selectionText.trim(), { maxLength, clauses });
       selectionOnly = true;
+    } else if (articleVersion() === "translation" && !art.translationMd?.trim()) {
+      return notify("暂无译文，可切原文朗读");
+    } else if (isForeignBody()) {
+      side = opts.forceSide !== undefined ? opts.forceSide : readSide();
+      const source = extractTranslatableBlocks(rawOriginalHtml(),rawBodyFormat()).blocks;
+      let {rows,missing} = articleSpeechBlocks(source,bilingualMap(),side,prof.engine);
+      if (!rows.length) {
+        if (side && opts.block == null && opts.forceSide === undefined) {
+          if (bilingualBusy()) {
+            pendingZhRead.set({ articleId: art.id, fromPosition: opts.fromPosition, fromStart: opts.fromStart });
+            return;
+          }
+          if (bilingualMode() === "bilingual") {
+            const fallback = articleSpeechBlocks(source, bilingualMap(), false, prof.engine);
+            if (fallback.rows.length > 0) {
+              side = false;
+              rows = fallback.rows;
+              missing = 0;
+              tempOrigFallback.set(true);
+              notify("暂无译文，改读原文");
+            } else {
+              return notify("暂无译文");
+            }
+          } else {
+            return notify("暂无译文，可切原文朗读");
+          }
+        } else {
+          if (opts.block != null) stopTts();
+          return notify(bilingualBusy() ? "翻译中，稍后再切" : "暂无译文");
+        }
+      } else if (opts.forceSide !== false) {
+        tempOrigFallback.set(false);
+      }
+      if (missing) notify(t("speech.partial"));
+      sentences = rows.map(row => row.text);
+      blocks = rows.map(row => row.block);
+      const title = side ? art.titleZh || translatedTitles()[art.id] : art.title;
+      if (title && sentences[0] !== title) { sentences.unshift(title); blocks.unshift(-1); }
+      progressKey = "article:"+art.id+":original:"+(side ? "zh":"orig");
+      fingerprint = speechFingerprint(sentences.join("\n"));
+      if (opts.block != null) {
+        const at = blocks.findIndex(i => i >= opts.block!);
+        if (at < 0) { stopTts(); return notify(t("speech.wait")); }
+        startIdx = at;
+      } else if (opts.fromSelectionText?.trim() || opts.fromPosition != null) {
+        const selNorm = (opts.fromSelectionText || "").replace(/\s+/g, "").toLowerCase();
+        const headNorm = selNorm.slice(0, 18);
+        const plain = plainReading();
+        const posHint = opts.fromPosition ?? -1;
+        const targetSnippet = posHint >= 0 ? plain.slice(posHint, posHint + 18).trim() : "";
+        let matchedIdx = -1;
+        if (selNorm.length >= 1) {
+          let bestDist = Infinity;
+          let cumulative = 0;
+          for (let i = 0; i < sentences.length; i++) {
+            const sNorm = sentences[i].replace(/\s+/g, "").toLowerCase();
+            if (
+              sNorm.includes(selNorm) ||
+              (headNorm.length >= 4 && sNorm.includes(headNorm)) ||
+              (sNorm.length >= 4 && selNorm.startsWith(sNorm))
+            ) {
+              const dist = posHint >= 0 ? Math.abs(cumulative - posHint) : 0;
+              if (dist < bestDist) {
+                bestDist = dist;
+                matchedIdx = i;
+              }
+            }
+            cumulative += sentences[i].length + 1;
+          }
+          if (matchedIdx < 0) {
+            const blkIdx = source.findIndex((b) => {
+              const origNorm = b.plainText.replace(/\s+/g, "").toLowerCase();
+              const zhNorm = (bilingualMap()[b.plainText] || "").replace(/\s+/g, "").toLowerCase();
+              return origNorm.includes(selNorm) || zhNorm.includes(selNorm);
+            });
+            if (blkIdx >= 0) matchedIdx = Math.max(0, blocks.findIndex((i) => i >= blkIdx));
+          }
+        }
+        if (matchedIdx < 0 && targetSnippet) {
+          const at = source.findIndex(b => b.plainText.includes(targetSnippet));
+          if (typeof at === "number" && at >= 0) matchedIdx = Math.max(0, blocks.findIndex(i => i >= at));
+        }
+        startIdx = matchedIdx >= 0 ? matchedIdx : 0;
+      } else if (!opts.fromStart) startIdx = getSavedTtsIndex(progressKey,fingerprint,sentences.length);
     } else {
       const isRewrite = articleVersion() === "rewrite" && Boolean(art.rewriteBody);
       const isTranslation = articleVersion() === "translation" && Boolean(art.translationMd);
@@ -1098,7 +1492,8 @@ export function ArticleReader(props: {
           : isSocialArticle()
             ? socialPrepared()?.plainBody || art.summary
             : art.contentHtml || art.summary;
-      const title = isSocialArticle()
+      const title = isTranslation ? art.titleZh || translatedTitles()[art.id] || "" :
+        articleVersion() === "original" && !isSocialArticle() ? art.title : isSocialArticle()
         ? socialPrepared()?.hasDistinctHeadline
           ? displayTitle()
           : ""
@@ -1110,7 +1505,41 @@ export function ArticleReader(props: {
       });
       progressKey = `article:${art.id}:${articleVersion()}`;
       fingerprint = speechFingerprint(sentences.join("\n"));
-      if (!opts.fromStart) {
+      if (opts.fromSelectionText?.trim() || opts.fromPosition !== undefined) {
+        const selNorm = (opts.fromSelectionText || "").replace(/\s+/g, "").toLowerCase();
+        const headNorm = selNorm.slice(0, 18);
+        const plain = plainReading();
+        const posHint = opts.fromPosition;
+        const target = posHint !== undefined ? plain.slice(posHint, posHint + 18).trim() : "";
+        let cumulative = 0;
+        let best = 0;
+        let bestDist = Infinity;
+        let matchedBySel = false;
+        for (let i = 0; i < sentences.length; i++) {
+          const sNorm = sentences[i].replace(/\s+/g, "").toLowerCase();
+          if (
+            selNorm.length >= 1 &&
+            (sNorm.includes(selNorm) ||
+              (headNorm.length >= 4 && sNorm.includes(headNorm)) ||
+              (sNorm.length >= 4 && selNorm.startsWith(sNorm)))
+          ) {
+            const dist = posHint !== undefined ? Math.abs(cumulative - posHint) : 0;
+            if (!matchedBySel || dist < bestDist) {
+              bestDist = dist;
+              best = i;
+              matchedBySel = true;
+            }
+          } else if (!matchedBySel) {
+            if (posHint !== undefined && cumulative <= posHint) best = i;
+            if (target.length >= 6 && sentences[i].includes(target)) {
+              best = i;
+              matchedBySel = true;
+            }
+          }
+          cumulative += sentences[i].length + 1;
+        }
+        startIdx = best;
+      } else if (!opts.fromStart) {
         startIdx = getSavedTtsIndex(progressKey, fingerprint, sentences.length);
       }
     }
@@ -1120,20 +1549,98 @@ export function ArticleReader(props: {
       return;
     }
 
-    ttsOpen.set(true);
+    if (opts.block != null) sipTts.stop(ownerId);
+    readingBlocks = blocks;
+    readingSide.set(side);
     sipTts.start({
-      ownerId: ARTICLE_TTS_OWNER,
+      ownerId,
+      paused: opts.paused,
       items: sentences.map((text) => ({ text })),
       index: startIdx,
       profile: prof,
       progressKey,
       fingerprint,
       selectionOnly,
+      meta: {
+        kind: "article",
+        articleId: art.id,
+        sourceKind: art.origin,
+        articleVersion: articleVersion(),
+        readingSide: side,
+        readingBlocks: blocks,
+        title: displayTitle() || art.title,
+        subtitle: art.sourceName || "",
+        cover: art.image ?? null,
+      },
+      actions: buildArticleTtsActions(),
     });
   }
 
+  // Reattach floating player actions & block indices when returning to the actively-read article/version
+  effect(() => {
+    const matches = articleTtsMatchesView();
+    const owner = articleTtsOwner();
+    if (!matches || !owner) return;
+    const meta = untracked(() => sipTts.sessionMeta());
+    if (meta?.readingBlocks) readingBlocks = meta.readingBlocks;
+    if (meta && meta.readingSide !== readingSide()) {
+      readingSide.set(meta.readingSide);
+    }
+    sipTts.attachCallbacks(owner, undefined, buildArticleTtsActions());
+  });
+
+  let prevReadSide = readSide();
+  effect(() => {
+    const zh = readSide();
+    const sideChanged = zh !== prevReadSide;
+    prevReadSide = zh;
+    if (!articleTtsMatchesView()) return;
+    if (tempOrigFallback() && !sideChanged) return;
+    untracked(() => {
+      if (readingSide() != null && isForeignBody() && zh !== readingSide()) {
+        tempOrigFallback.set(false);
+        const state = sipTts.state();
+        // 读完后索引已越过末句。换语言只准备首句，等用户播放。
+        const block = state === "ended" ? -1 : readingBlocks[sipTts.index()];
+        if (block == null) stopTts();
+        else startArticleReadAloud({ block, paused: state === "paused" || state === "ended" });
+      }
+    });
+  });
+
+  // 翻译进行中点朗读时自动等待；首批译文就绪自动开读中文，失败则双语下临时改读原文。
+  effect(() => {
+    const req = pendingZhRead();
+    const artId = activeArticle()?.id;
+    if (!req || req.articleId !== artId) return;
+    const mode = bilingualMode();
+    const busy = bilingualBusy();
+    const hasZh = Object.keys(bilingualMap()).length > 0;
+    if (mode === "orig" || hasZh) {
+      pendingZhRead.set(null);
+      untracked(() => startArticleReadAloud({ fromPosition: req.fromPosition, fromStart: req.fromStart }));
+      return;
+    }
+    if (!busy) {
+      pendingZhRead.set(null);
+      if (mode === "bilingual") {
+        untracked(() => {
+          tempOrigFallback.set(true);
+          notify("暂无译文，改读原文");
+          startArticleReadAloud({ fromPosition: req.fromPosition, fromStart: req.fromStart, forceSide: false });
+        });
+      } else {
+        notify("暂无译文，可切原文朗读");
+      }
+    }
+  });
+
   function toggleReadAloud() {
-    if (ttsOpen() && sipTts.isOwner(ARTICLE_TTS_OWNER)) {
+    if (ttsWaitingZh()) {
+      pendingZhRead.set(null);
+      return;
+    }
+    if (articleTtsMatchesView()) {
       stopTts();
       return;
     }
@@ -1199,6 +1706,8 @@ export function ArticleReader(props: {
       audioWantPlaying.set(false);
       audioBuffering.set(false);
     } else {
+      sipTts.stop();
+      stopGlobalEpisode();
       const req = ++audioReqId;
       const target = player;
       audioAnchorSec = audioTime();
@@ -1246,7 +1755,7 @@ export function ArticleReader(props: {
   const articleHighlights = computed(() => {
     const art = activeArticle();
     if (!art) return [];
-    return highlights().filter((h) => h.sourceId === art.id && !isDocNoteHighlight(h));
+    return highlightsForSource(art.id).filter(h => !isDocNoteHighlight(h));
   });
 
   const articleNoteCount = computed(
@@ -1277,6 +1786,23 @@ export function ArticleReader(props: {
       return resolved ? [resolved] : [];
     }
     return [];
+  });
+
+  // RSS / clipped articles may embed several <video> blocks; render all explicit sources in order
+  // instead of only the first enclosure extracted by the RSS parser.
+  const inlineArticleVideos = computed<ArticleInlineVideo[]>(() => {
+    const art = activeArticle();
+    if (!art || isSocialArticle() || art.origin === "x_bookmark") return [];
+    const out = extractArticleInlineVideos(art.contentHtml, art.link);
+    const enclosure = (art.videoUrl ?? "").trim();
+    if (enclosure && isDirectInlineVideoUrl(enclosure, art.origin)
+        && !out.some((video) => video.url === enclosure)) {
+      out.unshift({ url: enclosure, poster: art.image || null });
+    }
+    if (out.length > 0 && !out[0].poster && art.image) {
+      out[0] = { ...out[0], poster: art.image };
+    }
+    return out;
   });
 
   const rawOriginalHtml = computed(() => {
@@ -1355,7 +1881,9 @@ export function ArticleReader(props: {
     const isCurrent = () => bilingualJob === job && activeArticle()?.id === targetId
       && bilingualMode() !== "orig" && isForeignBody();
     const options = { force, title: displayTitle(), author: socialMeta()?.author || art.sourceName };
-    void translateArticleBatches(
+    // 快速翻篇时不请求译文，停留片刻后才开始。手动刷新和重试立即执行。
+    const dwell = action === "auto" ? new Promise<void>((done) => setTimeout(done, AUTO_TRANSLATE_DWELL_MS)) : Promise.resolve();
+    void dwell.then(() => translateArticleBatches(
       missing,
       (batch) => sipApi.translateBilingualParagraphs(batch, options),
       isCurrent,
@@ -1368,7 +1896,7 @@ export function ArticleReader(props: {
           quotedZhMap.update((prev) => ({ ...prev, [qText]: nextMap[qText] }));
         }
       },
-    )
+    ))
       .then((translatedCount) => {
         if (!isCurrent()) return;
         const remainingCount = Math.max(0, missing.length - translatedCount);
@@ -1421,8 +1949,15 @@ export function ArticleReader(props: {
   effect(() => {
     const v = articleVersion();
     if (v !== lastScrollVersion) {
+      const owner = untracked(articleTtsOwner);
+      if (owner && untracked(() => sipTts.isOwner(owner))) {
+        sipTts.detachCallbacks(owner);
+      }
       lastScrollVersion = v;
+      selecting = false;
+      pageTarget = undefined;
       articleBox = null;
+      articleBodyBounds = null;
       progress.reset();
       const curId = activeArticle()?.id;
       const pending = pendingArticleScrollRestore();
@@ -1430,6 +1965,7 @@ export function ArticleReader(props: {
         return;
       }
       recordScroll(0, 0);
+      markProgrammaticScroll(120);
       articleScrollRef?.scrollTo({ y: 0, animated: false });
     }
   });
@@ -1443,11 +1979,22 @@ export function ArticleReader(props: {
     }
   });
 
+  let lastTranslationVersion = translationTargetVersion();
   effect(() => {
     const art = activeArticle();
     if (!art) return;
     const mode = bilingualMode();
+    const trVersion = translationTargetVersion();
     void rawOriginalHtml();
+    if (trVersion !== lastTranslationVersion) {
+      lastTranslationVersion = trVersion;
+      bilingualJob = null;
+      bilingualMap.set({});
+      quotedZhMap.set({});
+      bilingualError.set(null);
+    }
+    // 正文还在加载时只有摘要，等正文到达后再翻译，避免重复请求。
+    if (articleLoading() && !art.contentHtml) return;
     if (mode === "orig" || !isForeignBody()) {
       bilingualJob = null;
       bilingualBusy.set(false);
@@ -1485,8 +2032,18 @@ export function ArticleReader(props: {
   const preparedArticleDoc = computed(() => {
     const article = parsedArticle();
     return article && prepareDocumentImages(article.parsed, {
-      baseUrl: article.link, colors: activeThemePalette(),
+      baseUrl: article.link,
+      colors: documentColors(),
+      showImages: effectiveShowImages(),
     });
+  });
+  const hiddenImageCount = computed(() => {
+    if (effectiveShowImages()) return 0;
+    const docCount = preparedArticleDoc()?.images.length ?? 0;
+    const m = socialMeta();
+    const socialCount = m ? m.images.length : 0;
+    const xCount = !m && activeArticle()?.origin === "x_bookmark" ? xBookmarkFallbackImages().length : 0;
+    return Math.max(docCount, socialCount, xCount);
   });
 
   // Offline difficult-word & vocab-book recall scanner (zero-latency local SQLite dict)
@@ -1549,9 +2106,61 @@ export function ArticleReader(props: {
     return dw.length > 0 ? applyDifficultWordsToDocument(state.doc, dw, colorScheme()) : state.doc;
   });
 
+  const plainReading=computed(()=>{const data=parsedArticle();return data ? TextView.plainText(data.parsed):""});
+  effect(()=>{
+    const a=activeArticle();
+    if(!a || !a.link || articleLoading() || !parsedArticle() || restoredArticle===a.id || blockedRestore===a.id)return;
+    if(pendingPassage()||pendingArticleScrollRestore()){blockedRestore=a.id;return}
+    if(articleVersion()!=="original"||bilingualMode()!=="orig")return;
+    const task=setTimeout(()=>{
+      if(a.id!==activeArticle()?.id || currentArticleScrollY>1 || !passageRef)return;
+      restoredArticle=a.id;
+      void relay.restore(a.id,a.link,plainReading);
+    },90);
+    cleanup(()=>clearTimeout(task));
+  });
+
   // 临时查看原文，不改全局双语偏好。等 TextView 挂载后让原句落在视口中央。
   let passageRef: TextViewRef | null = null;
+  // 仅在文稿或播放列表变化后建立索引。同文重复出现时，从上次命中末尾继续。
+  const dualDoc = signal<ReturnType<typeof TextView.parse> | undefined>(undefined);
+  const dual = () => isForeignBody() && bilingualMode() !== "orig";
+  let dualRef: TextViewRef | null = null;
+  const readingRanges = computed(() => {
+    if (!articleTtsMatchesView()) return [];
+    const doc = dual() ? dualDoc() : highlightedDoc();
+    if (!doc) return [];
+    return matchSpeechRanges(
+      TextView.plainText(doc),
+      sipTts.items().map((item) => item.text)
+    );
+  });
+  const playingMatches = computed(() => {
+    if (!speechHighlight()) return [];
+    const st = sipTts.state();
+    if (st !== "playing" && st !== "paused" && st !== "loading") return [];
+    const range = readingRanges()[sipTts.index()];
+    return range ? [range] : [];
+  });
+  const playingSentence = computed(() =>
+    sipTts.state() === "playing" ? readingRanges()[sipTts.index()]?.start ?? -1 : -1
+  );
+  effect(() => {
+    const range = readingRanges()[sipTts.index()];
+    if (playingSentence() < 0 || !range || !sipTts.follow()) return;
+    const target = dual() ? dualRef : passageRef;
+    const timer = setTimeout(() => {
+      if (!target) return;
+      markProgrammaticScroll(500);
+      target.revealRange(range);
+    }, 30);
+    cleanup(() => clearTimeout(timer));
+  });
   const passageMatch = signal<{ articleId: string; start: number; end: number } | null>(null);
+  const bodyMatches = computed(() => {
+    const hit = passageMatch();
+    return hit ? [{start:hit.start,end:hit.end}] : playingMatches();
+  });
   effect(() => {
     const target = pendingPassage();
     const id = activeArticle()?.id;
@@ -1810,6 +2419,179 @@ export function ArticleReader(props: {
 
   effect(articleNoteSelection.validate);
 
+  const tocOpen = signal(false);
+  const pinnedTocIndex = signal<number | null>(null);
+  const articleScrollRatio = signal(0);
+  const activeBodyDoc = computed(() => (dual() ? dualDoc() : highlightedDoc()));
+  const tocHeadings = computed(() => extractDocumentToc(activeBodyDoc()));
+  const activeTocIndex = computed(() =>
+    resolveActiveTocIndex(tocHeadings(), articleScrollRatio(), pinnedTocIndex())
+  );
+  const tocShortcutLabel = computed(() =>
+    formatGlobalShortcutLabel(resolveAppShortcuts(sipSettings()).toggleToc)
+  );
+  const tocJump = createTocJumpController({
+    getMetrics: () => {
+      const maxScroll = Math.max(0, measuredHeight - viewportHeight);
+      const bodyTop = (articleBox?.origin.y ?? 0) + (articleBodyBounds?.top ?? 0);
+      const bodyHeight = articleBodyBounds?.height ?? Math.max(0, measuredHeight - bodyTop);
+      return {
+        scrollY: currentArticleScrollY,
+        viewportHeight,
+        bodyTop,
+        bodyHeight,
+        maxScroll,
+      };
+    },
+    scrollTo: (y) => {
+      if (!articleScrollRef) return;
+      currentArticleScrollY = y;
+      markProgrammaticScroll(500);
+      articleScrollRef.scrollTo({ y, animated: false });
+    },
+    revealRange: (range) => {
+      const target = dual() ? dualRef : passageRef;
+      target?.revealRange(range);
+    },
+    markProgrammatic: markProgrammaticScroll,
+  });
+  function jumpToHeading(index: number) {
+    const list = tocHeadings();
+    const heading = list[index];
+    if (!heading) return;
+    clearScrollRestoreTimer();
+    pinnedTocIndex.set(index);
+    articleScrollRatio.set(heading.ratio);
+    tocJump.jump(heading);
+  }
+  function scrollToBottom() {
+    if (!articleScrollRef) return;
+    clearScrollRestoreTimer();
+    tocJump.cancel();
+    const max = Math.max(0, measuredHeight - viewportHeight);
+    currentArticleScrollY = max;
+    articleScrollRatio.set(max > 0 ? 1 : 0);
+    pinnedTocIndex.set(null);
+    markProgrammaticScroll(160);
+    articleScrollRef.scrollTo({ y: max, animated: false });
+  }
+  let lastTocArticleId: string | null = null;
+  let lastTocVersion: string | null = null;
+  let lastTocDual = false;
+  let lastTocBlockCount = -1;
+  effect(() => {
+    const id = activeArticle()?.id ?? null;
+    const ver = articleVersion();
+    const isDual = dual();
+    const blockCount = activeBodyDoc()?.blocks?.length ?? -1;
+    if (id !== lastTocArticleId) {
+      lastTocArticleId = id;
+      lastTocVersion = ver;
+      lastTocDual = isDual;
+      lastTocBlockCount = blockCount;
+      pinnedTocIndex.set(null);
+      articleScrollRatio.set(0);
+      tocJump.resetDocument();
+    } else if (ver !== lastTocVersion || isDual !== lastTocDual) {
+      lastTocVersion = ver;
+      lastTocDual = isDual;
+      lastTocBlockCount = blockCount;
+      pinnedTocIndex.set(null);
+      tocJump.resetDocument();
+    } else if (blockCount !== lastTocBlockCount) {
+      lastTocBlockCount = blockCount;
+      tocJump.resetDocument();
+    }
+  });
+
+  if (props.registerKeys) {
+    const canKeyboardScroll = () => Boolean(
+      articleScrollRef && measuredHeight && viewportHeight && activeArticle() && !articleLoading() &&
+      !selecting && !selectedText() && !selectionNoteOpen() && !articleAnswerSelection.selection() &&
+      !articleNoteSelection.active() && !articleFindOpen() && !reviewOpen() && !noteComposerOpen() &&
+      !(companionActive && inspectorVisible())
+    );
+    const scrollByStep = (delta: number) => {
+      if (!canKeyboardScroll() || !articleScrollRef) return;
+      const max = Math.max(0, measuredHeight - viewportHeight);
+      const base = pageTarget ?? currentArticleScrollY;
+      const y = Math.max(0, Math.min(max, base + delta));
+      if (Math.abs(y - base) < 1) return;
+      pinnedTocIndex.set(null);
+      manualScroll();
+      pageTarget = y;
+      markProgrammaticScroll(!reduceMotion() ? 450 : 120);
+      articleScrollRef.scrollTo({ y, animated: !reduceMotion() });
+    };
+    cleanup(props.registerKeys({
+      cancelSelection() {
+        if (!selectedText() || selectionNoteOpen() || savingSelection()) return false;
+        (dual() ? dualRef : passageRef)?.node.clearSelection();
+        dismissSelection();
+        return true;
+      },
+      page(direction) {
+        // 正文滚动容器已扣除顶栏和朗读栏。短窗至少前进四分之三屏。
+        const line = editorialTextStyles().root.lineHeight;
+        const step = Math.max(1, Math.floor(viewportHeight * 0.75), (Math.floor(viewportHeight / line) - 2) * line);
+        scrollByStep(direction * step);
+      },
+      scroll(direction) {
+        const line = editorialTextStyles().root.lineHeight;
+        const step = Math.max(48, Math.round(line * 3));
+        scrollByStep(direction * step);
+      },
+      toggleToc() {
+        if (tocHeadings().length < 2) return;
+        tocOpen.update((v) => !v);
+      },
+      closeToc() {
+        if (!tocOpen()) return false;
+        tocOpen.set(false);
+        return true;
+      },
+      stepHeading(delta) {
+        const list = tocHeadings();
+        if (!list.length || !activeArticle()) return;
+        const next = stepTocHeading(list, activeTocIndex(), delta);
+        if (next) jumpToHeading(next.index);
+      },
+      scrollTop() {
+        if (!activeArticle()) return;
+        pinnedTocIndex.set(null);
+        articleScrollRatio.set(0);
+        scrollToTop();
+      },
+      scrollBottom() {
+        if (!activeArticle()) return;
+        scrollToBottom();
+      },
+      hasActiveSelection() {
+        return Boolean(
+          selectedText().trim() && activeArticle() && !selectionNoteOpen() && !savingSelection()
+        );
+      },
+      selectionHighlight() {
+        if (!selectedText().trim() || !activeArticle()) return false;
+        selectionAction("color", { passage, close: dismissSelection, ask: askSelectedText });
+        return true;
+      },
+      selectionNote() {
+        if (!selectedText().trim() || !activeArticle()) return false;
+        cancelDismissTimer();
+        selectionNoteOpen.set(true);
+        return true;
+      },
+      selectionAskAi() {
+        if (!selectedText().trim() || !activeArticle()) return false;
+        askSelectedText();
+        return true;
+      },
+    }));
+  }
+
+  effect(() => { if (!inspectorVisible()) companionActive = false; });
+
   let lastEscArticleMs = escapeDismissTick();
   effect(() => {
     const t = escapeDismissTick();
@@ -1817,8 +2599,10 @@ export function ArticleReader(props: {
       lastEscArticleMs = t;
       if (articleFindOpen()) {
         articleFindOpen.set(false);
-      } else if (articleAnswerSelection()) {
-        articleAnswerSelection.set(null);
+      } else if (tocOpen()) {
+        tocOpen.set(false);
+      } else if (articleAnswerSelection.selection()) {
+        articleAnswerSelection.dismiss();
       } else if (articleNoteSelection.active() && !articleNoteSelection.savingMode()) {
         articleNoteSelection.exit();
       }
@@ -2104,7 +2888,7 @@ export function ArticleReader(props: {
       const aid = activeArticle()?.id ?? "";
       if (aid) articleDraftStore.clear(aid);
     }
-    articleAnswerSelection.set(null);
+    articleAnswerSelection.dismiss();
     const vidIntent = detectVideoIntent(q);
     if (aiChatMode() === "video" || vidIntent.mode === "direct") {
       const promptText = vidIntent.mode === "direct" ? vidIntent.prompt : q;
@@ -2114,8 +2898,8 @@ export function ArticleReader(props: {
     const intent = detectImageIntent(q);
     const explicitImageRequest =
       aiChatMode() === "draw" ||
-      Boolean(parseImageCommand(q)) ||
-      /(?:调用|使用|用)\s*(?:图片|生图|画图|图像|视觉).{0,8}(?:模型|工具|引擎)/i.test(q);
+      intent.mode === "direct" ||
+      Boolean(parseImageCommand(q));
     const art = activeArticle();
     const hasPictures = Boolean(
       socialMeta()?.images.length || socialMeta()?.quoted?.images.length ||
@@ -2192,16 +2976,6 @@ export function ArticleReader(props: {
       aiQuestion.set(target.content);
       articleComposerInputRef?.focus();
     }
-  }
-
-  function handleArticleAnswerSelection(e: { text: string; pageBounds?: Bounds | null; dragging: boolean }) {
-    if (e.dragging) return;
-    const text = (e.text || "").trim();
-    if (text.length < 2 || !e.pageBounds) {
-      articleAnswerSelection.set(null);
-      return;
-    }
-    articleAnswerSelection.set({ text, pageBounds: e.pageBounds });
   }
 
   function saveArticleSnippetAsNote(snippet: string) {
@@ -2291,6 +3065,34 @@ export function ArticleReader(props: {
     );
   }
 
+  const inspectorTabMode = computed<"text" | "compact" | "icons">(() => {
+    const visibleTabs: Array<{ label: string; badge: number }> = [
+      { label: t("reader.tabAi"), badge: 0 },
+    ];
+    if (cardsEnabled()) visibleTabs.push({ label: t("reader.tabCards"), badge: 0 });
+    if (notesEnabled() || inspectorPage() === "notes") {
+      visibleTabs.push({ label: t("reader.tabNotes"), badge: articleNoteCount() });
+    }
+    const available =
+      fittedInspector() -
+      (inspectorHasTrafficLights() ? SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT : 10) -
+      104;
+    const estWidth = (padX: number, gap: number) =>
+      visibleTabs.reduce((sum, item) => {
+        const text = item.badge > 0 ? `${item.label} ${item.badge}` : item.label;
+        return (
+          sum +
+          padX * 2 +
+          2 +
+          Array.from(text).reduce((w, c) => w + (c.charCodeAt(0) > 255 ? 12.5 : 7), 0)
+        );
+      }, 0) +
+      Math.max(0, visibleTabs.length - 1) * gap;
+    if (available >= estWidth(10, 4)) return "text";
+    if (available >= estWidth(6, 2)) return "compact";
+    return "icons";
+  });
+
   function InspectorTabBtn(props: {
     id: "ai" | "cards" | "notes";
     label: string;
@@ -2299,36 +3101,68 @@ export function ArticleReader(props: {
     busy?: () => boolean;
   }) {
     const active = () => inspectorPage() === props.id;
+    const isIcons = () => inspectorTabMode() === "icons";
+    const padX = () => (inspectorTabMode() === "text" ? 10 : 6);
+    const fullLabel = () =>
+      (props.badge?.() ?? 0) > 0 ? `${props.label} ${props.badge?.()}` : props.label;
     return (
       <View
         testID={props.id === "ai" ? "article-tab-chat" : "article-tab-" + props.id}
         onPress={() => inspectorTab.set(props.id)}
         role="tab"
-        accessibilityLabel={props.label}
+        accessibilityLabel={fullLabel()}
         accessibilityState={{ selected: active() }}
-        style={{ height: 28, paddingLeft: 10, paddingRight: 10, cursor: "pointer", flexShrink: 0 }}
+        tooltip={<SipTooltip label={fullLabel} disabled={() => !isIcons()} />}
+        style={
+          isIcons()
+            ? { width: (props.badge?.() ?? 0) > 0 ? undefined : 28, minWidth: 28, paddingLeft: 5, paddingRight: 5, height: 28, cursor: "pointer", flexShrink: 0 }
+            : { height: 28, paddingLeft: padX(), paddingRight: padX(), cursor: "pointer", flexShrink: 0 }
+        }
         class={
           active()
-            ? "flex-row items-center justify-center gap-1 rounded-md border border-border bg-card active:opacity-75"
-            : "flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-accent active:opacity-75"
+            ? "flex-row items-center justify-center gap-1 rounded-md border border-border bg-card active:opacity-75 relative"
+            : "flex-row items-center justify-center gap-1 rounded-md border border-transparent hover:bg-accent active:opacity-75 relative"
         }
       >
-        <Text
-          class={
-            active()
-              ? "text-[12px] font-semibold text-foreground"
-              : "text-[12px] font-medium text-muted-foreground"
+        <If
+          when={isIcons()}
+          else={
+            <>
+              <Text
+                class={
+                  active()
+                    ? "text-[12px] font-semibold text-foreground line-clamp-1"
+                    : "text-[12px] font-medium text-muted-foreground line-clamp-1"
+                }
+              >
+                {props.label}
+              </Text>
+              <If when={Boolean(props.busy?.())}>
+                <SipWorkingDot size={9} />
+              </If>
+              <If when={(props.badge?.() ?? 0) > 0}>
+                <Text class="text-[10.5px] tabular-nums text-muted-foreground/85">
+                  {props.badge?.()}
+                </Text>
+              </If>
+            </>
           }
         >
-          {props.label}
-        </Text>
-        <If when={Boolean(props.busy?.())}>
-          <SipWorkingDot size={9} />
-        </If>
-        <If when={(props.badge?.() ?? 0) > 0}>
-          <Text class="text-[10.5px] tabular-nums text-muted-foreground/85">
-            {props.badge?.()}
-          </Text>
+          <Ico
+            icon={props.icon}
+            size={14}
+            class={active() ? "text-foreground" : "text-muted-foreground"}
+          />
+          <If when={(props.badge?.() ?? 0) > 0}>
+            <Text class="text-[10px] tabular-nums text-muted-foreground">
+              {props.badge?.()}
+            </Text>
+          </If>
+          <If when={Boolean(props.busy?.())}>
+            <View class="absolute top-0.5 right-0.5">
+              <SipWorkingDot size={7} />
+            </View>
+          </If>
         </If>
       </View>
     );
@@ -2365,6 +3199,29 @@ export function ArticleReader(props: {
     const anchorResults = state && "results" in state ? state.results : undefined;
     return findOverlappingHighlight(passage(), articleHighlights(), { anchorResults });
   });
+
+  async function commitArticleHighlightResize(targetId: string) {
+    if (resizingBusy()) return;
+    const art = activeArticle();
+    const sel = selectedText().trim();
+    if (!art || !sel) return;
+    const p = passage();
+    resizingBusy.set(true);
+    try {
+      const updated = await updateHighlightRangeById({
+        id: targetId,
+        quoteOrig: p.quote.quoteOrig,
+        anchorJson: p.quote.anchorJson,
+        positionOrder: p.quote.positionOrder,
+      });
+      if (updated) {
+        resizingHighlightId.set(null);
+        dismissSelection();
+      }
+    } finally {
+      resizingBusy.set(false);
+    }
+  }
 
   function askSelectedText() {
     cancelDismissTimer();
@@ -2515,7 +3372,8 @@ export function ArticleReader(props: {
   }
 
   function handleSelectionChange(e: { text: string; start?: number | null; dragging: boolean; pageBounds?: Bounds | null }) {
-    if (e.dragging) return;
+    selecting = e.dragging;
+    if (selecting) return;
     const clean = e.text.trim();
     if (clean) {
       cancelDismissTimer();
@@ -2534,6 +3392,14 @@ export function ArticleReader(props: {
   }
 
   function handleTextContextMenu(e: { id: string; url?: string | null }) {
+    if(e.id==="resumeHere"){
+      if(wordStart!==undefined && selectedText() && articleVersion()==="original" && bilingualMode()==="orig" &&
+        activeArticle()?.link && plainReading().startsWith(selectedText(),wordStart)){
+        clearDelayedSave();
+        savePosition(wordStart);
+      }else notify(t("readerV2.miss"));
+      return;
+    }
     if (e.id === "clipLink") {
       const candidate = (e.url || "").trim() || selectedText().trim();
       if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
@@ -2545,7 +3411,13 @@ export function ArticleReader(props: {
     }
     if(!activeArticle()||!selectedText()||!tools.includes(e.id as Tool))return;
     if(e.id==="note"){selectionNoteOpen.set(true);return;}
-    selectionAction(e.id as Tool,{passage,close:dismissSelection,ask:askSelectedText});
+    selectionAction(e.id as Tool,{
+      passage,
+      close:dismissSelection,
+      ask:askSelectedText,
+      read:()=>{const t=selectedText();dismissSelection();if(t)startArticleReadAloud({selectionText:t});},
+      readFromHere:()=>{const pos=wordStart;const t=selectedText();dismissSelection();startArticleReadAloud({fromPosition:pos,fromSelectionText:t});},
+    });
   }
 
   const useEnglishEditorial = () => articleVersion() === "original" && isForeignBody();
@@ -2555,7 +3427,7 @@ export function ArticleReader(props: {
     const fs = isEn
       ? resolveEnglishFontSize(sipSettings().fontSize, sipSettings().englishFontSizeOffset)
       : sipSettings().fontSize;
-    const lh = Math.round(fs * sipSettings().lineHeight);
+    const lh = Math.round(fs * (quietMeasure()?Math.max(isEn?1.58:1.8,sipSettings().lineHeight):sipSettings().lineHeight));
     const ff = isEn ? activeEnglishFontFamily() : activeFontFamily();
     const cp = companionPrefs();
     return {
@@ -2609,6 +3481,38 @@ export function ArticleReader(props: {
         color: activeThemePalette(colorScheme()).ink,
         borderRadius: 3,
       },
+      searchMatch: (() => {
+        if (!passageMatch() && playingMatches().length > 0) {
+          const ttsLine = colorScheme() === "dark" ? "#FFA45C" : "#E96F1A";
+          return {
+            backgroundColor: "transparent",
+            textDecorationLine: "underline" as const,
+            textDecorationStyle: "solid" as const,
+            textDecorationColor: ttsLine,
+            textDecorationThickness: 2,
+          };
+        }
+        return {
+          backgroundColor: colorScheme() === "dark" ? "rgba(233, 111, 26, 0.28)" : "rgba(251, 191, 36, 0.30)",
+          borderRadius: 4,
+        };
+      })(),
+      currentSearchMatch: (() => {
+        if (!passageMatch() && playingMatches().length > 0) {
+          const ttsLine = colorScheme() === "dark" ? "#FFA45C" : "#E96F1A";
+          return {
+            backgroundColor: "transparent",
+            textDecorationLine: "underline" as const,
+            textDecorationStyle: "solid" as const,
+            textDecorationColor: ttsLine,
+            textDecorationThickness: 2,
+          };
+        }
+        return {
+          backgroundColor: colorScheme() === "dark" ? "rgba(233, 111, 26, 0.40)" : "rgba(251, 191, 36, 0.48)",
+          borderRadius: 4,
+        };
+      })(),
       code: {
         backgroundColor: activeThemePalette(colorScheme()).card,
         paddingHorizontal: 5,
@@ -2874,20 +3778,20 @@ export function ArticleReader(props: {
               {/* Control 0: One-Click Article Read-Aloud (TTS with live waveform) */}
               <View
                 testID="article-read-aloud"
-                accessibilityLabel={ttsLoading() ? t("reader.synthesizing") : ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloud")}
+                accessibilityLabel={ttsWaitingZh() ? "等译文…" : ttsLoading() ? t("reader.synthesizing") : ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloud")}
                 onPress={() => void toggleReadAloud()}
                 role="button"
-                tooltip={<SipTooltip label={() => (ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloudTooltip"))} shortcut="R" />}
+                tooltip={<SipTooltip label={() => (ttsWaitingZh() ? "取消等待译文" : ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloudTooltip"))} shortcut="R" />}
                 activeStyle={sipPressStyle(false, 0.96)}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, minWidth: narrow() ? 32 : 74, ...sipButtonTransition() }}
                 class={
-                  ttsPlaying() || ttsLoading()
+                  ttsPlaying() || ttsLoading() || ttsWaitingZh()
                     ? "flex-row items-center justify-center gap-1.5 rounded-md bg-sip-dot/10 border border-sip-dot/30 px-2.5"
                     : "flex-row items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 hover:bg-accent"
                 }
               >
                 <If
-                  when={ttsLoading()}
+                  when={ttsLoading() || ttsWaitingZh()}
                   else={
                     <If
                       when={ttsPlaying()}
@@ -2908,14 +3812,81 @@ export function ArticleReader(props: {
                 <If when={!narrow()}>
                   <Text
                     class={
-                      ttsPlaying() || ttsLoading()
+                      ttsPlaying() || ttsLoading() || ttsWaitingZh()
                         ? "text-[11.5px] font-medium text-sip-accent"
                         : "text-[11.5px] text-muted-foreground"
                     }
                   >
-                    {ttsLoading() ? t("reader.synthesizing") : ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloud")}
+                    {ttsWaitingZh() ? "等译文…" : ttsLoading() ? t("reader.synthesizing") : ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloud")}
                   </Text>
                 </If>
+              </View>
+
+              {/* Control 0b: Article Outline / TOC Toggle (shown when article has >= 2 headings) */}
+              <If when={tocHeadings().length >= 2}>
+                <View
+                  testID="article-toc-toggle"
+                  accessibilityLabel={t("toc.toggle")}
+                  accessibilityState={{ selected: tocOpen() }}
+                  onPress={() => tocOpen.update((v) => !v)}
+                  role="button"
+                  tooltip={
+                    <SipTooltip
+                      label={() => t("toc.toggle")}
+                      shortcut={tocShortcutLabel()}
+                    />
+                  }
+                  activeStyle={sipIconPressStyle(false)}
+                  style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H, ...sipButtonTransition() }}
+                  class={
+                    tocOpen()
+                      ? "items-center justify-center rounded-md bg-[#F2F1EE] dark:bg-[#252421]"
+                      : "items-center justify-center rounded-md hover:bg-accent"
+                  }
+                >
+                  <Ico
+                    icon={ListTree}
+                    size={14}
+                    class={tocOpen() ? "text-sip-accent" : "text-muted-foreground"}
+                  />
+                </View>
+              </If>
+
+              {/* Control 0c: Quick Article Image Toggle (icon-only, syncs sipSettings.showImages) */}
+              <View
+                testID="article-toggle-images"
+                accessibilityLabel={t(effectiveShowImages() ? "reader.hideImages" : "reader.showImages")}
+                accessibilityState={{ selected: !effectiveShowImages() }}
+                onPress={() => {
+                  const id = art().id;
+                  if (sipSettings().showImages) {
+                    revealImagesArticleId.set(null);
+                    void updateSipTypography({ showImages: false });
+                  } else if (revealImagesArticleId() === id) {
+                    revealImagesArticleId.set(null);
+                  } else {
+                    void updateSipTypography({ showImages: true });
+                  }
+                }}
+                role="button"
+                tooltip={
+                  <SipTooltip
+                    label={() => t(effectiveShowImages() ? "reader.hideImages" : "reader.showImages")}
+                  />
+                }
+                activeStyle={sipIconPressStyle(false)}
+                style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H, ...sipButtonTransition() }}
+                class={
+                  !effectiveShowImages()
+                    ? "items-center justify-center rounded-md bg-[#F2F1EE] dark:bg-[#252421]"
+                    : "items-center justify-center rounded-md hover:bg-accent"
+                }
+              >
+                <Ico
+                  icon={effectiveShowImages() ? ImageIcon : ImageOff}
+                  size={14}
+                  class={!effectiveShowImages() ? "text-sip-accent" : "text-muted-foreground"}
+                />
               </View>
 
               {/* Control 1: Typography Aa Popover */}
@@ -2951,15 +3922,7 @@ export function ArticleReader(props: {
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H, ...sipButtonTransition() }}
                 class="items-center justify-center rounded-md hover:bg-accent"
               >
-                <Ico
-                  icon={Bookmark}
-                  size={15}
-                  class={
-                    art().isBookmarked
-                      ? SIP_ACCENT.text
-                      : "text-muted-foreground"
-                  }
-                />
+                <SavedBookmark kind="articles" item={() => art().id} active={() => art().isBookmarked}/>
               </View>
 
               {/* X Bookmark Dedicated Quick Delete / Unbookmark Button */}
@@ -2980,7 +3943,7 @@ export function ArticleReader(props: {
               {/* Control 3: Overflow More Menu (Archive / Read / Copy / Open URL) */}
               <View ref={moreOpenAnchor.ref}
                 testID="article-more"
-                accessibilityLabel={fulltextLoadingArticleId() === art().id ? "正在抓取原文全文…" : "更多操作"}
+                accessibilityLabel={t(fulltextLoadingArticleId() === art().id ? "moreMenu.fetchBusy" : "moreMenu.article")}
                 onPress={() => {
                   typoOpen.set(false);
                   moreOpen.update((v) => !v);
@@ -2988,7 +3951,7 @@ export function ArticleReader(props: {
                 role="button"
                 tooltip={
                   <SipTooltip
-                    label={() => (fulltextLoadingArticleId() === art().id ? "正在抓取原文全文…" : "更多操作")}
+                    label={() => (t(fulltextLoadingArticleId() === art().id ? "moreMenu.fetchBusy" : "moreMenu.article"))}
                     disabled={moreOpen}
                   />
                 }
@@ -3084,89 +4047,48 @@ export function ArticleReader(props: {
       {/* Self-Evident Overflow Actions Menu */}
       <If when={moreOpen() && Boolean(activeArticle())}>
         <Popup anchor={moreOpenAnchor} close={()=>moreOpen.set(false)}>
-          <View
-            class="rounded-xl border border-border bg-card p-1.5 gap-0.5 shadow-lg"
-            style={{ width: 224 }}
-          >
+          <SipPopoverCard class="p-1.5 gap-0.5" style={{ width: 232 }}>
+            <MoreMenuItem icon={ListChevronsUpDown} testID="article-measure"
+              label={() => t(quietMeasure() ? "readerV2.standard" : "readerV2.comfort")}
+              onPress={() => { moreOpen.set(false); quietMeasure.update(v => !v); }}
+            />
+            <MoreMenuItem
+              icon={effectiveShowImages() ? ImageOff : ImageIcon}
+              testID="article-more-toggle-images"
+              label={() => t(effectiveShowImages() ? "reader.hideImages" : "reader.showImages")}
+              onPress={() => {
+                moreOpen.set(false);
+                revealImagesArticleId.set(null);
+                void updateSipTypography({ showImages: !sipSettings().showImages });
+              }}
+            />
             <If when={Boolean(articleSequence().next || articleSequence().more)}>
-              <View
+              <MoreMenuItem icon={ChevronRight} shortcut="E"
+                label={() => t(articleSequence().more ? "reader.retryNext" : "reader.finishNext")}
                 onPress={() => {
                   moreOpen.set(false);
                   void finishAndAdvance();
                 }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center justify-between rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              >
-                <View class="flex-row items-center gap-2">
-                  <Ico icon={ChevronRight} size={13} class="text-muted-foreground" />
-                  <Text class="text-[12px] text-foreground">{t(articleSequence().more ? "reader.retryNext" : "reader.finishNext")}</Text>
-                </View>
-                <Text class="text-[10px] font-mono text-muted-foreground">E</Text>
-              </View>
+              />
             </If>
-            <View
+            <MoreMenuItem icon={activeArticle()?.isRead ? Circle : CheckCircle2} testID="article-toggle-read"
+              label={() => t(activeArticle()?.isRead ? "moreMenu.unread" : "moreMenu.read")}
               onPress={() => {
                 moreOpen.set(false);
                 const art = activeArticle();
                 if (art) void toggleArticleRead(art);
               }}
-              role="button"
-              style={{ cursor: "pointer" }}
-              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-            >
-              <Ico
-                icon={activeArticle()?.isRead ? Circle : CheckCircle2}
-                size={13}
-                class="text-muted-foreground"
-              />
-              <Text class="text-[12px] text-foreground">
-                {activeArticle()?.isRead ? "标为未读" : "标为已读"}
-              </Text>
-            </View>
-            <View class="my-1 border-t border-border" />
-            <If when={isWebArticleEligibleForFulltext(activeArticle())}>
-              <View
-                testID="article-menu-fetch-fulltext"
-                onPress={async () => {
-                  const art = activeArticle();
-                  if (!art || fulltextLoadingArticleId() === art.id) return;
-                  moreOpen.set(false);
-                  articleVersion.set("original");
-                  await hydrateArticleFulltext(art, { force: true });
-                }}
-                role="button"
-                style={{
-                  cursor: fulltextLoadingArticleId() === activeArticle()?.id ? "default" : "pointer",
-                }}
-                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              >
-                <If
-                  when={fulltextLoadingArticleId() === activeArticle()?.id}
-                  else={<Ico icon={RefreshCw} size={13} class="text-muted-foreground" />}
-                >
-                  <SipSpinner size={13} color={SIP_ACCENT.mark} />
-                </If>
-                <Text class="text-[12px] text-foreground">
-                  {fulltextLoadingArticleId() === activeArticle()?.id
-                    ? "正在抓取原文全文…"
-                    : "抓取原文全文"}
-                </Text>
-              </View>
-            </If>
-            <View
+            />
+            <MoreMenuDivider />
+            <MoreMenuItem icon={Copy}
+              label={t("moreMenu.copy")}
               onPress={() => {
                 moreOpen.set(false);
                 copyCurrentMarkdown();
               }}
-              role="button"
-              style={{ cursor: "pointer" }}
-              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-            >
-              <Ico icon={Copy} size={13} class="text-muted-foreground" />
-              <Text class="text-[12px] text-foreground">复制为 Markdown</Text>
-            </View>
-            <View
+            />
+            <MoreMenuItem icon={FileText} busy={exportingPdf}
+              label={() => t(exportingPdf() ? "moreMenu.pdfBusy" : "moreMenu.pdf")}
               onPress={async () => {
                 moreOpen.set(false);
                 const art = activeArticle();
@@ -3192,20 +4114,9 @@ export function ArticleReader(props: {
                   notify(pdfErrorMessage(e), "error");
                 }
               }}
-              role="button"
-              style={{ cursor: exportingPdf() ? "not-allowed" : "pointer" }}
-              class={
-                exportingPdf()
-                  ? "flex-row items-center gap-2 rounded-lg px-2.5 py-2 opacity-60"
-                  : "flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              }
-            >
-              <If when={exportingPdf()} else={<Ico icon={FileText} size={13} class="text-muted-foreground" />}>
-                <SipSpinner size={12} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
-              </If>
-              <Text class="text-[12px] text-foreground">{exportingPdf() ? "正在导出 PDF…" : "导出为 A4 PDF"}</Text>
-            </View>
-            <View
+            />
+            <MoreMenuItem icon={BookOpen} busy={exportingEpub}
+              label={() => t(exportingEpub() ? "moreMenu.epubBusy" : "moreMenu.epub")}
               onPress={async () => {
                 moreOpen.set(false);
                 const art = activeArticle();
@@ -3243,20 +4154,9 @@ export function ArticleReader(props: {
                   exportingEpub.set(false);
                 }
               }}
-              role="button"
-              style={{ cursor: exportingEpub() ? "not-allowed" : "pointer" }}
-              class={
-                exportingEpub()
-                  ? "flex-row items-center gap-2 rounded-lg px-2.5 py-2 opacity-60"
-                  : "flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              }
-            >
-              <If when={exportingEpub()} else={<Ico icon={BookOpen} size={13} class="text-muted-foreground" />}>
-                <SipSpinner size={12} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
-              </If>
-              <Text class="text-[12px] text-foreground">{exportingEpub() ? "正在导出 EPUB…" : "导出为 EPUB 电子书"}</Text>
-            </View>
-            <View
+            />
+            <MoreMenuItem icon={Send} busy={sendingEpubKindle}
+              label={() => t(sendingEpubKindle() ? "moreMenu.kindleBusy" : "moreMenu.kindle")}
               onPress={async () => {
                 moreOpen.set(false);
                 const art = activeArticle();
@@ -3289,20 +4189,77 @@ export function ArticleReader(props: {
                   sendingEpubKindle.set(false);
                 }
               }}
-              role="button"
-              style={{ cursor: sendingEpubKindle() ? "not-allowed" : "pointer" }}
-              class={
-                sendingEpubKindle()
-                  ? "flex-row items-center gap-2 rounded-lg px-2.5 py-2 opacity-60"
-                  : "flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              }
-            >
-              <If when={sendingEpubKindle()} else={<Ico icon={Send} size={13} class="text-muted-foreground" />}>
-                <SipSpinner size={12} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
-              </If>
-              <Text class="text-[12px] text-foreground">{sendingEpubKindle() ? "正在推送 Kindle…" : "发送到 Kindle（EPUB）"}</Text>
-            </View>
-            <View
+            />
+            <Each of={enabledExportersFor("article")}>
+              {(plugin) => (
+                <MoreMenuItem
+                  icon={ExternalLink}
+                  label={() => pluginDisplayName(plugin())}
+                  onPress={async () => {
+                    moreOpen.set(false);
+                    const art = activeArticle();
+                    if (!art) return;
+                    const p = plugin();
+                    try {
+                      const res = await sipApi.runPluginExport({
+                        pluginId: p.manifest.id,
+                        targetKind: "article",
+                        targetId: art.id,
+                      });
+                      notify(typeof res.data?.message === "string" ? res.data.message : `已导出到 ${pluginDisplayName(p)}`);
+                    } catch (e) {
+                      notify(`导出失败：${String(e)}`, "error");
+                    }
+                  }}
+                />
+              )}
+            </Each>
+            <MoreMenuItem
+              icon={Layers}
+              label={t("plugins.moreExporters")}
+              onPress={() => {
+                moreOpen.set(false);
+                void selectChannel({ mode: "plugins", tab: "browse", category: "export", label: t("plugins.title") });
+              }}
+            />
+            <MoreMenuDivider />
+            <If when={isWebArticleEligibleForFulltext(activeArticle())}>
+              <MoreMenuItem icon={RefreshCw} testID="article-menu-fetch-fulltext" busy={() => fulltextLoadingArticleId() === activeArticle()?.id}
+                label={() => t(fulltextLoadingArticleId() === activeArticle()?.id ? "moreMenu.fetchBusy" : "moreMenu.fetch")}
+                onPress={async () => {
+                  const art = activeArticle();
+                  if (!art || fulltextLoadingArticleId() === art.id) return;
+                  moreOpen.set(false);
+                  articleVersion.set("original");
+                  await hydrateArticleFulltext(art, { force: true });
+                }}
+              />
+            </If>
+            <If when={activeArticle()?.origin === "x_bookmark"}>
+              <MoreMenuItem icon={Link2} busy={enrichingXLink}
+                label={() => t(enrichingXLink() ? "moreMenu.linkBusy" : "moreMenu.link")}
+                onPress={async () => {
+                  const art = activeArticle();
+                  if (!art || enrichingXLink()) return;
+                  const targetId = art.id;
+                  enrichingXLink.set(true);
+                  try {
+                    const res = await sipApi.enrichXBookmarkLink(targetId);
+                    if (res.article) {
+                      applyHydratedArticle(res.article);
+                    }
+                    moreOpen.set(false);
+                    notify(`已抓取关联外链全文并离线归档：${res.pageTitle}`);
+                  } catch (e) {
+                    notify(`外链抓取失败：${String(e)}`, "error");
+                  } finally {
+                    enrichingXLink.set(false);
+                  }
+                }}
+              />
+            </If>
+            <MoreMenuItem icon={Download} busy={archivingOffline} testID="article-offline"
+              label={() => t(archivingOffline() ? "moreMenu.saving" : offlineArchiveUrl() ? "moreMenu.snapshot" : "moreMenu.archive")}
               onPress={async () => {
                 const art = activeArticle();
                 if (!art || archivingOffline()) return;
@@ -3332,113 +4289,39 @@ export function ArticleReader(props: {
                   archivingOffline.set(false);
                 }
               }}
-              role="button"
-              style={{ cursor: archivingOffline() ? "default" : "pointer" }}
-              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-            >
-              <If
-                when={archivingOffline()}
-                else={<Ico icon={Download} size={13} class="text-muted-foreground" />}
-              >
-                <SipSpinner size={13} color={SIP_ACCENT.mark} />
-              </If>
-              <Text class="text-[12px] text-foreground">
-                {archivingOffline()
-                  ? "正在生成离线快照…"
-                  : offlineArchiveUrl()
-                    ? "打开离线永久快照"
-                    : "永久离线归档（防死链）"}
-              </Text>
-            </View>
-            <If when={activeArticle()?.origin === "x_bookmark"}>
-              <View
-                onPress={async () => {
-                  const art = activeArticle();
-                  if (!art || enrichingXLink()) return;
-                  const targetId = art.id;
-                  enrichingXLink.set(true);
-                  try {
-                    const res = await sipApi.enrichXBookmarkLink(targetId);
-                    if (res.article) {
-                      applyHydratedArticle(res.article);
-                    }
-                    moreOpen.set(false);
-                    notify(`已抓取关联外链全文并离线归档：${res.pageTitle}`);
-                  } catch (e) {
-                    notify(`外链抓取失败：${String(e)}`, "error");
-                  } finally {
-                    enrichingXLink.set(false);
-                  }
-                }}
-                role="button"
-                style={{ cursor: enrichingXLink() ? "default" : "pointer" }}
-                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              >
-                <If
-                  when={enrichingXLink()}
-                  else={<Ico icon={Link2} size={13} class="text-muted-foreground" />}
-                >
-                  <SipSpinner size={13} color={SIP_ACCENT.mark} />
-                </If>
-                <Text class="text-[12px] text-foreground">
-                  {enrichingXLink() ? "正在抓取外链全文…" : "抓取关联外链全文并归档"}
-                </Text>
-              </View>
-            </If>
+            />
             <If when={activeArticle()?.origin === "obsidian" && Boolean(activeArticle()?.localPath)}>
-              <View
+              <MoreMenuItem icon={FolderOpen}
+                label={() => t(desktopPlatform === "macos" ? "moreMenu.finder" : desktopPlatform === "windows" ? "moreMenu.explorer" : "moreMenu.file")}
                 onPress={() => {
                   moreOpen.set(false);
                   const path = activeArticle()?.localPath;
                   if (path) void sipApi.revealPath(path);
                 }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              >
-                <Ico icon={FolderOpen} size={13} class="text-muted-foreground" />
-                <Text class="text-[12px] text-foreground">{desktopFiles.reveal}文件</Text>
-              </View>
+              />
             </If>
             <If when={Boolean(activeArticle()?.link)}>
-              <View
+              <MoreMenuItem icon={ExternalLink}
+                label={t("moreMenu.original")}
                 onPress={() => {
                   moreOpen.set(false);
                   const url = activeArticle()?.link;
                   if (url) void openUrl(url);
                 }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              >
-                <Ico icon={ExternalLink} size={13} class="text-muted-foreground" />
-                <Text class="text-[12px] text-foreground">在浏览器打开原文</Text>
-              </View>
+              />
             </If>
             <If when={!previewSession() && Boolean(activeArticle())}>
-              <View class="my-1 border-t border-border" />
-              <View
-                testID="article-menu-delete"
+              <MoreMenuDivider />
+              <MoreMenuItem icon={Trash2} danger testID="article-menu-delete"
+                label={() => t(activeArticle()?.origin === "x_bookmark" ? "moreMenu.removeX" : activeArticle()?.origin === "obsidian" ? "moreMenu.deleteFile" : "moreMenu.delete")}
                 onPress={() => {
                   const art = activeArticle();
                   moreOpen.set(false);
                   if (art) requestDeleteArticle(art);
                 }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
-              >
-                <Ico icon={Trash2} size={13} class="text-[#DC2626]" />
-                <Text class="text-[12px] text-[#DC2626] dark:text-[#F87171]">
-                  {activeArticle()?.origin === "x_bookmark"
-                    ? "移除 / 取消 X 书签…"
-                    : activeArticle()?.origin === "obsidian"
-                      ? "删除文章…"
-                      : "删除文章"}
-                </Text>
-              </View>
+              />
             </If>
-          </View>
+          </SipPopoverCard>
         </Popup>
       </If>
 
@@ -3510,41 +4393,66 @@ export function ArticleReader(props: {
         <FirstTouchQuickBar />
       </If>
 
-      {/* Unified Zero-Jitter Article Read-Aloud Bar */}
-      <If when={ttsOpen() && Boolean(activeArticle())}>
-        <TtsTransportBar
-          onClose={stopTts}
-          onRestart={() => startArticleReadAloud({ fromStart: true })}
-        />
-      </If>
-
       <View class="flex-1 relative overflow-hidden" onLayout={e => progress.height.set(e.bounds.size.height)}>
       <Scroll
         testID="article-scroll"
+        onTouchStartCapture={() => { companionActive = false; pageTarget = undefined; programmaticScrollUntil = 0; lastUserScrollAt = Date.now(); tocJump.cancel(); }}
+        onWheel={() => { tocJump.cancel(); }}
         onLayout={e => {
+          if (viewportHeight !== e.bounds.size.height) pageTarget = undefined;
           viewportHeight = e.bounds.size.height;
           if (articleBox && viewportHeight > 0) {
             const content = laidOutHeight(articleBox);
-            progress.measure(content);
+            setProgressHeight(content);
             progress.record(currentArticleScrollY, content - viewportHeight, false);
           }
         }}
         ref={(r) => { articleScrollRef = r; }}
-        smoothWheel
-        scrollEventThrottle={48}
+        smoothWheel={articleWheel().smoothWheel}
+        wheelLineHeight={articleWheel().wheelLineHeight}
+        scrollEventThrottle={120}
         class={"flex-1 " + surface()}
         contentClass={
           narrow() ? (readingProgressMode() === "scroll" ? "pl-3 pr-11 py-7 items-center" : "px-6 py-7 items-center")
             : readerWidth() < 640 ? (readingProgressMode() === "scroll" ? "pl-4 pr-12 py-8 items-center" : "px-8 py-8 items-center")
             : "px-12 py-10 items-center"
         }
+        onScrollDragStart={() => { companionActive = false; programmaticScrollUntil = 0; userScrolling = true; lastUserScrollAt = Date.now(); manualScroll(); }}
         onScroll={e => {
           // 节流的滚动回调可能晚于新布局。避免用旧尺寸覆盖重排结果。
           const content = articleBox ? laidOutHeight(articleBox) : e.contentSize.height;
-          progress.measure(content);
+          setProgressHeight(content);
+          tocJump.onScroll(e.offset.y);
+          if (!tocJump.isProgrammatic() && Date.now() >= programmaticScrollUntil && Math.abs(e.offset.y - currentArticleScrollY) > 0.5) {
+            companionActive = false;
+            lastUserScrollAt = Date.now();
+            manualScroll();
+            pinnedTocIndex.set(null);
+          }
+          const maxScroll = Math.max(0, content - (viewportHeight || e.size.height));
+          articleScrollRatio.set(maxScroll > 0 ? Math.min(1, Math.max(0, e.offset.y / maxScroll)) : 0);
           recordScroll(e.offset.y, content - (viewportHeight || e.size.height));
+          if (e.offset.y>1) relay.interrupt();
+          if (delayedSave === undefined) {
+            delayedSave = setTimeout(() => {
+              delayedSave = undefined;
+              savePosition();
+            }, 400);
+          }
         }}
-        onScrollEnd={e => recordScroll(e.offset.y, lastArticleScrollMaxY)}
+        onScrollEnd={e => {
+          tocJump.onScroll(e.offset.y);
+          if (!tocJump.isProgrammatic()) {
+            programmaticScrollUntil = 0;
+          }
+          userScrolling = false;
+          lastUserScrollAt = 0;
+          if (pageTarget !== undefined && Math.abs(pageTarget - e.offset.y) < 2) pageTarget = undefined;
+          recordScroll(e.offset.y, lastArticleScrollMaxY);
+          clearDelayedSave();
+          savePosition();
+          flushPendingAmbient();
+        }}
       >
           <If
             when={activeArticle()}
@@ -3582,7 +4490,7 @@ export function ArticleReader(props: {
                   </If>
                 }
               >
-                <View class="w-full" style={{ maxWidth: sipSettings().maxWidth }}>
+                <View class="w-full" style={{ maxWidth: measureWidth() }}>
                   <SipArticleSkeleton includeHeader />
                 </View>
               </If>
@@ -3593,7 +4501,7 @@ export function ArticleReader(props: {
                 testID="article-document"
                 onLayout={e => layoutArticle(art().id, e.bounds)}
                 class="w-full gap-7"
-                style={{ maxWidth: sipSettings().maxWidth }}
+                style={{ maxWidth: measureWidth() }}
               >
                 {/* Masthead: Social Author Card for social posts vs Editorial Masthead for long-form articles */}
                 <If
@@ -3870,40 +4778,32 @@ export function ArticleReader(props: {
                   </View>
                 </If>
 
-                {/* Inline Video Player for clipped/local/direct MP4 videos */}
-                <If
-                  when={
-                    Boolean(art().videoUrl) &&
-                    !isSocialArticle() &&
-                    art().origin !== "x_bookmark" &&
-                    (art().origin === "obsidian" ||
-                      /\/vault-asset\b|video\.twimg\.com|\.(?:mp4|m4v|webm|mov|m3u8)(?:$|\?)/i.test(
-                        art().videoUrl!
-                      ))
-                  }
-                >
-                  <SocialVideoPlayer
-                    video={{
-                      url: art().videoUrl!,
-                      poster: art().image || null,
-                    }}
-                    originUrl={art().link}
-                    title={displayTitle()}
-                  />
+                {/* Inline Video Players for clipped/local/RSS embedded videos */}
+                <If when={inlineArticleVideos().length > 0}>
+                  <View class="gap-4">
+                    <Each of={inlineArticleVideos()}>
+                      {(video) => (
+                        <SocialVideoPlayer
+                          video={{
+                            url: video().url,
+                            poster: video().poster,
+                          }}
+                          originUrl={art().link}
+                          title={displayTitle()}
+                        />
+                      )}
+                    </Each>
+                  </View>
                 </If>
 
                 {/* Inline Video Bridge (Podcast/YouTube only; Social & clipped inline videos use SocialVideoPlayer) */}
                 <If
                   when={
+                    inlineArticleVideos().length === 0 &&
                     Boolean(art().videoUrl) &&
                     !isSocialArticle() &&
                     art().origin !== "x_bookmark" &&
-                    !(
-                      art().origin === "obsidian" ||
-                      /\/vault-asset\b|video\.twimg\.com|\.(?:mp4|m4v|webm|mov|m3u8)(?:$|\?)/i.test(
-                        art().videoUrl!
-                      )
-                    )
+                    !isDirectInlineVideoUrl(art().videoUrl, art().origin)
                   }
                 >
                   <View class="flex-row items-center justify-between rounded-xl border border-border bg-muted px-4 py-3 gap-3">
@@ -3934,6 +4834,27 @@ export function ArticleReader(props: {
                   </View>
                 </If>
 
+                {/* Minimal icon pill to reveal hidden images for this article only */}
+                <If when={!effectiveShowImages() && hiddenImageCount() > 0}>
+                  <View class="flex-row items-center">
+                    <View
+                      testID="article-reveal-hidden-images"
+                      role="button"
+                      accessibilityLabel={t("reader.revealHiddenImages", { n: hiddenImageCount() })}
+                      tooltip={<SipTooltip label={() => t("reader.revealHiddenImages", { n: hiddenImageCount() })} />}
+                      onPress={() => revealImagesArticleId.set(art().id)}
+                      activeStyle={sipPressStyle(false, 0.96)}
+                      style={{ cursor: "pointer", height: 26, ...sipButtonTransition() }}
+                      class="flex-row items-center gap-1.5 rounded-full border border-border/80 bg-muted/60 hover:bg-accent px-2.5"
+                    >
+                      <Ico icon={ImageOff} size={12} class="text-muted-foreground" />
+                      <Text class="text-[11.5px] font-medium text-muted-foreground tabular-nums">
+                        {hiddenImageCount()}
+                      </Text>
+                    </View>
+                  </View>
+                </If>
+
                 {/* Visual-first Gallery when platform displayHint is visual (e.g. Xiaohongshu) */}
                 <If
                   when={(() => {
@@ -3942,7 +4863,7 @@ export function ArticleReader(props: {
                       isSocialArticle() &&
                       Boolean(m) &&
                       platformBadgeMeta(m!.platform).displayHint === "visual" &&
-                      sipSettings().showImages &&
+                      effectiveShowImages() &&
                       m!.images.length > 0
                     );
                   })()}
@@ -3977,6 +4898,12 @@ export function ArticleReader(props: {
                     visibleArticleTextLength(art().contentHtml) < 120
                   }
                   else={
+                    <View
+                      class="w-full"
+                      onLayout={(e) => {
+                        articleBodyBounds = { top: e.bounds.origin.y, height: e.bounds.size.height };
+                      }}
+                    >
                     <If
                       when={
                         isForeignBody() &&
@@ -3985,10 +4912,11 @@ export function ArticleReader(props: {
                       }
                       else={
                         <TextView
+                          testID="article-body-textview"
                           document={highlightedDoc()}
                           ref={(ref: TextViewRef) => { passageRef = ref; }}
-                          searchMatches={passageMatch() ? [{ start: passageMatch()!.start, end: passageMatch()!.end }] : []}
-                          currentSearchMatch={passageMatch() ? 0 : null}
+                          searchMatches={bodyMatches()}
+                          currentSearchMatch={bodyMatches().length ? 0 : null}
                           selectable
                           links="open"
                           contextMenu={articleContextMenu()}
@@ -4042,10 +4970,14 @@ export function ArticleReader(props: {
                         rawHtml={rawOriginalHtml}
                         format={rawBodyFormat}
                         baseUrl={() => art().link}
+                        showImages={effectiveShowImages}
                         origPlainText={() => {
                           const prepared = preparedArticleDoc();
                           return prepared ? extractDocumentPlainText(prepared.doc) : "";
                         }}
+                        onSpeechRef={ref=>{dualRef=ref}}
+                        speechDocument={doc=>dualDoc.set(doc)}
+                        speechMatch={playingMatches}
                         translations={bilingualMap}
                         mode={bilingualMode}
                         order={() => sipSettings().bilingualOrder ?? "orig-first"}
@@ -4062,6 +4994,7 @@ export function ArticleReader(props: {
                         onContextMenuSelect={handleTextContextMenu}
                       />
                     </If>
+                    </View>
                   }
                 >
                   <SipArticleSkeleton />
@@ -4206,7 +5139,7 @@ export function ArticleReader(props: {
                           : [];
                     const qLong = Boolean(q && (q.text.length > 120 || q.images.length > 0 || Boolean(q.video)));
                     const qExpanded = expandedQuoteId() === art().id;
-                    const qZh = q?.text ? quotedZhMap()[q.text.trim()] : undefined;
+                    const qZh = () => (q?.text ? quotedZhMap()[q.text.trim()] : undefined);
                     return (
                       <View class="gap-4">
                         {/* Native Inline Video / GIF Player */}
@@ -4217,7 +5150,7 @@ export function ArticleReader(props: {
                         {/* Image Gallery with Click-to-Zoom Lightbox (non-visual platforms) */}
                         <If
                           when={
-                            sipSettings().showImages &&
+                            effectiveShowImages() &&
                             m.images.length > 0 &&
                             platformBadgeMeta(m.platform).displayHint !== "visual"
                           }
@@ -4331,7 +5264,7 @@ export function ArticleReader(props: {
                                   {(() => {
                                     const linkDoc = computed(() => TextView.parseHtml(expandedLinkHtml()));
                                     const preparedLink = computed(() => prepareDocumentImages(
-                                      linkDoc(), { baseUrl: lc().url, colors: activeThemePalette() }
+                                      linkDoc(), { baseUrl: lc().url, colors: documentColors(), showImages: effectiveShowImages() }
                                     ));
                                     return (
                                       <View
@@ -4446,13 +5379,13 @@ export function ArticleReader(props: {
                               </Text>
                             </If>
 
-                            <If when={Boolean(qZh) && bilingualMode() !== "orig"}>
+                            <If when={Boolean(qZh()) && bilingualMode() !== "orig"}>
                               <View class="pt-2 border-t border-border/60 gap-0.5">
                                 <Text class="text-[10.5px] font-medium text-sip-accent">
                                   引用译文
                                 </Text>
                                 <Text class="text-[13px] leading-[21px] text-[#3C3934] dark:text-[#D5D0C6]">
-                                  {qZh}
+                                  {qZh()}
                                 </Text>
                               </View>
                             </If>
@@ -4531,7 +5464,7 @@ export function ArticleReader(props: {
                     art().origin === "x_bookmark" &&
                     !socialMeta() &&
                     (Boolean(art().videoUrl) ||
-                      (sipSettings().showImages && xBookmarkFallbackImages().length > 0))
+                      (effectiveShowImages() && xBookmarkFallbackImages().length > 0))
                   }
                 >
                   <View class="gap-4">
@@ -4545,7 +5478,7 @@ export function ArticleReader(props: {
                         title={displayTitle()}
                       />
                     </If>
-                    <If when={sipSettings().showImages && xBookmarkFallbackImages().length > 0}>
+                    <If when={effectiveShowImages() && xBookmarkFallbackImages().length > 0}>
                       <AdaptiveMediaGrid
                         images={xBookmarkFallbackImages()}
                         title={displayTitle()}
@@ -4577,22 +5510,107 @@ export function ArticleReader(props: {
                   onCopied={() => notify("已带出处复制")}
                 />
 
+                <View class="items-center">
+                  <SipButton testID="article-recap-end" label={t("readerV2.review")} size="sm" onPress={showReview}/>
+                </View>
                 <ArticleEnd article={art} narrow={() => readerWidth() < 520}
                   top={scrollToTop} returnToWalk={isFromWalk} />
               </View>
             )}
           </If>
         </Scroll>
+        <If when={reviewOpen() && !!activeArticle()}>
+          <ReadingReview title={displayTitle()} link={activeArticle()?.link||""} body={plainReading()} offset={reviewOffset()}
+            highlights={articleHighlights()} related={ambientConnections()} question={articleChat()[latestArticleUserIdx()]?.content||""}
+            onClose={()=>reviewOpen.set(false)} copied={()=>notify(t("readerV2.copied"))}
+            onRead={()=>{reviewOpen.set(false);startArticleReadAloud({fromPosition:reviewOffset()})}}
+            onAsk={q=>{reviewOpen.set(false);inspectorVisible.set(true);inspectorTab.set("ai");void submitAiQuestion(q)}}
+            onRelated={x=>{reviewOpen.set(false);void openAmbientSource(x)}}
+            onJump={h=>{reviewOpen.set(false);pendingPassage.set({articleId:activeArticle()!.id,id:h.id,quoteOrig:h.quoteOrig,anchorJson:h.anchorJson})}}/>
+        </If>
+        <If when={tocOpen() && tocHeadings().length >= 2}>
+          <View
+            style={{
+              position: "absolute",
+              top: 10,
+              right: 16,
+              zIndex: 25,
+            }}
+          >
+            <ArticleTocPanel
+              testID="article-toc-panel"
+              headings={tocHeadings}
+              activeIndex={activeTocIndex}
+              shortcutLabel={tocShortcutLabel}
+              maxHeight={() => Math.min(460, Math.max(200, viewportHeight - 28))}
+              onSelect={(_, index) => jumpToHeading(index)}
+              onClose={() => tocOpen.set(false)}
+            />
+          </View>
+        </If>
+        <If when={Boolean(resizingHighlightId())}>
+          <View
+            testID="article-resize-highlight-bar"
+            class="absolute top-3 left-0 right-0 items-center"
+            style={{ zIndex: 40, pointerEvents: "box-none" }}
+          >
+            <View
+              class="flex-row items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 shadow-md"
+              style={{ pointerEvents: "auto" }}
+            >
+              <Ico icon={MoveHorizontal} size={13} class={SIP_ACCENT.text} />
+              <Text class="text-[12px] font-medium text-foreground">
+                {t("highlight.reselectHint")}
+              </Text>
+              <View
+                role="button"
+                testID="article-resize-confirm"
+                accessibilityLabel={t("highlight.updateRange")}
+                accessibilityState={{ disabled: !selectedText().trim() || resizingBusy() }}
+                tooltip={<SipTooltip label={() => t("highlight.updateRangeTooltip")} />}
+                onPress={() => {
+                  const id = resizingHighlightId();
+                  if (id && selectedText().trim()) void commitArticleHighlightResize(id);
+                }}
+                style={{
+                  cursor: selectedText().trim() && !resizingBusy() ? "pointer" : "default",
+                  opacity: selectedText().trim() && !resizingBusy() ? 1 : 0.4,
+                  width: 24,
+                  height: 24,
+                  ...sipButtonTransition(),
+                }}
+                class="items-center justify-center rounded-full bg-sip-dot/15 hover:bg-sip-dot/25"
+              >
+                <Ico icon={Check} size={13} class={SIP_ACCENT.text} />
+              </View>
+              <View
+                role="button"
+                testID="article-resize-cancel"
+                accessibilityLabel={t("highlights.cancel")}
+                tooltip={<SipTooltip label={() => t("highlights.cancel")} shortcut="Esc" />}
+                onPress={() => resizingHighlightId.set(null)}
+                style={{ cursor: "pointer", width: 24, height: 24, ...sipButtonTransition() }}
+                class="items-center justify-center rounded-full hover:bg-accent"
+              >
+                <Ico icon={X} size={13} class="text-muted-foreground" />
+              </View>
+            </View>
+          </View>
+        </If>
+
         <ReadingProgress id="article-progress" enabled={!!activeArticle() && !articleLoading()}
           state={progress} surface={surface()} />
       </View>
 
-        <If when={selectedText().length > 0 && Boolean(activeArticle())}>
+        <If when={selectedText().length > 0 && Boolean(activeArticle()) && !resizingHighlightId()}>
           <Overlay anchor={selectionAnchor()} placement="top" align="center" offset={8} margin={12}
             onPressOutside={dismissSelection} onCancel={dismissSelection}>
             <View onMouseEnter={()=>{pillHovered=true;cancelDismissTimer();}} onMouseLeave={()=>{pillHovered=false;}}>
-              <SelectionBar prefix="article" passage={passage} matchedHighlight={matchedArticleHighlight} close={dismissSelection} ask={askSelectedText}
+              <SelectionBar prefix="article" passage={passage} matchedHighlight={matchedArticleHighlight}
+                onUpdateRange={(h) => void commitArticleHighlightResize(h.id)}
+                close={dismissSelection} ask={askSelectedText}
                 read={()=>{const t=selectedText();dismissSelection();if(t)startArticleReadAloud({selectionText:t});}}
+                readFromHere={()=>{const pos=wordStart;const t=selectedText();dismissSelection();startArticleReadAloud({fromPosition:pos,fromSelectionText:t});}}
                 noteOpen={selectionNoteOpen} hold={v=>{savingSelection.set(v);if(!v)selectionNoteOpen.set(false);}}
                 afterNote={() => {
                   if (!notesEnabled()) return;
@@ -4607,19 +5625,11 @@ export function ArticleReader(props: {
 
       {/* 文章伴读栏保留 AI 对话，卡片和笔记各自读取文章偏好。 */}
       <If when={inspectorVisible() && Boolean(activeArticle())}>
-        <Splitter
-          testID="splitter-inspector"
-          value={fittedInspector}
-          min={INSPECTOR_MIN_WIDTH}
-          max={maxInspector}
-          defaultValue={INSPECTOR_DEFAULT_WIDTH}
-          edge={inspectorLeft() ? "right" : "left"}
-          onChange={(w) => inspectorWidth.set(Math.max(INSPECTOR_MIN_WIDTH, w))}
-          onCommit={(w) => void updateSipTypography({ inspectorWidth: Math.max(INSPECTOR_MIN_WIDTH, w) })}
-        />
+        <View style={{ width: 1, flexShrink: 0 }} />
         <View
           class="bg-sip-companion flex-col relative overflow-hidden"
           testID="article-inspector"
+          onTouchStartCapture={() => { companionActive = true; }}
           style={{ width: fittedInspector(), flexShrink: 0 }}
         >
           <View
@@ -4871,7 +5881,7 @@ export function ArticleReader(props: {
                   onLayout={articleChatScroll.onViewportLayout}
                   onScroll={articleChatScroll.onScroll}
                   onScrollDragStart={articleChatScroll.onScrollDragStart}
-                  onWheel={articleChatScroll.onWheel}
+                  onWheel={e => { companionActive = true; articleChatScroll.onWheel(e); }}
                 >
                   <If
                     when={
@@ -4996,7 +6006,7 @@ export function ArticleReader(props: {
                                   onEditVideo={runArticleVideoGen}
                                   onOpenImageRedraw={openArticleImageRedraw}
                                   onImageToVideo={handleArticleImageToVideo}
-                                  onSelectionChange={handleArticleAnswerSelection}
+                                  onSelectionChange={articleAnswerSelection.onSelectionChange}
                                   onImagePress={({ image }) =>
                                     openMarkdownImageLightbox(
                                       turn().content,
@@ -5081,6 +6091,12 @@ export function ArticleReader(props: {
                           >
                             <AiUserMessageBubble
                               content={() => turn().content}
+                              onReuse={(text) => {
+                                aiQuestion.set(text);
+                                articleComposerInputRef?.focus();
+                              }}
+                              onRetry={(text) => void submitAiQuestion(text)}
+                              retryDisabled={isThisArticleChatBusy}
                               fontSize={() => companionPrefs().chatFontSize}
                               lineHeight={() =>
                                 Math.round(
@@ -5253,13 +6269,12 @@ export function ArticleReader(props: {
                   onPress={() => articleChatScroll.jumpToBottom(true)}
                 />
                 <AiAnswerSelectionPill
-                  selection={() => articleAnswerSelection()}
+                  state={articleAnswerSelection}
                   onQuoteAsk={(text) => {
                     articleAttachedQuote.set(text);
                     articleComposerInputRef?.focus();
                   }}
                   onSaveNote={(text) => saveArticleSnippetAsNote(text)}
-                  onDismiss={() => articleAnswerSelection.set(null)}
                 />
                 </View>
 
@@ -6004,7 +7019,11 @@ export function ArticleReader(props: {
                                     multiline
                                     autoFocus
                                     placeholder="写下你对这句话的想法，支持多行 Markdown…"
-                                    onChange={(e) => editingHighlightDraft.set(e.value)}
+                                    onCompositionChange={(e) => editingHighlightComposing.set(e.composing)}
+                                    onChange={(e) => {
+                                      editingHighlightDraft.set(e.value);
+                                      setThoughtDraft(highlightDraftKey(h().id), e.value, { baseline: cleanNote() });
+                                    }}
                                     onContentSizeChange={(e) =>
                                       editingHighlightHeight.set(
                                         Math.max(84, Math.min(280, Math.ceil(e.size.height) + 18))
@@ -6019,11 +7038,14 @@ export function ArticleReader(props: {
                                   />
                                   <View class="flex-row items-center justify-between gap-1.5 pt-1 border-t border-border/60">
                                     <Text class="text-muted-foreground" style={{ fontSize: metaFs() }}>
-                                      支持 Markdown · 回车换行
+                                      {isMacPlatform() ? "⌘↵ 保存 · ↵ 换行" : "Ctrl+Enter 保存 · ↵ 换行"}
                                     </Text>
                                     <View class="flex-row items-center gap-1.5">
                                       <View
-                                        onPress={() => editingHighlightId.set(null)}
+                                        onPress={() => {
+                                          clearThoughtDraft(highlightDraftKey(h().id));
+                                          editingHighlightId.set(null);
+                                        }}
                                         role="button"
                                         style={{ cursor: "pointer" }}
                                         class="rounded-md px-2 py-0.5 hover:bg-accent active:opacity-75"
@@ -6045,7 +7067,10 @@ export function ArticleReader(props: {
                                               h().id,
                                               editingHighlightDraft()
                                             );
-                                            if (ok) editingHighlightId.set(null);
+                                            if (ok) {
+                                              clearThoughtDraft(highlightDraftKey(h().id));
+                                              editingHighlightId.set(null);
+                                            }
                                           } finally {
                                             savingHighlightNoteId.set(null);
                                           }
@@ -6069,16 +7094,17 @@ export function ArticleReader(props: {
                                     <View
                                       onPress={() => {
                                         editingHighlightHeight.set(84);
-                                        editingHighlightDraft.set(cleanNote());
+                                        const savedDraft = getThoughtDraft(highlightDraftKey(h().id));
+                                        editingHighlightDraft.set(savedDraft ?? cleanNote());
                                         editingHighlightId.set(h().id);
                                       }}
                                       role="button"
                                       style={{ cursor: "pointer" }}
                                       class="flex-row items-center gap-1 rounded px-2 py-0.5 hover:bg-accent active:opacity-75"
                                     >
-                                      <Ico icon={PenLine} size={11} class="text-muted-foreground" />
-                                      <Text class="text-muted-foreground" style={{ fontSize: metaFs() }}>
-                                        {cleanNote() ? "改想法" : "写想法"}
+                                      <Ico icon={PenLine} size={11} class={hasThoughtDraft(highlightDraftKey(h().id)) ? SIP_ACCENT.text : "text-muted-foreground"} />
+                                      <Text class={hasThoughtDraft(highlightDraftKey(h().id)) ? SIP_ACCENT.text : "text-muted-foreground"} style={{ fontSize: metaFs() }}>
+                                        {hasThoughtDraft(highlightDraftKey(h().id)) ? "继续写草稿" : cleanNote() ? "改想法" : "写想法"}
                                       </Text>
                                     </View>
                                   </If>
@@ -6102,6 +7128,22 @@ export function ArticleReader(props: {
                                       做海报
                                     </Text>
                                   </View>
+                                  <If when={isEditableHighlight(h())}>
+                                    <View
+                                      role="button"
+                                      testID={`article-hl-resize-${h().id}`}
+                                      accessibilityLabel={t("highlight.adjustRange")}
+                                      tooltip={<SipTooltip label={() => t("highlight.adjustRange")} />}
+                                      onPress={() => {
+                                        resizingHighlightId.set(h().id);
+                                      }}
+                                      activeStyle={sipIconPressStyle(false)}
+                                      style={{ cursor: "pointer", width: 22, height: 22, ...sipButtonTransition() }}
+                                      class="items-center justify-center rounded hover:bg-accent"
+                                    >
+                                      <Ico icon={MoveHorizontal} size={11.5} class="text-muted-foreground" />
+                                    </View>
+                                  </If>
                                   <HighlightDeleteAction
                                     highlight={h}
                                     iconSize={11.5}
@@ -6207,6 +7249,18 @@ export function ArticleReader(props: {
               })()}
             </If>
           </View>
+        <Splitter
+          testID="splitter-inspector"
+          value={fittedInspector}
+          min={INSPECTOR_MIN_WIDTH}
+          max={maxInspector}
+          defaultValue={INSPECTOR_DEFAULT_WIDTH}
+          edge={inspectorLeft() ? "right" : "left"}
+          overlay={() => ({ side: inspectorLeft() ? "left" : "right", offset: fittedInspector() - 8, lineAt: "center" })}
+          totalWidth={workspaceWidth}
+          onChange={(w) => inspectorWidth.set(Math.max(INSPECTOR_MIN_WIDTH, w))}
+          onCommit={(w) => void updateSipTypography({ inspectorWidth: Math.max(INSPECTOR_MIN_WIDTH, w) })}
+        />
         </If>
 
     </View>

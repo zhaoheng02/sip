@@ -1,3 +1,7 @@
+//! [INPUT]: YouTube 播放列表、音轨标签及本机代理请求。
+//! [OUTPUT]: 改写媒体地址，优先保留原声。无视频变体时回退原清单。
+//! [POS]: subcast-core 的 HLS 与音视频回环代理。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
 //! A loopback proxy for YouTube's HLS streams, for WebViews that can't play HLS natively (WebView2, most
 //! WebKitGTK). hls.js can play them, but YouTube's playlists and segments carry no CORS header, so the WebView
 //! won't let it read them. The proxy fetches them with the app's network settings, adds the header, and rewrites
@@ -493,23 +497,212 @@ fn attr<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-/// Videos with AI-dubbed tracks list one audio rendition per language, and the player picks by the system
-/// language or the network's region, so a Chinese listener can get the Russian dub. Keeps only the original
-/// language's renditions (YouTube names it "… original" / tags it `acont=original`; else the DEFAULT=YES one),
-/// and drops variants left without audio. Anything unrecognised passes through unchanged.
+fn read_proto_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    while *pos < bytes.len() && shift < 64 {
+        let b = bytes[*pos];
+        *pos += 1;
+        val |= u64::from(b & 0x7f) << shift;
+        if (b & 0x80) == 0 {
+            return Some(val);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn decode_yt_xtags_bytes(raw: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    for engine in [
+        base64::engine::general_purpose::STANDARD_NO_PAD,
+        base64::engine::general_purpose::STANDARD,
+        base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        base64::engine::general_purpose::URL_SAFE,
+    ] {
+        if let Ok(bytes) = engine.decode(raw.trim()) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+/// Extracts YouTube's `acont` (audio content role, e.g. `original` or `dubbed-auto`) from `YT-EXT-XTAGS`.
+/// Handles both plain-text `acont=...` tags and YouTube's base64-encoded protobuf key-value list.
+fn yt_xtags_acont(raw: &str) -> Option<String> {
+    if let Some(idx) = raw.find("acont=") {
+        let rest = &raw[idx + "acont=".len()..];
+        let end = rest.find([',', ';', '&', ' ', '\t']).unwrap_or(rest.len());
+        let val = rest[..end].trim();
+        if !val.is_empty() {
+            return Some(val.to_ascii_lowercase());
+        }
+    }
+    let bytes = decode_yt_xtags_bytes(raw)?;
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let tag = read_proto_varint(&bytes, &mut pos)?;
+        let field = tag >> 3;
+        let wire = tag & 0x7;
+        match wire {
+            2 => {
+                let len = usize::try_from(read_proto_varint(&bytes, &mut pos)?).ok()?;
+                let end = pos.checked_add(len)?;
+                if end > bytes.len() {
+                    return None;
+                }
+                let slice = &bytes[pos..end];
+                pos = end;
+                if field == 1 {
+                    let mut inner = 0usize;
+                    let mut key: Option<&str> = None;
+                    let mut val: Option<&str> = None;
+                    while inner < slice.len() {
+                        let itag = read_proto_varint(slice, &mut inner)?;
+                        let ifield = itag >> 3;
+                        let iwire = itag & 0x7;
+                        if iwire != 2 {
+                            break;
+                        }
+                        let ilen = usize::try_from(read_proto_varint(slice, &mut inner)?).ok()?;
+                        let iend = inner.checked_add(ilen)?;
+                        if iend > slice.len() {
+                            break;
+                        }
+                        let s = std::str::from_utf8(&slice[inner..iend]).ok();
+                        inner = iend;
+                        if ifield == 1 {
+                            key = s;
+                        } else if ifield == 2 {
+                            val = s;
+                        }
+                    }
+                    if key == Some("acont") {
+                        if let Some(v) = val.filter(|s| !s.is_empty()) {
+                            return Some(v.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+            0 => {
+                let _ = read_proto_varint(&bytes, &mut pos)?;
+            }
+            1 => {
+                pos = pos.checked_add(8)?;
+                if pos > bytes.len() {
+                    return None;
+                }
+            }
+            5 => {
+                pos = pos.checked_add(4)?;
+                if pos > bytes.len() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn is_original_audio_media(line: &str) -> bool {
+    attr(line, "NAME").is_some_and(|n| n.to_ascii_lowercase().contains("original"))
+        || attr(line, "YT-EXT-XTAGS")
+            .and_then(yt_xtags_acont)
+            .is_some_and(|v| v == "original")
+}
+
+fn is_dubbed_audio_media(line: &str) -> bool {
+    if is_original_audio_media(line) {
+        return false;
+    }
+    attr(line, "NAME").is_some_and(|n| {
+        let low = n.to_ascii_lowercase();
+        low.contains("dubbed-auto") || low.contains("dubbed")
+    }) || attr(line, "YT-EXT-XTAGS")
+        .and_then(yt_xtags_acont)
+        .is_some_and(|v| v == "dubbed-auto" || v == "dubbed")
+}
+
+/// Videos with AI-dubbed tracks list one audio rendition per language (often 20+ `dubbed-auto` tracks
+/// with `DEFAULT=NO,AUTOSELECT=YES` across multiple audio groups), which can confuse AVPlayer and
+/// GStreamer `hlsdemux2` or pick a foreign dub. Keeps only the original language's non-dubbed renditions
+/// (matching `NAME` "original", decoded base64/plain `YT-EXT-XTAGS` `acont=original`, `DEFAULT=YES`, or the
+/// non-dubbed track when `dubbed-auto` tracks are present), ensures every kept `GROUP-ID` has a `DEFAULT=YES`
+/// rendition per RFC 8216, and drops variants left without audio. Anything unrecognised passes through unchanged.
 pub fn original_audio_only(playlist: &str) -> String {
     let lines: Vec<&str> = playlist.lines().collect();
-    let audio: Vec<&str> = lines.iter().copied().filter(|l| l.starts_with("#EXT-X-MEDIA:") && attr(l, "TYPE") == Some("AUDIO")).collect();
+    let audio: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| l.starts_with("#EXT-X-MEDIA:") && attr(l, "TYPE") == Some("AUDIO"))
+        .collect();
     let langs: std::collections::HashSet<&str> = audio.iter().filter_map(|l| attr(l, "LANGUAGE")).collect();
-    if langs.len() < 2 { return playlist.to_string(); }
-    let is_original = |l: &&str| attr(l, "NAME").is_some_and(|n| n.to_lowercase().contains("original"))
-        || attr(l, "YT-EXT-XTAGS").is_some_and(|x| x.contains("acont=original"));
-    let Some(keep) = audio.iter().find(|l| is_original(l)).or_else(|| audio.iter().find(|l| attr(l, "DEFAULT") == Some("YES"))).and_then(|l| attr(l, "LANGUAGE")) else {
+    let has_dubbed = audio.iter().any(|l| is_dubbed_audio_media(l));
+    if langs.len() < 2 && !has_dubbed {
+        return playlist.to_string();
+    }
+
+    let winner = audio
+        .iter()
+        .copied()
+        .find(|l| is_original_audio_media(l))
+        .or_else(|| {
+            audio
+                .iter()
+                .copied()
+                .find(|l| attr(l, "DEFAULT") == Some("YES") && !is_dubbed_audio_media(l))
+        })
+        .or_else(|| {
+            has_dubbed
+                .then(|| audio.iter().copied().find(|l| !is_dubbed_audio_media(l)))
+                .flatten()
+        });
+    let Some(winner_line) = winner else {
         return playlist.to_string();
     };
-    let groups: std::collections::HashSet<&str> = audio.iter().filter(|l| attr(l, "LANGUAGE") == Some(keep)).filter_map(|l| attr(l, "GROUP-ID")).collect();
-    let any_default_yes = audio.iter().any(|l| attr(l, "LANGUAGE") == Some(keep) && attr(l, "DEFAULT") == Some("YES"));
-    let mut promoted_default = any_default_yes;
+    let keep_lang = attr(winner_line, "LANGUAGE");
+    if keep_lang.is_none() && !has_dubbed {
+        return playlist.to_string();
+    }
+
+    // Track per-group whether a non-dubbed candidate exists for the kept language so we never empty a group.
+    let lang_matches = |l: &str| match keep_lang {
+        Some(keep) => attr(l, "LANGUAGE").is_none_or(|x| x == keep),
+        None => true,
+    };
+    let groups_with_non_dubbed: std::collections::HashSet<&str> = audio
+        .iter()
+        .copied()
+        .filter(|l| lang_matches(l) && !is_dubbed_audio_media(l))
+        .map(|l| attr(l, "GROUP-ID").unwrap_or(""))
+        .collect();
+
+    let keep_audio_line = |l: &str| -> bool {
+        if !lang_matches(l) {
+            return false;
+        }
+        let gid = attr(l, "GROUP-ID").unwrap_or("");
+        if is_dubbed_audio_media(l) && groups_with_non_dubbed.contains(gid) {
+            return false;
+        }
+        true
+    };
+
+    let kept_audio: Vec<&str> = audio.iter().copied().filter(|l| keep_audio_line(l)).collect();
+    if kept_audio.is_empty() {
+        return playlist.to_string();
+    }
+    let groups: std::collections::HashSet<&str> = kept_audio
+        .iter()
+        .filter_map(|l| attr(l, "GROUP-ID"))
+        .collect();
+    let mut groups_with_default: std::collections::HashSet<&str> = kept_audio
+        .iter()
+        .filter(|l| attr(l, "DEFAULT") == Some("YES"))
+        .map(|l| attr(l, "GROUP-ID").unwrap_or(""))
+        .collect();
+
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut skip_next = false;
     for l in &lines {
@@ -520,9 +713,12 @@ pub fn original_audio_only(playlist: &str) -> String {
             continue;
         }
         if l.starts_with("#EXT-X-MEDIA:") && attr(l, "TYPE") == Some("AUDIO") {
-            if attr(l, "LANGUAGE").is_some_and(|x| x != keep) { continue; }
-            if !promoted_default {
-                promoted_default = true;
+            if !keep_audio_line(l) {
+                continue;
+            }
+            let gid = attr(l, "GROUP-ID").unwrap_or("");
+            if !groups_with_default.contains(gid) {
+                groups_with_default.insert(gid);
                 if l.contains("DEFAULT=NO") {
                     out.push(l.replacen("DEFAULT=NO", "DEFAULT=YES", 1));
                     continue;
@@ -534,9 +730,20 @@ pub fn original_audio_only(playlist: &str) -> String {
             }
         }
         if l.starts_with("#EXT-X-STREAM-INF:") {
-            if let Some(g) = attr(l, "AUDIO") { if !groups.contains(g) { skip_next = true; continue; } }
+            if let Some(g) = attr(l, "AUDIO") {
+                if !groups.is_empty() && !groups.contains(g) {
+                    skip_next = true;
+                    continue;
+                }
+            }
         }
         out.push((*l).to_string());
+    }
+    // 原声组有时没有对应的视频流。保留可播放的输入清单。
+    if !out.iter().any(|line| line.starts_with("#EXT-X-STREAM-INF:"))
+        && lines.iter().any(|line| line.starts_with("#EXT-X-STREAM-INF:"))
+    {
+        return playlist.to_string();
     }
     let mut s = out.join("\n");
     if playlist.ends_with('\n') { s.push('\n'); }
@@ -560,7 +767,7 @@ fn strip_subtitles_attr(inf: &str) -> String {
     cleaned.replace("#EXT-X-STREAM-INF:,", "#EXT-X-STREAM-INF:")
 }
 
-/// Sanitizes YouTube HLS master playlists for macOS AVPlayer stability:
+/// Sanitizes YouTube HLS master playlists for macOS AVPlayer and Linux GStreamer `hlsdemux2` stability:
 /// 1) strips SUBTITLES media tracks (Sip renders bilingual subtitles directly);
 /// 2) when >=720p H.264 (`avc1`) MPEG-TS variants exist, drops `vp09` fMP4 variants and >1080p streams
 ///    to prevent mid-playback cross-container ABR switching stalls and 19Mbps 4K proxy timeouts;
@@ -1062,6 +1269,61 @@ https://m/v/en-720.m3u8\n";
         // Several languages, none marked: untouched rather than guessing.
         let unmarked = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"en\",URI=\"x\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"b\",LANGUAGE=\"ru\",URI=\"y\"\n";
         assert_eq!(original_audio_only(unmarked), unmarked);
+    }
+
+    #[test]
+    fn dubbed_audio_promotes_default_per_group_and_decodes_base64_xtags() {
+        // Real YouTube protobuf YT-EXT-XTAGS:
+        // ChQKBWFjb250EgtkdWJiZWQtYXV0bwoKCgRsYW5nEgJhcg => acont=dubbed-auto, lang=ar
+        // ChEKBWFjb250EghvcmlnaW5hbAoNCgRsYW5nEgVlbi1VUw => acont=original, lang=en-US
+        let p = "#EXTM3U\n#EXT-X-MEDIA:URI=\"https://m/a/233-ar.m3u8\",TYPE=AUDIO,GROUP-ID=\"233\",LANGUAGE=\"ar\",NAME=\"العربية\",YT-EXT-XTAGS=\"ChQKBWFjb250EgtkdWJiZWQtYXV0bwoKCgRsYW5nEgJhcg\",DEFAULT=NO,AUTOSELECT=YES\n#EXT-X-MEDIA:URI=\"https://m/a/233-en.m3u8\",TYPE=AUDIO,GROUP-ID=\"233\",LANGUAGE=\"en-US\",NAME=\"英语\",YT-EXT-XTAGS=\"ChEKBWFjb250EghvcmlnaW5hbAoNCgRsYW5nEgVlbi1VUw\",DEFAULT=NO,AUTOSELECT=YES\n#EXT-X-MEDIA:URI=\"https://m/a/234-ar.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"ar\",NAME=\"العربية\",YT-EXT-XTAGS=\"ChQKBWFjb250EgtkdWJiZWQtYXV0bwoKCgRsYW5nEgJhcg\",DEFAULT=NO,AUTOSELECT=YES\n#EXT-X-MEDIA:URI=\"https://m/a/234-en.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"en-US\",NAME=\"英语\",YT-EXT-XTAGS=\"ChEKBWFjb250EghvcmlnaW5hbAoNCgRsYW5nEgVlbi1VUw\",DEFAULT=NO,AUTOSELECT=YES\n#EXT-X-STREAM-INF:BANDWIDTH=300000,CODECS=\"avc1.4D4015,mp4a.40.5\",RESOLUTION=426x240,AUDIO=\"233\"\nhttps://m/v/240.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4700000,CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1920x1080,AUDIO=\"234\"\nhttps://m/v/1080.m3u8\n";
+        let out = original_audio_only(p);
+        assert!(!out.contains("233-ar.m3u8") && !out.contains("234-ar.m3u8"), "{out}");
+        assert!(out.contains("233-en.m3u8") && out.contains("234-en.m3u8"), "{out}");
+        // Both audio groups (233 and 234) must have DEFAULT=YES per RFC 8216.
+        let audio_lines: Vec<&str> = out
+            .lines()
+            .filter(|l| l.starts_with("#EXT-X-MEDIA:") && attr(l, "TYPE") == Some("AUDIO"))
+            .collect();
+        assert_eq!(audio_lines.len(), 2, "{out}");
+        assert!(audio_lines.iter().all(|l| l.contains("DEFAULT=YES")), "{out}");
+    }
+
+    #[test]
+    fn dubbed_audio_fallback_and_same_language_pruning() {
+        // Original track has no "original" suffix or XTAGS, but dubs are marked dubbed-auto.
+        let p = "#EXTM3U\n#EXT-X-MEDIA:URI=\"https://m/a/fr.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"fr\",NAME=\"Français - dubbed-auto\",DEFAULT=NO,AUTOSELECT=YES\n#EXT-X-MEDIA:URI=\"https://m/a/en-dub.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"en\",NAME=\"English - dubbed-auto\",DEFAULT=NO,AUTOSELECT=YES\n#EXT-X-MEDIA:URI=\"https://m/a/en.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"en\",NAME=\"English\",DEFAULT=NO,AUTOSELECT=YES\n#EXT-X-STREAM-INF:BANDWIDTH=2400000,AUDIO=\"234\"\nhttps://m/v/720.m3u8\n";
+        let out = original_audio_only(p);
+        assert!(!out.contains("fr.m3u8") && !out.contains("en-dub.m3u8"), "{out}");
+        assert!(out.contains("en.m3u8") && out.contains("DEFAULT=YES"), "{out}");
+
+        // Safety: if a manifest only contains dubbed-auto tracks, never strip all audio.
+        let dubbed_only = "#EXTM3U\n#EXT-X-MEDIA:URI=\"https://m/a/fr.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",LANGUAGE=\"fr\",NAME=\"Français - dubbed-auto\",DEFAULT=NO,AUTOSELECT=YES\n#EXT-X-STREAM-INF:BANDWIDTH=2400000,AUDIO=\"234\"\nhttps://m/v/720.m3u8\n";
+        assert_eq!(original_audio_only(dubbed_only), dubbed_only);
+    }
+
+    #[test]
+    fn prefer_unmarked_audio_over_explicit_default_dub() {
+        let input = r#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",LANGUAGE="fr",NAME="French dubbed-auto",URI="fr.m3u8",DEFAULT=YES,AUTOSELECT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en",NAME="English",URI="en.m3u8",DEFAULT=NO,AUTOSELECT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=100000,AUDIO="a"
+v.m3u8
+"#;
+        let out = original_audio_only(input);
+        assert!(out.contains("en.m3u8") && out.contains("DEFAULT=YES"));
+        assert!(!out.contains("fr.m3u8"));
+    }
+
+    #[test]
+    fn preserve_master_if_no_stream_uses_original_group() {
+        let input = r#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en",NAME="英语",YT-EXT-XTAGS="ChEKBWFjb250EghvcmlnaW5hbAoNCgRsYW5nEgVlbi1VUw",URI="en.m3u8",DEFAULT=NO
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="b",LANGUAGE="fr",NAME="French dubbed-auto",URI="fr.m3u8",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=100000,AUDIO="b"
+v.m3u8
+"#;
+        assert_eq!(original_audio_only(input), input);
     }
 
     #[test]

@@ -18,7 +18,7 @@
 - src/local/maintenance.rs 判断更新来源与升级命令。
 - src/local/models.rs 查询可用模型。
 - src/local/pool.rs 和 src/local/worker.rs 分配与回收进程。worker 将本轮图片交给指定客户端。
-- src/local/profiles.rs 和 src/local/setup.rs 定义启动参数与配置说明。
+- src/local/profiles.rs 和 src/local/setup.rs 定义启动参数与配置说明（含官方豆包 CLI `doubao acp serve`）。
 - src/process.rs 把隐藏窗口选项传给作业对象。
 - src/process/windows_job.rs 用 CreationFlags 保留隐藏窗口标志。JobObject 同步添加挂起标志。
 - src/process/windows_shim.rs 解析 Windows 命令脚本的目标程序。

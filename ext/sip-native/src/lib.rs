@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 /**
- * [INPUT]: book_source 解析用户导入的书源。article_vision 为文章问答准备图片。pinterest 解析公开画板，桌面独占登录画板列表。voice_rpc 提供桌面听写。book_ocr 提供扫描页识别。everyinfra 提供 EveryInfra 数据与检索统一引擎。article_media 统一正文与订阅的直链视频和清晰图片。reading_preferences 统一三处选文偏好。reading_profile 和 recommend_terms 共建阅读画像。ai_notes 为三个伴读入口提供笔记提炼。macOS 用 NSEvent 读取鼠标位置。book_fonts 保存字体副本。font_catalog 提供开源字体预览与添加。book_import 统一书架入库。build.rs 传入打包版本。rss_xml 隔离订阅重试。desktop_process 创建无控制台的后台进程。windows_webview 负责离屏任务的 STA 生命周期。desktop_release 读取正式版 Windows 安装包信息。desktop_files 统一路径、定位和文章回收。rss_bookmarks 持久化预览收藏。episode_query 读取节目列表。media_titles 缓存节目标题。rss_fts 维护全文索引。测试构建注入 recommendation_tests、test_state、media_request_tests、knowledge_search_tests 和 rss_scale_tests。rss_unsubscribe 统一订阅移除与保留规则。epub_digest 提供跨栏目/音视频混编 EPUB 3 电子书与极简排印封面打包。library_transfer 提供 16 格式稍后阅读自动识别迁移与全库主权 ZIP 备份。video_gen 编排导演、素材研究、原生渲染和交付。briefing_audio_export 提供每日早报多段音频拼接、静音留白、EBU R128 响度均衡、章节元数据与 MP3/M4A 导出。card_ai 提供卡片 AI 提炼与容错解析。system_fonts 扫描并缓存本机已安装字体供原生界面与电子书安全加载。study 接入精听。shadow_rpc 接入跟读打分。pdf_export 提供原生 A4 PDF 导出。http_client 提供动态代理客户端。transcript_history 保存上一版。cohere_worker 读取暂停标记（macOS arm64 / Windows x64）。SubCast worker_main 解码音频并执行 Whisper。social_filter 提供非 AI NSFW 与垃圾小号过滤。weibo 提供微博登录校验、长文展开、超话、关注导入、搜索与单条剪藏。zhihu 提供知乎登录校验、懒图/外链归一、答主与专栏混排、关注与专栏导入、全站搜索及单篇剪藏。xiaohongshu 提供小红书 WKWebView 串行限流引擎、15 分钟风控熔断、xsec_token 缓存、博主搜索、主页笔记流与单篇按需水合。depends on nsh_core::prelude::*, router::dispatch
- * [OUTPUT]: browser_reading 连接浏览器选句、剪藏与续读。APP_VERSION 为 MCP、CLI 和诊断共用的应用版本。转写子进程在窗口创建前退出。SipEngine.request 异步分发业务。shortcutPointer 仅供桌面提示选屏。
+ * [INPUT]: 注册 shelf_lists 与 shelf_folders。book_search 提供公版书检索和别名。safari_extension 限桌面调用。app_icons 提供桌面图标选择。book_source 解析用户导入的书源。article_vision 为文章问答准备图片。pinterest 解析公开画板，桌面独占登录画板列表。voice_rpc 提供桌面听写。book_ocr 提供扫描页识别。everyinfra 提供 EveryInfra 数据与检索统一引擎。article_media 统一正文与订阅的直链视频和清晰图片。reading_preferences 统一三处选文偏好。reading_profile 和 recommend_terms 共建阅读画像。ai_notes 为三个伴读入口提供笔记提炼。macOS 用 NSEvent 读取鼠标位置。book_fonts 保存字体副本。font_catalog 提供开源字体预览与添加。book_import 统一书架入库。build.rs 传入打包版本。rss_xml 隔离订阅重试。desktop_process 创建无控制台的后台进程。windows_webview 负责离屏任务的 STA 生命周期。desktop_release 读取正式版 Windows 安装包信息。desktop_files 统一路径、定位和文章回收。rss_bookmarks 持久化预览收藏。episode_query 读取节目列表。media_titles 缓存节目标题。rss_fts 维护全文索引。测试构建注入 recommendation_tests、test_state、media_request_tests、knowledge_search_tests 和 rss_scale_tests。rss_unsubscribe 统一订阅移除与保留规则。epub_digest 提供跨栏目/音视频混编 EPUB 3 电子书与极简排印封面打包。library_transfer 提供 16 格式稍后阅读自动识别迁移与全库主权 ZIP 备份。video_gen 编排导演、素材研究、原生渲染和交付。briefing_audio_export 提供每日早报多段音频拼接、静音留白、EBU R128 响度均衡、章节元数据与 MP3/M4A 导出。card_ai 提供卡片 AI 提炼与容错解析。system_fonts 扫描并缓存本机已安装字体供原生界面与电子书安全加载。study 接入精听。shadow_rpc 接入跟读打分。pdf_export 提供原生 A4 PDF 导出。http_client 提供动态代理客户端。transcript_history 保存上一版。cohere_worker 读取暂停标记（macOS arm64 / Windows x64）。SubCast worker_main 解码音频并执行 Whisper。social_filter 提供非 AI NSFW 与垃圾小号过滤。weibo 提供微博登录校验、长文展开、超话、关注导入、搜索与单条剪藏。zhihu 提供知乎登录校验、懒图/外链归一、答主与专栏混排、关注与专栏导入、全站搜索及单篇剪藏。xiaohongshu 提供小红书 WKWebView 串行限流引擎、15 分钟风控熔断、xsec_token 缓存、博主搜索、主页笔记流与单篇按需水合。depends on nsh_core::prelude::*, router::dispatch
+ * [OUTPUT]: 注册设备分片同步。注册书页模块。接入播客听读域。browser_reading 连接浏览器选句、剪藏与续读。APP_VERSION 为 MCP、CLI 和诊断共用的应用版本。转写子进程和 macOS 命令行在窗口创建前退出。SipEngine.request 异步分发业务。shortcutPointer 仅供桌面提示选屏。
  * [POS]: Crate root of ext/sip-native registered via #[native_module("sip-native")]
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,12 +13,22 @@ mod media_request_tests;
 mod knowledge_search_tests;
 #[cfg(test)]
 mod rss_scale_tests;
+#[cfg(any(target_os = "macos", feature = "cli"))]
+mod cli;
 mod activity_history;
+mod visit_history;
+mod app_icons;
+mod safari_extension;
 mod ai_card_state;
 mod ai_memory;
 mod ai_notes;
 pub mod ambient_brain;
 mod app_sync;
+mod backup;
+mod page_points;
+mod listening;
+mod podcast_exchange;
+fn listening_url(raw:&str)->Option<reqwest::Url>{reqwest::Url::parse(raw).ok()}
 mod article_media;
 mod article_vision;
 #[cfg(test)]
@@ -28,6 +38,7 @@ pub mod ted;
 pub mod book_ai;
 pub mod book_db;
 pub mod book_discovery;
+mod book_search;
 pub mod book_extract;
 mod book_import;
 mod book_fonts;
@@ -47,6 +58,7 @@ mod book_webdav;
 pub mod cohere_worker;
 pub mod cohere;
 pub mod http_client;
+pub mod query_expand;
 mod image_gen;
 mod pdf_export;
 mod pdf_layout_model;
@@ -64,6 +76,9 @@ mod video_prompt;
 mod video_stage_runtime;
 mod transcript_history;
 mod study;
+mod shelf_lists;
+mod shelf_folders;
+mod sync_v2;
 mod transcription;
 mod reading_cache;
 mod card_ai;
@@ -89,10 +104,12 @@ pub mod knowledge;
 pub mod learning_assistant;
 mod library_transfer;
 mod local_media;
+pub mod mcp_client;
 mod mcp_handlers;
 mod mcp_omni;
 pub mod mcp_server;
 pub mod origin_guard;
+pub mod plugins;
 pub mod rearview;
 #[cfg(test)]
 mod perf_baseline;
@@ -131,6 +148,7 @@ mod social_filter;
 pub mod stats;
 mod weibo;
 pub mod wechat_mp;
+mod weread_catalog;
 mod weread_policy;
 pub mod state;
 mod desktop_files;
@@ -138,6 +156,7 @@ mod desktop_process;
 mod desktop_release;
 mod system_fonts;
 pub mod walk_translation;
+pub mod watchdog;
 pub mod web_archive;
 pub mod web_clipper;
 mod webdav_client;
@@ -170,8 +189,11 @@ impl SipEngine {
     pub fn shortcut_pointer(primary_height: f64) -> Vec<f64> {
         #[cfg(target_os = "macos")]
         {
-            let point = objc2_app_kit::NSEvent::mouseLocation();
-            vec![point.x, primary_height - point.y]
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let point = objc2_app_kit::NSEvent::mouseLocation();
+                vec![point.x, primary_height - point.y]
+            }))
+            .unwrap_or_default()
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -180,37 +202,53 @@ impl SipEngine {
         }
     }
 
-    /// Dispatches a JSON-RPC request off the UI thread and returns the JSON response string.
+    /// Dispatches a JSON-RPC request off the UI thread onto SipState's 16 MB stack worker pool
+    /// (preventing 2 MB pthread stack overflows in deep async state machines like daily_briefing + oar CLI agents + html5ever).
     pub async fn request(route: String, body: String) -> Result<String, String> {
-        blocking(move || {
-            // 麦克风不接入 CLI、MCP 和回环 HTTP 使用的通用路由。
-            if route == "/social/pinterest-boards" {
-                state::SipState::global()
-                    .and_then(|state| state.rt.block_on(pinterest::my_subscriptions(&state)))
-            } else if route.starts_with("/voice/") {
-                voice_rpc::dispatch(&route, &body)
-            } else {
-                router::dispatch(&route, &body)
-            }
-            .map_err(|e| format!("{e:#}"))
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        let run_rpc = move || -> Result<String, String> {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _rpc_guard = watchdog::RpcGuard::enter(&route);
+                // 麦克风不接入 CLI、MCP 和回环 HTTP 使用的通用路由。
+                if route == "/social/pinterest-boards" {
+                    state::SipState::global()
+                        .and_then(|state| state.rt.block_on(pinterest::my_subscriptions(&state)))
+                } else if route.starts_with("/safari-extension/") {
+                    safari_extension::dispatch(&route)
+                } else if route.starts_with("/app-icons/") {
+                    app_icons::dispatch(&route, &body)
+                } else if route.starts_with("/voice/") {
+                    voice_rpc::dispatch(&route, &body)
+                } else {
+                    router::dispatch(&route, &body)
+                }
+                .map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|panic_payload| {
+                let msg = if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "未知内部异常".to_string()
+                };
+                eprintln!("[sip-native] caught panic in RPC: {msg}");
+                Err(format!("内部运行异常已安全拦截：{msg}"))
+            })
+        };
+
+        if let Ok(st) = state::SipState::global() {
+            st.rt
+                .spawn_blocking(run_rpc)
+                .await
+                .map_err(|e| format!("后台任务执行中断：{e}"))?
+        } else {
+            blocking(run_rpc).await.map_err(|e| e.to_string())?
+        }
     }
 }
 
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn sip_macos_install_ventura_compat();
-}
-
-#[native_module("sip-native")]
-fn native(registry: &mut Registry) {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        sip_macos_install_ventura_compat();
-    }
-    // SubCast 用当前可执行文件隔离解码和 Whisper。子进程不启动 UI。
+// 两个入口均以当前程序隔离音频解码，先识别转写子进程。
+fn run_worker_if_requested() {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--asr-worker")) {
         let params: Vec<_> = args.map(|v| v.to_string_lossy().into_owned()).collect();
@@ -224,6 +262,34 @@ fn native(registry: &mut Registry) {
             }
         }
         std::process::exit(subcast_core::asr::worker_main(&params));
+    }
+}
+
+// 独立 Cargo 入口。仅在打包桌面应用的平台也可单独编译。
+#[cfg(feature = "cli")]
+pub fn run_cli() -> ! {
+    run_worker_if_requested();
+    cli::run(std::env::args_os().skip(1))
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn sip_macos_install_ventura_compat();
+}
+
+#[native_module("sip-native")]
+fn native(registry: &mut Registry) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        sip_macos_install_ventura_compat();
+    }
+    run_worker_if_requested();
+    #[cfg(any(target_os = "macos", feature = "cli"))]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--sip-cli")) {
+            cli::run(args);
+        }
     }
     registry.module::<SipEngine>();
 }

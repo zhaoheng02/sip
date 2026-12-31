@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 通过固定编号访问助理输入框。学习助理独立窗口与夹具状态。AssistantStudyChecks 提供可见性检查。
- * [OUTPUT]: 验证普通问题中断回填与模型配置入口、空书库无伪造内容且旧置顶卡/快捷入口均已移除、窄窗顶栏布局稳健、搜索对话循环定位，以及书籍建议失败后可重试。
+ * [OUTPUT]: 验证荐书入口、书号和明确下载。验证普通问题中断回填与模型配置入口、空书库无伪造内容且旧置顶卡/快捷入口均已移除、窄窗顶栏布局稳健、搜索对话循环定位，以及书籍建议失败后可重试。
  * [POS]: 学习助理纯净对话视图与书籍跳转回归测试。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -157,4 +157,44 @@ test("助理书籍建议在下载或本地文件失败后可重试，成功时�
     bookAppearance.set(previous.appearance);
     bookQuickPrompts.set(previous.prompts);
   }
+});
+
+test("荐书回执绑定公开版本，提问不触发下载",async()=>{
+  using app=await open("./AssistantStudy.tsx",{platform:"macos",locale:"zh-CN",width:500,height:820,storage:{"assistant.bookTest":"yes"},reducedMotion:true});
+  await app.waitFor("id:learning-assistant-view");
+  await app.type("id:ai-composer-input","推荐《瓦尔登湖》");
+  await app.press("id:ai-composer-send");
+  await app.waitFor("id:advice-gutenberg:205");
+  expect(JSON.parse(app.storage()["assistant.bookAdvice"]!).choices).toEqual([{id:"205",kind:"public"}]);
+  expect(app.storage()["assistant.download"]).toBeUndefined();
+  await app.press("text:下载入架");
+  await app.waitUntil(()=>app.storage()["assistant.download"]==="205");
+});
+
+test("知识本荐书只向原生层传划线编号，书卡按需展开原文",async()=>{
+  using app=await open("./AssistantStudy.tsx",{platform:"macos",locale:"zh-CN",width:540,height:820,
+    storage:{"assistant.bookTest":"yes","assistant.scenario":"advice-note"},reducedMotion:true});
+  await app.waitFor("id:quote-advise-web-62");
+  await app.press("id:quote-advise-web-62");
+  await app.waitFor("text:相关划线");
+  const plan=app.storage()["assistant.bookAdvice"]!;
+  expect(JSON.parse(plan).choices[0].evidence).toBe("web-62");
+  expect(plan.includes("湖边独处")).toBe(false);
+  expect(plan.includes("梭罗和孤独")).toBe(false);
+  await app.press("text:相关划线");
+  await app.waitFor("text:湖边独处");
+  expect(app.storage()["assistant.download"]).toBeUndefined();
+});
+
+test("本机荐书沿用书架想读，不请求下载",async()=>{
+  using app=await open("./AssistantStudy.tsx",{platform:"macos",locale:"zh-CN",width:550,height:820,
+    storage:{"assistant.bookTest":"yes","assistant.localBook":"yes"},reducedMotion:true});
+  await app.waitFor("id:learning-assistant-view");
+  await app.type("id:ai-composer-input","只从书架推荐一本天文书");
+  await app.press("id:ai-composer-send");
+  await app.waitFor("id:advice-want-local-1");
+  await app.press("id:advice-want-local-1");
+  await app.waitFor("text:移出想读");
+  expect(app.storage()["assistant.shelfValues"]!.includes("want:")).toBe(true);
+  expect(app.storage()["assistant.download"]).toBeUndefined();
 });

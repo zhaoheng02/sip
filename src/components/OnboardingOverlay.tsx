@@ -245,7 +245,7 @@ function GlobalNews(props: PageState) {
   );
 }
 
-// ---- 以同一段内容对照五套主题的浅色与深色 ----
+// ---- 以同一段内容对照四套主题的浅色与深色 ----
 const modes = [
   { id: "system", label: "跟随系统", icon: Monitor },
   { id: "light", label: "浅色", icon: Sun },

@@ -1,5 +1,5 @@
 //! [INPUT]: net 读取公开订阅与节目页。roxmltree 解析节目和单集。
-//! [OUTPUT]: resolve 识别输入。fetch_show 与 parse_feed_limit 获取节目。trim_feed_trailer 剥离订阅尾部网页。
+//! [OUTPUT]: 按格式或文件后缀识别 RSS 时间稿。resolve 识别输入。fetch_show 与 parse_feed_limit 获取节目。trim_feed_trailer 剥离订阅尾部网页。
 //! [POS]: 订阅和节目预览共用解析器。小宇宙保留节目页补全。文章订阅复用尾部识别。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::model::*;
@@ -640,7 +640,18 @@ pub fn parse_feed_limit(xml: &str, feed_url: &str, limit: usize) -> Result<(Show
         let transcript = item
             .children()
             .filter(|c| c.tag_name().name() == "transcript" && c.tag_name().namespace().is_some_and(|n| n.contains("podcastindex")))
-            .filter_map(|t| Some((t.attribute("url")?.to_string(), t.attribute("type").unwrap_or("").to_lowercase())))
+            .filter_map(|t| {
+                let url = t.attribute("url")?;
+                let mut kind = t.attribute("type").unwrap_or("").to_lowercase();
+                if transcript_rank(&kind) == 0 {
+                    let path = url.split(['?', '#']).next()?.to_ascii_lowercase();
+                    kind = match path.rsplit_once('.')?.1 {
+                        ext @ ("vtt" | "srt" | "json") => ext.into(),
+                        _ => return None,
+                    };
+                }
+                Some((url.to_owned(), kind))
+            })
             .filter(|(_, k)| transcript_rank(k) > 0)
             .max_by_key(|(_, k)| transcript_rank(k));
         let notes = text_of(child_ns(item, "purl.org/rss/1.0/modules/content", "encoded"))
@@ -1341,7 +1352,7 @@ pub async fn youtube_channel_avatar(feed_url: &str) -> Option<String> {
 
 // ---- search -------------------------------------------------------------------------------------
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
     pub title: String,
@@ -1435,7 +1446,44 @@ async fn search_apple_storefront(term: &str, country: &str) -> Result<Vec<(Optio
         country,
         urlencoding::encode(term)
     );
-    let v: serde_json::Value = net::get_json(&url).await?;
+    let mut last_err: Option<anyhow::Error> = None;
+    let mut payload: Option<serde_json::Value> = None;
+    for attempt in 0..2 {
+        let resp = net::client()
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await;
+        match resp {
+            Ok(r) => {
+                let status = r.status();
+                if status.is_success() {
+                    match r.json::<serde_json::Value>().await {
+                        Ok(v) => {
+                            payload = Some(v);
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = Some(e.into());
+                        }
+                    }
+                } else {
+                    let retryable = status.as_u16() == 429 || status.is_server_error();
+                    last_err = Some(anyhow::anyhow!("Apple Podcasts HTTP {status}"));
+                    if !retryable {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = Some(e.into());
+            }
+        }
+        if attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    let v = payload.ok_or_else(|| last_err.unwrap_or_else(|| anyhow::anyhow!("Apple Podcasts search failed")))?;
     let cc = normalize_country(country);
     Ok(v["results"]
         .as_array()
@@ -1513,22 +1561,23 @@ fn merge_apple_storefront_results(
     out
 }
 
+pub async fn search_apple_podcasts(term: &str, country: &str) -> Result<Vec<SearchResult>> {
+    search_apple(term, country).await
+}
+
 async fn search_apple(term: &str, country: &str) -> Result<Vec<SearchResult>> {
-    if country.trim().eq_ignore_ascii_case("cn") {
-        let (cn, us) = tokio::join!(
-            search_apple_storefront(term, "CN"),
-            search_apple_storefront(term, "US"),
-        );
-        return match (cn, us) {
-            (Ok(c), Ok(u)) => Ok(merge_apple_storefront_results(c, u)),
-            (Ok(c), Err(_)) => Ok(c.into_iter().map(|(_, r)| r).collect()),
-            (Err(_), Ok(u)) => Ok(u.into_iter().map(|(_, r)| r).collect()),
-            (Err(e), Err(_)) => Err(e),
-        };
+    let primary_cn = country.trim().eq_ignore_ascii_case("cn");
+    let (primary_cc, secondary_cc) = if primary_cn { ("CN", "US") } else { ("US", "CN") };
+    let (primary, secondary) = tokio::join!(
+        search_apple_storefront(term, primary_cc),
+        search_apple_storefront(term, secondary_cc),
+    );
+    match (primary, secondary) {
+        (Ok(p), Ok(s)) => Ok(merge_apple_storefront_results(p, s)),
+        (Ok(p), Err(_)) => Ok(p.into_iter().map(|(_, r)| r).collect()),
+        (Err(_), Ok(s)) => Ok(s.into_iter().map(|(_, r)| r).collect()),
+        (Err(e), Err(_)) => Err(e),
     }
-    search_apple_storefront(term, country)
-        .await
-        .map(|v| v.into_iter().map(|(_, r)| r).collect())
 }
 
 pub fn normalize_show_title(s: &str) -> String {
@@ -2017,6 +2066,30 @@ mod tests {
         let titles: Vec<&str> = merged.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(titles, vec!["诗梳风", "本地节目", "不明白播客"]);
         assert_eq!(merged[0].feed_url, "https://podcasts.apple.com/cn/podcast/id1879692188");
+    }
+
+    #[test]
+    fn merge_apple_storefront_results_us_primary_preserves_order_and_dedupes() {
+        let mk = |title: &str, feed_url: &str| SearchResult {
+            title: title.into(),
+            author: "Host".into(),
+            cover: None,
+            feed_url: feed_url.into(),
+            genre: None,
+            episodes: Some(10),
+            source: None,
+        };
+        let us = vec![
+            (Some(42), mk("Lex Fridman Podcast", "https://lexfridman.com/feed/podcast/")),
+        ];
+        let cn = vec![
+            (Some(42), mk("Lex Fridman Podcast", "https://podcasts.apple.com/cn/podcast/id42")),
+            (Some(99), mk("词元之外", "https://podcasts.apple.com/cn/podcast/id99")),
+        ];
+        let merged = merge_apple_storefront_results(us, cn);
+        let titles: Vec<&str> = merged.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, vec!["Lex Fridman Podcast", "词元之外"]);
+        assert_eq!(merged[0].feed_url, "https://lexfridman.com/feed/podcast/");
     }
 
     #[tokio::test]

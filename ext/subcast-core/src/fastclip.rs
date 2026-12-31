@@ -158,7 +158,10 @@ async fn resolve(data: &Path, ytdlp: Option<&Path>, video_id: &str, max_h: u32, 
     Ok(pair)
 }
 
+const CHUNK_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 async fn range(url: &str, headers: &[(String, String)], a: u64, b: u64, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    let expected = (b - a + 1) as usize;
     let mut last = None;
     for attempt in 0..4u64 {
         if cancel.load(Ordering::Relaxed) { bail!("已取消"); }
@@ -169,16 +172,50 @@ async fn range(url: &str, headers: &[(String, String)], a: u64, b: u64, cancel: 
         for (k, v) in headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("Origin") || k.eq_ignore_ascii_case("Referer") || k.eq_ignore_ascii_case("User-Agent")) {
             req = req.header(k.as_str(), v.as_str());
         }
-        match req.send().await {
-            Ok(r) if r.status().is_success() => match r.bytes().await {
-                Ok(bytes) if bytes.len() as u64 == b - a + 1 => return Ok(bytes.to_vec()),
-                Ok(bytes) => last = Some(anyhow!("片段不完整（{} / {}）", bytes.len(), b - a + 1)),
-                Err(e) => last = Some(anyhow!(net::describe(e))),
-            },
-            Ok(r) if r.status().as_u16() == 403 => bail!("视频地址已失效"),
-            Ok(r) => last = Some(anyhow!("请求失败（{}）", r.status().as_u16())),
-            Err(e) => last = Some(net::describe(e)),
+        let resp = match tokio::time::timeout(CHUNK_STALL_TIMEOUT, req.send()).await {
+            Ok(Ok(r)) if r.status().is_success() => r,
+            Ok(Ok(r)) if r.status().as_u16() == 403 => bail!("视频地址已失效"),
+            Ok(Ok(r)) => {
+                last = Some(anyhow!("请求失败（{}）", r.status().as_u16()));
+                continue;
+            }
+            Ok(Err(e)) => {
+                last = Some(net::describe(e));
+                continue;
+            }
+            Err(_) => {
+                last = Some(anyhow!("下载连接超时"));
+                continue;
+            }
+        };
+        let mut buf = Vec::with_capacity(expected);
+        let mut st = resp.bytes_stream();
+        let mut stalled = false;
+        loop {
+            if cancel.load(Ordering::Relaxed) { bail!("已取消"); }
+            match tokio::time::timeout(CHUNK_STALL_TIMEOUT, st.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    buf.extend_from_slice(&chunk);
+                    if buf.len() >= expected { break; }
+                }
+                Ok(Some(Err(e))) => {
+                    last = Some(anyhow!(net::describe(e)));
+                    stalled = true;
+                    break;
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    last = Some(anyhow!("下载停滞超时"));
+                    stalled = true;
+                    break;
+                }
+            }
         }
+        if stalled { continue; }
+        if buf.len() == expected {
+            return Ok(buf);
+        }
+        last = Some(anyhow!("片段不完整（{} / {}）", buf.len(), expected));
     }
     Err(last.unwrap_or_else(|| anyhow!("下载失败")))
 }
@@ -245,12 +282,12 @@ async fn stream_total_bytes(url: &str, headers: &[(String, String)], cancel: &At
         .ok_or_else(|| anyhow!("无法获取视频总大小"))
 }
 
-/// Fast YouTube audio-only download via native InnerTube (`adaptive_audio`), falling back to callers on failure.
-pub async fn download_youtube_audio(
+/// Fast YouTube audio-only download via native InnerTube (`adaptive_audio`), reporting `(received, total)` bytes.
+pub async fn download_youtube_audio_with_bytes(
     video_id: &str,
     out: &Path,
     cancel: &AtomicBool,
-    on_progress: impl Fn(f64) + Send + Sync,
+    on_progress: impl Fn(u64, Option<u64>) + Send + Sync,
 ) -> Result<()> {
     let (url, headers) = crate::youtube::adaptive_audio(video_id)
         .await
@@ -258,7 +295,7 @@ pub async fn download_youtube_audio(
     let (got, total) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let done = Arc::new(AtomicBool::new(false));
     let fetch = async {
-        let r = download_full_stream(&url, &headers, out, cancel, &got, &total).await;
+        let r = download_full_stream(&url, &headers, out, cancel, &got, &total, FOREGROUND_AUDIO_CONNECTIONS).await;
         done.store(true, Ordering::Relaxed);
         r
     };
@@ -266,29 +303,52 @@ pub async fn download_youtube_audio(
         while !done.load(Ordering::Relaxed) {
             let t = total.load(Ordering::Relaxed);
             if t > 0 {
-                on_progress((got.load(Ordering::Relaxed) as f64 / t as f64).min(0.99));
+                on_progress(got.load(Ordering::Relaxed).min(t), Some(t));
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
     };
     let (res, _) = tokio::join!(fetch, report);
+    if res.is_ok() {
+        let t = total.load(Ordering::Relaxed);
+        if t > 0 {
+            on_progress(t, Some(t));
+        }
+    }
     res
+}
+
+/// Fast YouTube audio-only download via native InnerTube (`adaptive_audio`), falling back to callers on failure.
+pub async fn download_youtube_audio(
+    video_id: &str,
+    out: &Path,
+    cancel: &AtomicBool,
+    on_progress: impl Fn(f64) + Send + Sync,
+) -> Result<()> {
+    download_youtube_audio_with_bytes(video_id, out, cancel, |got, total| {
+        if let Some(t) = total.filter(|&v| v > 0) {
+            on_progress((got as f64 / t as f64).min(0.99));
+        }
+    })
+    .await
 }
 
 /// Bounded connections for background full-video caching so it never saturates live video streaming.
 const BG_CACHE_CONNECTIONS: usize = 3;
+/// Higher concurrency for foreground audio-only ASR downloads where user is waiting for first subtitles.
+const FOREGROUND_AUDIO_CONNECTIONS: usize = 6;
 
-async fn download_full_stream(url: &str, headers: &[(String, String)], out: &Path, cancel: &AtomicBool, got: &AtomicU64, total: &AtomicU64) -> Result<()> {
+async fn download_full_stream(url: &str, headers: &[(String, String)], out: &Path, cancel: &AtomicBool, got: &AtomicU64, total: &AtomicU64, concurrency: usize) -> Result<()> {
     let size = stream_total_bytes(url, headers, cancel).await?;
     total.fetch_add(size, Ordering::Relaxed);
     let chunk_size = 2 << 20;
     let chunks: Vec<(u64, u64)> = (0..).map(|k| k * chunk_size).take_while(|s| *s < size).map(|s| (s, (s + chunk_size - 1).min(size - 1))).collect();
     use tokio::io::AsyncWriteExt;
     let mut f = tokio::fs::File::create(out).await?;
-    // `.buffered()` preserves chunk order while keeping memory bounded to at most BG_CACHE_CONNECTIONS * 2 MiB.
+    // `.buffered()` preserves chunk order while keeping memory bounded to at most concurrency * 2 MiB.
     let mut st = stream::iter(chunks)
         .map(|(s, e)| range(url, headers, s, e, cancel))
-        .buffered(BG_CACHE_CONNECTIONS);
+        .buffered(concurrency.max(1));
     while let Some(part) = st.next().await {
         let bytes = part?;
         got.fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -329,8 +389,8 @@ pub async fn download_full_video(
             let done = Arc::new(AtomicBool::new(false));
             let fetch = async {
                 let r = async {
-                    download_full_stream(&pair.video, &pair.headers, &vp, &cancel, &got, &total).await?;
-                    download_full_stream(&pair.audio, &pair.headers, &ap, &cancel, &got, &total).await
+                    download_full_stream(&pair.video, &pair.headers, &vp, &cancel, &got, &total, BG_CACHE_CONNECTIONS).await?;
+                    download_full_stream(&pair.audio, &pair.headers, &ap, &cancel, &got, &total, BG_CACHE_CONNECTIONS).await
                 }.await;
                 done.store(true, Ordering::Relaxed);
                 r

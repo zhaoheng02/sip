@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "id": "obsidian-exporter",
+  "name": "Obsidian 导出器",
+  "tagline": "将文章、划线与读书笔记以干净的 Markdown + YAML 写入你亲选的 Vault 目录。",
+  "description": "官方参考插件：无需网络请求，仅在用户通过系统选择器授权的单一文件夹内写入带 YAML Frontmatter 的 Markdown 文件，支持追加、覆盖或自动避重命名。完美配合 Obsidian、Logseq 与任意本地 Markdown 知识库。",
+  "version": "1.1.0",
+  "author": "Sip Community",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/sip",
+  "repository": "https://github.com/joeseesun/sip",
+  "category": "export",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["exporter"],
+  "exportTargets": ["article", "highlight", "highlights_batch", "book_notes"],
+  "mobileCompatible": false,
+  "tags": ["obsidian", "markdown", "local", "notes", "logseq"],
+  "permissions": {
+    "domains": [],
+    "localNetwork": false,
+    "fs": "user-picked-dir",
+    "secrets": [],
+    "dataScopes": ["article", "highlight", "book"]
+  },
+  "settingsSchema": [
+    {
+      "key": "vaultDir",
+      "label": "Obsidian Vault 目录",
+      "description": "通过系统选择器指定你要写入笔记的本地目录；插件严格限制在该目录内读写。",
+      "kind": "directory",
+      "required": true
+    },
+    {
+      "key": "subfolder",
+      "label": "子文件夹",
+      "description": "相对 Vault 目录的子文件夹名称，留空则直接写入所选根目录。",
+      "kind": "string",
+      "default": "Sip Clips",
+      "placeholder": "Sip Clips"
+    },
+    {
+      "key": "conflictMode",
+      "label": "同名文件处理",
+      "description": "当目标目录已存在同名 Markdown 文件时的处理策略。",
+      "kind": "select",
+      "default": "unique",
+      "options": [
+        { "value": "unique", "label": "自动加序号保留两份" },
+        { "value": "append", "label": "追加到文件末尾" },
+        { "value": "overwrite", "label": "覆盖原文件" }
+      ]
+    },
+    {
+      "key": "includeFrontmatter",
+      "label": "包含 YAML Frontmatter",
+      "description": "在文件顶部写入标题、来源、作者、标签和导出时间。",
+      "kind": "boolean",
+      "default": true
+    }
+  ]
+}

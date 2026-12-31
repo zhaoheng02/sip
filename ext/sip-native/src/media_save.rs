@@ -525,7 +525,7 @@ pub async fn download_asset(state: &SipState, payload: &Value) -> Result<Value> 
         .get("kind")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| matches!(*s, "image" | "video" | "audio"))
+        .filter(|s| matches!(*s, "image" | "video" | "audio" | "file"))
         .unwrap_or("image");
     let title = payload.get("title").and_then(Value::as_str);
     let custom_referer = payload
@@ -541,6 +541,7 @@ pub async fn download_asset(state: &SipState, payload: &Value) -> Result<Value> 
     let fallback = match kind {
         "video" => "sip-video",
         "audio" => "sip-audio",
+        "file" => "sip-file",
         _ => "sip-image",
     };
     let stem = sanitize_download_stem(title, fallback);
@@ -634,7 +635,7 @@ pub fn start_asset_download(state: &Arc<SipState>, payload: &Value) -> Result<Va
         .get("kind")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| matches!(*s, "image" | "video" | "audio"))
+        .filter(|s| matches!(*s, "image" | "video" | "audio" | "file"))
         .unwrap_or("video")
         .to_string();
     let title = payload.get("title").and_then(Value::as_str);
@@ -648,7 +649,11 @@ pub fn start_asset_download(state: &Arc<SipState>, payload: &Value) -> Result<Va
     std::fs::create_dir_all(&dest_dir)
         .with_context(|| format!("无法创建下载目录：{}", dest_dir.display()))?;
 
-    let fallback = if kind == "audio" { "sip-audio" } else { "sip-video" };
+    let fallback = match kind.as_str() {
+        "audio" => "sip-audio",
+        "file" => "sip-file",
+        _ => "sip-video",
+    };
     let stem = sanitize_download_stem(title, fallback);
     let task_id = format!("media-dl:asset:{}", temp_tag());
     let cancel = register_download_cancel(&task_id);

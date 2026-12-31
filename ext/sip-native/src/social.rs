@@ -1068,9 +1068,6 @@ pub fn get_social_config(state: &SipState) -> Value {
     let (has_zh, zh_mask) = mask_secret(get_secret(state, KEY_ZHIHU_COOKIE));
     let (has_xhs, xhs_mask) = mask_secret(get_secret(state, KEY_XHS_COOKIE));
     let (has_reddit, reddit_mask) = mask_secret(get_secret(state, KEY_REDDIT_COOKIE));
-    let (has_wx_cookie, wx_mask) =
-        mask_secret(get_secret(state, crate::wechat_mp::KEY_WECHAT_MP_COOKIE));
-    let (has_wx_token, _) = mask_secret(get_secret(state, crate::wechat_mp::KEY_WECHAT_MP_TOKEN));
     let (has_dajiala, dajiala_mask) =
         mask_secret(get_secret(state, crate::wechat_mp::KEY_WECHAT_DAJIALA_KEY));
     let (has_dajiala_vc, _) = mask_secret(get_secret(
@@ -1078,7 +1075,6 @@ pub fn get_social_config(state: &SipState) -> Value {
         crate::wechat_mp::KEY_WECHAT_DAJIALA_VERIFYCODE,
     ));
     let (has_ei, ei_mask) = mask_secret(get_secret(state, crate::everyinfra::KEY_EVERYINFRA_KEY));
-    let (wx_circuit_rem, wx_circuit_reason) = crate::wechat_mp::wechat_circuit_status();
     let (x_circuit_open, x_circuit_rem, x_circuit_reason) = crate::x_client::circuit_status();
     let xhs_circuit = crate::xiaohongshu::is_xhs_circuit_open();
     let x_sync = crate::x_bookmarks::load_x_sync_settings(state);
@@ -1105,19 +1101,19 @@ pub fn get_social_config(state: &SipState) -> Value {
         "redditCookieMask": reddit_mask,
         "xhsCircuitOpen": xhs_circuit.is_some(),
         "xhsCircuitReason": xhs_circuit,
-        "wechatMpCookieConfigured": has_wx_cookie,
-        "wechatMpTokenConfigured": has_wx_token,
-        "wechatMpConfigured": has_wx_cookie && has_wx_token,
-        "wechatMpCookieMask": wx_mask,
+        "wechatMpCookieConfigured": false,
+        "wechatMpTokenConfigured": false,
+        "wechatMpConfigured": false,
+        "wechatMpCookieMask": "",
         "wechatDajialaConfigured": has_dajiala,
         "wechatDajialaMask": dajiala_mask,
         "wechatDajialaVerifycodeConfigured": has_dajiala_vc,
         "everyinfraConfigured": has_ei,
         "everyinfraMask": ei_mask,
         "wechatBridgeBaseUrl": crate::wechat_mp::clean_wechat_bridge_base(&settings.wechat_bridge_base_url),
-        "wechatCircuitOpen": wx_circuit_rem > 0,
-        "wechatCircuitRemainingSecs": wx_circuit_rem,
-        "wechatCircuitReason": wx_circuit_reason,
+        "wechatCircuitOpen": false,
+        "wechatCircuitRemainingSecs": 0,
+        "wechatCircuitReason": "",
         "xCircuitOpen": x_circuit_open,
         "xCircuitRemainingSecs": x_circuit_rem,
         "xCircuitReason": x_circuit_reason,
@@ -1134,7 +1130,7 @@ pub fn reset_x_circuit(state: &SipState) -> Value {
 pub fn capture_webview_cookie(
     state: &SipState,
     platform: &str,
-    extra_token: Option<&str>,
+    _extra_token: Option<&str>,
     manual: bool,
     native_session: Option<u64>,
 ) -> Result<Value> {
@@ -1198,28 +1194,6 @@ pub fn capture_webview_cookie(
                 if !replace_reddit_credential(state, &extracted, Some(revision))? {
                     return not_captured();
                 }
-            }
-            "wechat" => {
-                let tok_owned = extra_token
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string())
-                    .or_else(|| {
-                        crate::wk_cookies::native_login_current_url()
-                            .and_then(|u| crate::wk_cookies::extract_wechat_token_from_url(&u))
-                    })
-                    .unwrap_or_default();
-                if tok_owned.is_empty() {
-                    return Ok(json!({
-                        "captured": false,
-                        "supported": crate::wk_cookies::supports_native_cookie_capture(),
-                        "nativeWindowOpen": crate::wk_cookies::is_native_login_window_open(),
-                        "nativeError": crate::wk_cookies::native_login_last_error(),
-                        "config": get_social_config(state),
-                    }));
-                }
-                state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_COOKIE, &extracted)?;
-                state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_TOKEN, &tok_owned)?;
             }
             _ => return Err(anyhow!("不支持一键登录捕获的平台：{platform}")),
         }
@@ -1302,8 +1276,6 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
         ("zhihuCookie", KEY_ZHIHU_COOKIE),
         ("xhsCookie", KEY_XHS_COOKIE),
         ("redditCookie", KEY_REDDIT_COOKIE),
-        ("wechatMpCookie", crate::wechat_mp::KEY_WECHAT_MP_COOKIE),
-        ("wechatMpToken", crate::wechat_mp::KEY_WECHAT_MP_TOKEN),
         ("wechatDajialaKey", crate::wechat_mp::KEY_WECHAT_DAJIALA_KEY),
         ("wechatDajialaVerifycode", crate::wechat_mp::KEY_WECHAT_DAJIALA_VERIFYCODE),
         ("everyinfraApiKey", crate::everyinfra::KEY_EVERYINFRA_KEY),
@@ -1365,10 +1337,6 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
             } else if slot == KEY_REDDIT_COOKIE {
                 if clean.is_empty() {
                     crate::wk_cookies::clear_platform_wk_cookies("reddit");
-                }
-            } else if slot == crate::wechat_mp::KEY_WECHAT_MP_COOKIE {
-                if clean.is_empty() {
-                    crate::wk_cookies::clear_platform_wk_cookies("wechat");
                 }
             }
         }

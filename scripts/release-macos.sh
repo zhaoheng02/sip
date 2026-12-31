@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
-# [INPUT]: rustup 所选的工具链。release.sh 的签名应用、架构、归档路径和 Apple 公证配置。
-# [OUTPUT]: 本次构建使用原生 Cargo 和同版 LLVM。应用和镜像逐步验收。失败时停止该架构，保留首个错误。仅缓存和移交通过公证的产物。
+# [INPUT]: sip-native 的精确版本与本机 NSH CLI。rustup 所选的工具链与 ext/sip-cli/launcher.rs。release.sh 的签名应用、架构、归档路径和 Apple 公证配置（优先文件型 App Store Connect API Key `.p8`，回退 Keychain profile）。
+# [OUTPUT]: 本次构建使用原生 Cargo 和同版 LLVM。sip_resolve_notary_auth 统一解析免锁屏 `.p8` 公证参数与 Keychain 回退。应用和镜像逐步验收。失败时停止该架构，保留首个错误。仅缓存和移交通过公证的产物。
 # [POS]: 本机安装和发布共用工具链选择。仅 release.sh 调用公证。每个子任务只写所属架构的文件。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
+# -- 打包前核对 CLI、宿主与原生库使用同一补丁版本。 --
+sip_check_nsh_version() {
+  local cli core
+  cli="$(nsh --version | awk 'NR == 1 {print $2}')" || return 1
+  core="$(sed -nE 's/^nsh-core[[:space:]]*=[[:space:]]*"=([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' ext/sip-native/Cargo.toml)" || return 1
+  if [[ -z "$core" || "$cli" != "$core" ]]; then
+    echo "请核对 NSH 版本。当前 CLI 为 ${cli:-未知}，sip-native 要求 ${core:-未精确指定}。" >&2
+    return 1
+  fi
+}
+
 # -- 在 Bash 内恢复所选工具链。系统启动脚本时会移除外层 DYLD 变量。 --
 sip_use_macos_rust() {
   export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
@@ -18,20 +29,112 @@ sip_use_macos_rust() {
   fi
 }
 
+# 只编译一个小型启动器。命令处理和数据库、媒体引擎由同目录的 Sip 提供。
+sip_build_cli_launcher() {
+  local app="$1" target="${2:-}"
+  local -a flags=(--edition=2024 -C opt-level=s -C panic=abort -C strip=symbols)
+  if [[ -n "$target" ]]; then
+    flags+=(--target "$target")
+  fi
+  rustc "${flags[@]}" "$ROOT_DIR/ext/sip-cli/launcher.rs" -o "$app/Contents/MacOS/sip-cli"
+}
+
+# 纯 Bash 解析 Apple 公证凭据（避免锁屏锁定 Data Protection Keychain 导致后台发版中断）。
+# 优先级：1) NOTARY_KEY_PATH/ID/ISSUER 环境变量 2) notary.env 或 ~/.appstoreconnect/{sip,subcast,qmreader}.env 3) --keychain-profile。
+NOTARY_AUTH_ARGS=()
+NOTARY_AUTH_DESC=""
+
+_sip_trim_value() {
+  local v="$1"
+  v="${v%$'\r'}"
+  while [[ "$v" == [[:space:]]* ]]; do v="${v#?}"; done
+  while [[ "$v" == *[[:space:]] ]]; do v="${v%?}"; done
+  if [[ ( "$v" == \"*\" && "$v" == *\" ) || ( "$v" == \'*\' && "$v" == *\' ) ]]; then
+    v="${v#?}"
+    v="${v%?}"
+  fi
+  printf '%s' "$v"
+}
+
+sip_resolve_notary_auth() {
+  NOTARY_AUTH_ARGS=()
+  NOTARY_AUTH_DESC=""
+  if [[ -n "${NOTARY_KEY_PATH:-}" && -r "${NOTARY_KEY_PATH}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER_ID:-}" ]]; then
+    NOTARY_AUTH_ARGS=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+    NOTARY_AUTH_DESC="api-key:${NOTARY_KEY_ID}"
+    return 0
+  fi
+
+  if [[ "${NOTARY_USE_KEYCHAIN_ONLY:-0}" != "1" ]]; then
+    local key_dir="${KEY_DIR:-$HOME/.config/sip-release-keys}"
+    local -a env_files=(
+      "$key_dir/notary.env"
+      "$HOME/.appstoreconnect/sip.env"
+      "$HOME/.appstoreconnect/subcast.env"
+      "$HOME/.appstoreconnect/qmreader.env"
+    )
+    local env_file line k v key_id issuer_id key_path cand
+    for env_file in "${env_files[@]}"; do
+      [[ -r "$env_file" ]] || continue
+      key_id=""
+      issuer_id=""
+      key_path=""
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        while [[ "$line" == [[:space:]]* ]]; do line="${line#?}"; done
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        if [[ "$line" == export[[:space:]]* ]]; then
+          line="${line#export}"
+          while [[ "$line" == [[:space:]]* ]]; do line="${line#?}"; done
+        fi
+        [[ "$line" == *=* ]] || continue
+        k="${line%%=*}"
+        v="$(_sip_trim_value "${line#*=}")"
+        while [[ "$k" == *[[:space:]] ]]; do k="${k%?}"; done
+        case "$k" in
+          NOTARY_KEY_ID|ASC_KEY_ID) [[ -z "$key_id" ]] && key_id="$v" ;;
+          NOTARY_ISSUER_ID|ASC_ISSUER_ID) [[ -z "$issuer_id" ]] && issuer_id="$v" ;;
+          NOTARY_KEY_PATH|ASC_KEY_PATH) [[ -z "$key_path" ]] && key_path="$v" ;;
+        esac
+      done < "$env_file"
+      if [[ -z "$key_path" && -n "$key_id" ]]; then
+        for cand in "$key_dir/AuthKey_${key_id}.p8" "$HOME/.appstoreconnect/private_keys/AuthKey_${key_id}.p8"; do
+          if [[ -r "$cand" ]]; then
+            key_path="$cand"
+            break
+          fi
+        done
+      fi
+      if [[ -n "$key_id" && -n "$issuer_id" && -n "$key_path" && -r "$key_path" ]]; then
+        NOTARY_AUTH_ARGS=(--key "$key_path" --key-id "$key_id" --issuer "$issuer_id")
+        NOTARY_AUTH_DESC="api-key:${key_id} (${env_file##*/})"
+        return 0
+      fi
+    done
+  fi
+
+  local profile="${NOTARY_PROFILE:-notary}"
+  NOTARY_AUTH_ARGS=(--keychain-profile "$profile")
+  NOTARY_AUTH_DESC="profile=${profile}"
+}
+
 notarize() {
   # 等待公证结束，再检查输出。避免 grep 提前退出打断凭据读取。
+  if (( ${#NOTARY_AUTH_ARGS[@]} == 0 )); then
+    sip_resolve_notary_auth
+  fi
   local out sub_id rc=0
-  out=$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1) || rc=$?
+  out=$(xcrun notarytool submit "$1" "${NOTARY_AUTH_ARGS[@]}" --wait 2>&1) || rc=$?
   printf '%s\n' "$out" >&2
   if (( rc != 0 )) || ! grep -Eq 'status:[[:space:]]+Accepted[[:space:]]*$' <<<"$out"; then
     echo "❌ Apple 公证未通过（$1），已停止装订。" >&2
-    if grep -Eiq 'keychain|user interaction is not allowed' <<<"$out"; then
-      echo "请解锁 Mac 和登录钥匙串，确认公证配置可用，并保持解锁至公证完成。本机 CI 请执行 sip-ci retry。" >&2
+    if grep -Eiq 'No Keychain password|keychain|user interaction is not allowed' <<<"$out"; then
+      echo "请解锁 Mac 和登录钥匙串，或改用免锁屏的 .p8 API Key（~/.config/sip-release-keys/notary.env 或 ~/.appstoreconnect/sip.env）。本机 CI 请执行 sip-ci retry。" >&2
       return 1
     fi
     sub_id=$(awk '/^[[:space:]]*id:/ {print $2; exit}' <<<"$out")
     if [[ -n "$sub_id" ]]; then
-      xcrun notarytool log "$sub_id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+      xcrun notarytool log "$sub_id" "${NOTARY_AUTH_ARGS[@]}" >&2 || true
     fi
     return 1
   fi
@@ -53,7 +156,10 @@ finish_macos_arch() {
     return
   fi
   if [[ "$DO_NOTARIZE" == "1" ]]; then
-    echo "    ↳ [arch=$arch] 提交 Apple 公证 Sip.app 并装订 (profile=$NOTARY_PROFILE)..."
+    if (( ${#NOTARY_AUTH_ARGS[@]} == 0 )); then
+      sip_resolve_notary_auth
+    fi
+    echo "    ↳ [arch=$arch] 提交 Apple 公证 Sip.app 并装订 (${NOTARY_AUTH_DESC:-profile=$NOTARY_PROFILE})..."
     ZIP_DIR="$(mktemp -d)" || return 1
     APP_ZIP="$ZIP_DIR/Sip-$arch.zip"
     if ! ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP" || ! notarize "$APP_ZIP"; then

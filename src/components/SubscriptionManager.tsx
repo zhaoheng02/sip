@@ -1,6 +1,6 @@
 /**
  * [INPUT]: subscriptionManagerModel 提供纯数据建模与筛选排序。SubscriptionManagerParts 提供 FilterChip/SubscriptionRow/SubscriptionBatchDock。appStore 提供全模态订阅读写与批量操作。
- * [OUTPUT]: 批量操作互斥，按操作显示进度。搜索变更撤销确认。仅成功项计入撤销，失败项保留勾选。exports SubscriptionManager 跨模态订阅整理台（搜索、模态/平台/状态筛选、多维排序、整行勾选、全选/反选、就近结果反馈、批量移组/新建分组/标已读/静默/确认退订与一键撤销）。
+ * [OUTPUT]: 单行菜单分开显示订阅设置、来源链接和退订。批量操作互斥，按操作显示进度。搜索变更撤销确认。仅成功项计入撤销，失败项保留勾选。exports SubscriptionManager 跨模态订阅整理台（搜索、模态/平台/状态筛选、多维排序、整行勾选、全选/反选、就近结果反馈、批量移组/新建分组/标已读/静默/确认退订与一键撤销）。
  * [POS]: 供 FeedGroupDialog（弹出工作台）与 SettingsFeedsSection（设置内嵌）共同复用的核心批量整理组件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -428,7 +428,7 @@ export function SubscriptionManager(props: SubscriptionManagerProps) {
   function openRowMore(r: UnifiedSubRow) {
     void Menu.popup([
       {
-        label: "改名",
+        label: "改名", symbol: "pencil",
         onSelect: () => {
           if (r.kind === "obsidian" && r.rawObsidian) showFolderDialog(r.rawObsidian);
           else {
@@ -439,24 +439,25 @@ export function SubscriptionManager(props: SubscriptionManagerProps) {
         },
       },
       ...(r.kind === "qiaomu" && r.originalName && r.originalName !== r.title
-        ? [{ label: "恢复原名", onSelect: () => void updateQiaomuSourceMeta(r.id, { name: "" }) }]
+        ? [{ label: "恢复原名", symbol: "arrow.uturn.backward", onSelect: () => void updateQiaomuSourceMeta(r.id, { name: "" }) }]
         : []),
-      { label: "立即刷新", onSelect: () => void refreshRow(r) },
+      { label: "立即刷新", symbol: "arrow.clockwise", onSelect: () => void refreshRow(r) },
       ...(r.kind === "social"
-        ? [{ label: r.isMuted ? "恢复未读红点" : "静默（不计未读）", onSelect: () => void toggleMuteSocialFeed(r.id) }]
+        ? [{ label: r.isMuted ? "恢复未读红点" : "静默（不计未读）", symbol: r.isMuted ? "bell" : "bell.slash", onSelect: () => void toggleMuteSocialFeed(r.id) }]
         : []),
       ...(r.url.startsWith("http")
         ? [
-            { label: "在浏览器打开主页", onSelect: () => void openUrl(r.url) },
+            { type: "separator" as const },
+            { label: "在浏览器打开主页", symbol: "safari", onSelect: () => void openUrl(r.url) },
             {
-              label: "复制源链接",
+              label: "复制源链接", symbol: "link",
               onSelect: () => void Clipboard.write({ text: r.url }).then(() => notify("已复制链接")),
             },
           ]
         : []),
       { type: "separator" },
       {
-        label: "取消订阅…",
+        label: "取消订阅…", symbol: "trash",
         onSelect: () => {
           if (r.kind === "obsidian" && r.rawObsidian) showFolderDialog(r.rawObsidian, true);
           else {

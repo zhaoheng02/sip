@@ -1,9 +1,11 @@
 /**
- * [INPUT]: 导入成功时按书籍下标定位。两个书架提供完整书目、筛选后的行和打开动作。NSH List 提供偏移。
+ * [INPUT]: bookFields 在本机按书名和作者筛选。普通检索保留简繁与别名。导入成功时按书籍下标定位。两个书架提供完整书目、筛选后的行和打开动作。NSH List 提供偏移。
  * [OUTPUT]: 各书源分别记住搜索、书摘与首行。首帧按书籍下标定位。重排列时保留首行的相对偏移。
  * [POS]: 同一窗口中的书架往返。只记录标识与位置，不持有虚拟列表或书籍详情。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { fieldFilter } from "../utils/bookFields";
+import { bookKey, bookMatcher } from "../utils/bookSearch";
 import { cleanup, computed, effect, signal, type ListRef } from "nsh";
 
 export type ShelfSource = "local" | "weread";
@@ -50,22 +52,23 @@ export function updateQuery(shelf: Shelf, text: string) {
 }
 
 // 有查询时才构造索引。翻页、切换视图和续读不扫描每一本书的标题。
-export function createBookFilter<T extends object>(
+export function createBookFilter<T extends { title:string; author?:string }>(
   source: () => T[], query: () => string, describe: (book: T) => string,
 ) {
   const cache = new WeakMap<T, string>();
   return computed(() => {
     const q = query().trim().toLowerCase();
     if (!q) return source();
-    const tokens = q.split(/\s+/);
+    const fields = fieldFilter(q);
+    if (fields) return source().filter(b => fields({ title:b.title,author:b.author || "",text:describe(b) }));
+    const matches = bookMatcher(q);
     return source().filter(book => {
       let text = cache.get(book);
       if (text === undefined) {
-        text = describe(book).toLowerCase();
+        text = bookKey(describe(book));
         cache.set(book, text);
       }
-      for (const token of tokens) if (!text.includes(token)) return false;
-      return true;
+      return matches(text);
     });
   });
 }

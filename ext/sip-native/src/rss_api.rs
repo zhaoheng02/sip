@@ -1,13 +1,14 @@
 /**
- * [INPUT]: html_escape 解码去标签后的文本。article_media 解析附件、视频与响应式图片。wechat_mp 统一公众号链接。rss_xml 仅在标准解析失败时修复常见排版实体与未转义的 &。预览、订阅、刷新和简报共用 FeedBuffer，上限与入库一致。depends on reqwest::Client, roxmltree, sha2, regex, rss_db::{PersonalFeed, QiaomuSource, RssArticle}
- * [OUTPUT]: RSS 和 Atom 保留独立条目编号、音频和首个可用视频。精选目录同步仅写源信息，未读数由路由在文章入库后查询。全文提取保留视频和封面。已读写入由 router 决定。exports Qiaomu RSS public API fetchers, RSS/Atom XML parser, and OPML 2.0 importer/exporter
- * [POS]: 订阅和预览共用解析边界。仅对已知 XML 杂质做一次容错。RSS 预览只回填本机有效收藏，写入交给 rss_bookmarks。
+ * [INPUT]: article_media::web_url 校验精选单集的音频地址。html_escape 解码去标签后的文本。article_media 解析附件、视频与响应式图片。wechat_mp 统一公众号链接。rss_xml 仅在标准解析失败时修复常见排版实体与未转义的 &。预览、订阅、刷新和简报共用 FeedBuffer，上限与入库一致。depends on reqwest::Client, roxmltree, sha2, regex, rss_db::{PersonalFeed, QiaomuSource, RssArticle}
+ * [OUTPUT]: 精选列表和单篇详情兼容音频对象与旧版直链。RSS、Atom 和 JSON Feed 1.0/1.1 保留独立条目编号、音频和首个可用视频。精选目录同步仅写源信息，未读数由路由在文章入库后查询。全文提取保留视频和封面。已读写入由 router 决定。exports Qiaomu RSS public API fetchers, RSS/Atom/JSON Feed parser, OpmlImportReport, bounded batch refresh, and OPML 2.0/URL-list importer/exporter
+ * [POS]: 刷新全部时 8 路并行、同域名最多两路，公众号保持串行。未变化的订阅跳过下载或解析。订阅和预览共用解析边界。仅对已知 XML 杂质做一次容错。RSS 预览只回填本机有效收藏，写入交给 rss_bookmarks。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-use crate::rss_db::{default_qiaomu_subscribed, PersonalFeed, QiaomuSource, RssArticle, FEATURED_WECHAT_IDS};
+use crate::rss_db::{default_qiaomu_subscribed, FeedHttpCache, PersonalFeed, QiaomuSource, RssArticle, FEATURED_WECHAT_IDS};
 use crate::state::SipState;
 use crate::rss_xml::{FeedBuffer, ITEM_LIMIT};
 use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -176,6 +177,14 @@ fn merge_feed_content_and_description(
     }
 }
 
+fn qiaomu_audio_url(entry: &Value) -> Option<String> {
+    [entry.pointer("/audio/url"), entry.get("audio"), entry.get("audioUrl")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(|url| crate::article_media::web_url(None, url))
+}
+
 fn parse_qiaomu_entry(v: &Value, source_names: &std::collections::HashMap<String, String>) -> Option<RssArticle> {
     let id = v.get("id")?.as_str()?.to_string();
     let source_id = v
@@ -224,12 +233,7 @@ fn parse_qiaomu_entry(v: &Value, source_names: &std::collections::HashMap<String
         .and_then(Value::as_str)
         .filter(|s| s.starts_with("http"))
         .map(String::from);
-    let audio_url = v
-        .get("audio")
-        .and_then(Value::as_str)
-        .or_else(|| v.get("audioUrl").and_then(Value::as_str))
-        .filter(|s| s.starts_with("http"))
-        .map(String::from);
+    let audio_url = qiaomu_audio_url(v);
     let video_url = v
         .get("videoUrl")
         .and_then(Value::as_str)
@@ -550,11 +554,15 @@ pub async fn fetch_qiaomu_article_detail(state: &SipState, article_id: &str) -> 
                             .filter(|s| !s.is_empty())
                             .map(String::from);
                     }
-                    // Ensure entry exists in DB if opened directly
-                    if state.rss_db.lock().get_article(article_id)?.is_none() {
-                        let map = std::collections::HashMap::new();
-                        if let Some(parsed) = parse_qiaomu_entry(entry, &map) {
-                            state.rss_db.lock().upsert_articles(&[parsed])?;
+                    // 直接打开时补建条目。旧缓存只补同一单集缺失的音频。
+                    let mut db = state.rss_db.lock();
+                    if db.get_article(article_id)?.is_none() {
+                        if let Some(parsed) = parse_qiaomu_entry(entry, &Default::default()) {
+                            db.upsert_articles(&[parsed])?;
+                        }
+                    } else if entry.get("id").and_then(Value::as_str) == Some(article_id) {
+                        if let Some(url) = qiaomu_audio_url(entry) {
+                            db.backfill_qiaomu_audio(article_id, &url)?;
                         }
                     }
                 }
@@ -621,7 +629,172 @@ pub async fn fetch_qiaomu_article_detail(state: &SipState, article_id: &str) -> 
     }
 }
 
-/// Parses RSS 2.0, Atom 1.0, or RSS 1.0/RDF XML into feed metadata and normalized articles.
+fn plain_text_to_html(text: &str) -> String {
+    text.split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let escaped = html_escape::encode_text(p).replace('\n', "<br/>");
+            format!("<p>{escaped}</p>")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Parses JSON Feed v1.0 / v1.1 into feed metadata and normalized articles.
+fn parse_json_feed(
+    feed_id: &str,
+    feed_url: &str,
+    fallback_title: &str,
+    json_text: &str,
+) -> Result<(String, Option<String>, Vec<RssArticle>)> {
+    let val: Value =
+        serde_json::from_str(json_text).map_err(|e| anyhow!("JSON Feed 解析失败：{e}"))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| anyhow!("不是有效的 JSON Feed"))?;
+    let version = obj
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !version.starts_with("https://jsonfeed.org/version/")
+        && !version.starts_with("http://jsonfeed.org/version/")
+    {
+        return Err(anyhow!("不是有效的 JSON Feed"));
+    }
+
+    let str_non_empty = |v: &Value, key: &str| -> Option<String> {
+        v.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let http_url = |v: &Value, key: &str| -> Option<String> {
+        str_non_empty(v, key)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+    };
+
+    let feed_title = str_non_empty(&val, "title").unwrap_or_else(|| fallback_title.to_string());
+    let site_url = str_non_empty(&val, "home_page_url");
+    let mut articles = Vec::new();
+
+    if let Some(items) = obj.get("items").and_then(Value::as_array) {
+        for item in items.iter().take(ITEM_LIMIT) {
+            let link_raw = str_non_empty(item, "url")
+                .or_else(|| str_non_empty(item, "external_url"))
+                .unwrap_or_default();
+            let link = crate::wechat_mp::canonicalize_wechat_article_url(&link_raw);
+
+            let content_raw = str_non_empty(item, "content_html");
+            let content_text = str_non_empty(item, "content_text");
+            let summary_raw = str_non_empty(item, "summary");
+
+            let title = str_non_empty(item, "title")
+                .or_else(|| {
+                    summary_raw
+                        .as_deref()
+                        .or(content_text.as_deref())
+                        .and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty()))
+                        .map(|l| l.chars().take(80).collect::<String>())
+                })
+                .unwrap_or_else(|| "无标题".to_string());
+
+            let raw_guid = match item.get("id") {
+                Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+                Some(Value::Number(n)) => n.to_string(),
+                _ => {
+                    if !link.is_empty() {
+                        link.clone()
+                    } else {
+                        title.clone()
+                    }
+                }
+            };
+            let guid = crate::wechat_mp::canonicalize_wechat_article_url(&raw_guid);
+
+            let published = str_non_empty(item, "date_published")
+                .or_else(|| str_non_empty(item, "date_modified"));
+            let published_ts = parse_timestamp_ms(published.as_deref());
+
+            let content_html = content_raw
+                .or_else(|| content_text.as_deref().map(plain_text_to_html))
+                .map(|s| s.chars().take(100_000).collect::<String>());
+            let summary = summary_raw
+                .as_deref()
+                .or(content_html.as_deref())
+                .map(|s| strip_html_summary(s, 220))
+                .unwrap_or_default();
+
+            let mut audio_url: Option<String> = None;
+            let mut video_url: Option<String> = None;
+            let mut attachment_image: Option<String> = None;
+            if let Some(atts) = item.get("attachments").and_then(Value::as_array) {
+                for att in atts {
+                    let Some(url) = http_url(att, "url") else {
+                        continue;
+                    };
+                    let mime = att
+                        .get("mime_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if audio_url.is_none() && mime.starts_with("audio/") {
+                        audio_url = Some(url);
+                    } else if video_url.is_none() && mime.starts_with("video/") {
+                        video_url = Some(url);
+                    } else if attachment_image.is_none() && mime.starts_with("image/") {
+                        attachment_image = Some(url);
+                    }
+                }
+            }
+
+            let image = http_url(item, "image")
+                .or_else(|| http_url(item, "banner_image"))
+                .or_else(|| content_html.as_deref().and_then(extract_first_image))
+                .or(attachment_image);
+
+            let id = format!("local:{}", sha256_short(&format!("{feed_url}|{guid}")));
+            articles.push(RssArticle {
+                id,
+                source_id: feed_id.to_string(),
+                source_name: feed_title.clone(),
+                origin: "personal".to_string(),
+                title,
+                title_zh: None,
+                summary,
+                link,
+                image,
+                audio_url,
+                video_url,
+                published,
+                published_ts,
+                content_html,
+                rewrite_title: None,
+                rewrite_body: None,
+                translation_md: None,
+                is_read: false,
+                is_bookmarked: false,
+                has_rewrite: false,
+                has_translation: false,
+                local_path: None,
+                labels: Vec::new(),
+                doc_note: None,
+                triage_status: String::new(),
+                reading_minutes: 0,
+                highlight_count: 0,
+                social_meta_json: None,
+            });
+        }
+    }
+
+    Ok((feed_title, site_url, articles))
+}
+
+/// Parses RSS 2.0, Atom 1.0, RSS 1.0/RDF XML, or JSON Feed 1.0/1.1 into feed metadata and normalized articles.
 pub fn parse_feed_xml(
     feed_id: &str,
     feed_url: &str,
@@ -629,6 +802,9 @@ pub fn parse_feed_xml(
     xml_text: &str,
 ) -> Result<(String, Option<String>, Vec<RssArticle>)> {
     let trimmed = xml_text.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with('{') {
+        return parse_json_feed(feed_id, feed_url, fallback_title, trimmed);
+    }
     // 正常订阅直接借用原文。首次失败后，仅对明确的排版与格式问题重试一次。
     let retry;
     let (cleaned, doc) = match roxmltree::Document::parse(trimmed) {
@@ -883,7 +1059,7 @@ fn discover_feed_url_from_html(base_url: &str, html: &str) -> Option<String> {
         r#"(?is)<link\b[^>]*rel=["'][^"']*alternate[^"']*["'][^>]*>"#,
     )
     .ok()?;
-    let type_re = Regex::new(r#"(?i)type=["']application/(?:rss|atom)\+xml["']"#).ok()?;
+    let type_re = Regex::new(r#"(?i)type=["']application/(?:rss\+xml|atom\+xml|feed\+json)["']"#).ok()?;
     let href_re = Regex::new(r#"(?i)href=["']([^"']+)["']"#).ok()?;
     let base = reqwest::Url::parse(base_url).ok()?;
     for m in re.find_iter(html) {
@@ -899,19 +1075,140 @@ fn discover_feed_url_from_html(base_url: &str, html: &str) -> Option<String> {
     None
 }
 
+const FEED_ACCEPT: &str =
+    "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9, */*;q=0.8";
+const FEED_LANG: &str = "zh-CN,zh;q=0.9,en;q=0.8";
+
+pub(crate) fn is_bestblogs_wechat_feed_url(url: &str) -> bool {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|host| {
+            matches!(
+                host.trim_end_matches('.'),
+                "wechat2rss.bestblogs.dev" | "wechat2rss.xlab.app"
+            )
+        })
+}
+
+fn normalize_wechat_group(url: &str, group_name: Option<&str>) -> String {
+    let trimmed = group_name.unwrap_or("").trim();
+    if is_bestblogs_wechat_feed_url(url)
+        && (trimmed.is_empty()
+            || matches!(
+                trimmed,
+                "BestBlogs 精选公众号" | "精选公众号 · BestBlogs" | "BestBlogs 公开 RSS"
+            ))
+    {
+        "微信公众号".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn feed_status_error(status: reqwest::StatusCode) -> anyhow::Error {
+    let code = status.as_u16();
+    match code {
+        403 | 429 => anyhow!("订阅源暂时拒绝访问（{code}），请稍后再试"),
+        404 | 410 => anyhow!("订阅源地址已失效（{code}）"),
+        500..=599 => anyhow!("订阅源服务暂时不可用（{code}），请稍后再试"),
+        _ => anyhow!("无法读取订阅源（HTTP {code}），请稍后再试"),
+    }
+}
+
+async fn send_feed_get(
+    state: &SipState,
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<reqwest::Response> {
+    let build_req = |client: reqwest::Client| {
+        let mut req = client
+            .get(url)
+            .header("Accept", FEED_ACCEPT)
+            .header("Accept-Language", FEED_LANG);
+        if let Some(tag) = etag.filter(|s| !s.is_empty()) {
+            req = req.header("If-None-Match", tag);
+        }
+        if let Some(lm) = last_modified.filter(|s| !s.is_empty()) {
+            req = req.header("If-Modified-Since", lm);
+        }
+        req
+    };
+    let mut last_err = anyhow!("无法读取订阅源，请稍后再试");
+    for attempt in 0..2 {
+        let res = match build_req(state.http()).send().await {
+            Ok(r) => Ok(r),
+            Err(e) if crate::http_client::is_proxy_refused(&e) => {
+                crate::http_client::invalidate();
+                build_req(crate::http_client::direct_client()).send().await
+            }
+            Err(e) => Err(e),
+        };
+        match res {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                if attempt == 0 && matches!(code, 408 | 429 | 500..=599) {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    continue;
+                }
+                return Ok(resp);
+            }
+            Err(e) => {
+                let retryable = attempt == 0 && crate::http_client::is_retryable_error(&e);
+                last_err = anyhow!("{}", crate::http_client::classify_feed_error(&e));
+                if retryable {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    Err(last_err)
+}
+
 pub(crate) async fn fetch_feed_text(state: &SipState, url: &str) -> Result<String> {
-    let resp = state
-        .http()
-        .get(url)
-        .header(
-            "Accept",
-            "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-        )
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(reqwest::Error::without_url)?;
+    let resp = send_feed_get(state, url, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(feed_status_error(resp.status()));
+    }
     read_feed_response(resp).await
+}
+
+/// 解析规则变化后须改动此值，让未变化的订阅重新解析一次。
+const FEED_PARSER_REVISION: &str = concat!(env!("CARGO_PKG_VERSION"), "+1");
+
+enum FeedFetch {
+    Unchanged(i64),
+    Body(String, FeedHttpCache),
+}
+
+/// 已知内容未变时跳过下载或解析。没有校验头的服务器按正文摘要判断。
+async fn fetch_feed_if_changed(state: &SipState, url: &str, known: Option<&FeedHttpCache>) -> Result<FeedFetch> {
+    let resp = send_feed_get(
+        state,
+        url,
+        known.map(|k| k.etag.as_str()),
+        known.map(|k| k.last_modified.as_str()),
+    )
+    .await?;
+    if let Some(known) = known.filter(|_| resp.status() == reqwest::StatusCode::NOT_MODIFIED) {
+        return Ok(FeedFetch::Unchanged(known.item_count));
+    }
+    if !resp.status().is_success() {
+        return Err(feed_status_error(resp.status()));
+    }
+    let header = |name: &str| {
+        resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string()
+    };
+    let (etag, last_modified) = (header("etag"), header("last-modified"));
+    let body = read_feed_response(resp).await?;
+    let body_hash = hex::encode(Sha256::digest(body.as_bytes()));
+    if let Some(known) = known.filter(|k| k.body_hash == body_hash) {
+        return Ok(FeedFetch::Unchanged(known.item_count));
+    }
+    Ok(FeedFetch::Body(body, FeedHttpCache { etag, last_modified, body_hash, item_count: 0 }))
 }
 
 pub(crate) async fn read_feed_response(mut resp: reqwest::Response) -> Result<String> {
@@ -935,7 +1232,7 @@ async fn fetch_subscription(state: &SipState, url: &str) -> Result<(String, Stri
     }
     let addr = discover_feed_url_from_html(url, &body)
         .filter(|s| s != url && (s.starts_with("http://") || s.starts_with("https://")))
-        .ok_or_else(|| anyhow!("该网页没有提供 RSS 或 Atom 地址，请粘贴订阅链接"))?;
+        .ok_or_else(|| anyhow!("该网页没有提供 RSS、Atom 或 JSON Feed 地址，请粘贴订阅链接"))?;
     let feed = fetch_feed_text(state, &addr).await?;
     Ok((addr, feed))
 }
@@ -988,18 +1285,23 @@ pub async fn subscribe_personal_feed(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .unwrap_or(parsed_title);
+    let is_wechat_rss = is_bestblogs_wechat_feed_url(&feed_url);
     let now = chrono::Utc::now().timestamp_millis();
     let feed = PersonalFeed {
         id: feed_id.clone(),
         title: final_title,
+        group_name: normalize_wechat_group(&feed_url, group_name),
         url: feed_url,
-        group_name: group_name.unwrap_or("").trim().to_string(),
         site_url,
         updated_at: now,
         last_error: None,
         unread_count: articles.len() as i64,
         feed_kind: "rss".to_string(),
-        platform: String::new(),
+        platform: if is_wechat_rss {
+            "wechat".to_string()
+        } else {
+            String::new()
+        },
         handle: String::new(),
         avatar_url: None,
         created_at: now,
@@ -1024,10 +1326,26 @@ pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<(u
     if crate::wechat_mp::is_wechat_mp_feed_url(&feed.url) {
         return crate::wechat_mp::refresh_wechat_feed(state, &feed).await;
     }
-    let fetched = fetch_feed_text(state, &feed.url).await
-        .and_then(|text| parse_feed_xml(&feed.id, &feed.url, &feed.title, &text));
-    let articles = match fetched {
-        Ok((_, _, articles)) => articles,
+    if crate::plugins::is_plugin_feed_url(&feed.url) {
+        return crate::plugins::refresh_plugin_feed(state, &feed);
+    }
+    // 文章已被清空的订阅须完整拉取，不能沿用旧的校验信息。
+    let known = if feed.article_count > 0 {
+        state.rss_read().feed_http_cache(&feed.id, &feed.url, FEED_PARSER_REVISION)?
+    } else {
+        None
+    };
+    let fetched = match fetch_feed_if_changed(state, &feed.url, known.as_ref()).await {
+        Ok(FeedFetch::Unchanged(count)) => {
+            state.rss_db.lock().set_personal_feed_error(&feed.id, None)?;
+            return Ok((count as usize, 0));
+        }
+        Ok(FeedFetch::Body(text, cache)) => parse_feed_xml(&feed.id, &feed.url, &feed.title, &text)
+            .map(|(_, _, articles)| (articles, cache)),
+        Err(e) => Err(e),
+    };
+    let (articles, mut cache) = match fetched {
+        Ok(found) => found,
         Err(e) => {
             let msg = e.to_string();
             let _ = state.rss_db.lock().set_personal_feed_error(&feed.id, Some(&msg));
@@ -1036,6 +1354,9 @@ pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<(u
     };
     let mut db = state.rss_db.lock();
     let added = db.upsert_articles(&articles)?;
+    // 入库成功后才保存校验信息。中途失败时下次仍会完整拉取。
+    cache.item_count = articles.len() as i64;
+    db.save_feed_http_cache(&feed.id, &feed.url, FEED_PARSER_REVISION, &cache)?;
     db.set_personal_feed_error(&feed.id, None)?;
     Ok((articles.len(), added))
 }
@@ -1048,25 +1369,96 @@ pub async fn refresh_all_personal_feeds(state: &SipState) -> Result<(usize, usiz
         .into_iter()
         .filter(|f| f.feed_kind != "social")
         .collect();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let has_dajiala = crate::wechat_mp::get_dajiala_credentials(state).is_some();
+    let (wechat, web): (Vec<_>, Vec<_>) = feeds
+        .into_iter()
+        .partition(|f| crate::wechat_mp::is_wechat_mp_feed_url(&f.url));
+    // Protect paid Dajiala balance during bulk "refresh all": skip wechat-mp:// feeds refreshed < 4h ago
+    let wechat: Vec<String> = wechat
+        .into_iter()
+        .filter(|f| !has_dajiala || now_ms.saturating_sub(f.updated_at) >= 4 * 3600 * 1000)
+        .map(|f| f.id)
+        .collect();
+    let lanes = Mutex::new(refresh_lanes(web.into_iter().map(|f| (f.id, f.url))));
+    let totals = Mutex::new((0usize, 0usize, 0usize));
+    let run = |ids: Vec<String>| async {
+        for id in ids {
+            if let Ok((n, added)) = refresh_personal_feed(state, &id).await {
+                let mut t = totals.lock();
+                *t = (t.0 + 1, t.1 + n, t.2 + added);
+            }
+        }
+    };
+    let worker = || async {
+        loop {
+            let Some(ids) = lanes.lock().pop() else { break };
+            run(ids).await;
+        }
+    };
+    // 网页订阅 8 路并行，失效的源只占用自己的一路。公众号保持串行。
+    tokio::join!(
+        worker(), worker(), worker(), worker(), worker(), worker(), worker(), worker(),
+        run(wechat),
+    );
+    let done = *totals.lock();
+    Ok(done)
+}
+
+/// 按域名分组，每个域名最多两路，避免同时请求同一台服务器。最长的一路排在末尾，最先取出。
+fn refresh_lanes(feeds: impl Iterator<Item = (String, String)>) -> Vec<Vec<String>> {
+    let mut hosts: std::collections::BTreeMap<String, [Vec<String>; 2]> = Default::default();
+    for (id, url) in feeds {
+        let host = reqwest::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+            .unwrap_or_default();
+        let pair = hosts.entry(host).or_default();
+        let lane = usize::from(pair[1].len() < pair[0].len());
+        pair[lane].push(id);
+    }
+    let mut lanes: Vec<_> = hosts.into_values().flatten().filter(|lane| !lane.is_empty()).collect();
+    lanes.sort_by_key(Vec::len);
+    lanes
+}
+
+pub async fn refresh_personal_feed_ids(
+    state: &std::sync::Arc<SipState>,
+    feed_ids: &[String],
+) -> (usize, usize, usize) {
+    let mut seen = std::collections::HashSet::new();
+    let unique_ids: Vec<String> = feed_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && seen.insert(s.to_string()))
+        .map(String::from)
+        .collect();
+    if unique_ids.is_empty() {
+        return (0, 0, 0);
+    }
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(5));
+    let mut handles = tokio::task::JoinSet::new();
+    for fid in unique_ids {
+        let st = std::sync::Arc::clone(state);
+        let permit_sem = sem.clone();
+        handles.spawn(async move {
+            let Ok(_permit) = permit_sem.acquire_owned().await else {
+                return None;
+            };
+            refresh_personal_feed(&st, &fid).await.ok()
+        });
+    }
     let mut ok = 0usize;
     let mut total_items = 0usize;
     let mut total_added = 0usize;
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    for feed in feeds {
-        // Protect paid Dajiala balance during bulk "refresh all": skip wechat-mp:// feeds refreshed < 4h ago
-        if crate::wechat_mp::is_wechat_mp_feed_url(&feed.url)
-            && crate::wechat_mp::get_dajiala_credentials(state).is_some()
-            && now_ms.saturating_sub(feed.updated_at) < 4 * 3600 * 1000
-        {
-            continue;
-        }
-        if let Ok((n, added)) = refresh_personal_feed(state, &feed.id).await {
+    while let Some(res) = handles.join_next().await {
+        if let Ok(Some((n, added))) = res {
             ok += 1;
             total_items += n;
             total_added += added;
         }
     }
-    Ok((ok, total_items, total_added))
+    (ok, total_items, total_added)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1080,66 +1472,167 @@ pub struct OpmlEntry {
     pub site_url: Option<String>,
 }
 
-pub fn parse_opml(xml: &str) -> Result<Vec<OpmlEntry>> {
-    let doc = roxmltree::Document::parse(xml).map_err(|e| anyhow!("OPML 解析失败：{e}"))?;
-    let mut out = Vec::new();
-    fn walk(node: roxmltree::Node, group_path: &[String], out: &mut Vec<OpmlEntry>) {
-        for child in node.children().filter(|c| c.is_element()) {
-            if child.tag_name().name().eq_ignore_ascii_case("outline") {
-                if let Some(url) = child
-                    .attribute("xmlUrl")
-                    .or_else(|| child.attribute("xmlurl"))
-                    .map(str::trim)
-                    .filter(|s| s.starts_with("http"))
-                {
-                    let title = child
-                        .attribute("title")
-                        .or_else(|| child.attribute("text"))
-                        .unwrap_or(url)
-                        .trim()
-                        .to_string();
-                    let site_url = child
-                        .attribute("htmlUrl")
-                        .or_else(|| child.attribute("htmlurl"))
-                        .map(String::from);
-                    let (parent_group, group_name) = if group_path.len() >= 2 {
-                        (Some(group_path[0].clone()), group_path[1..].join(" / "))
-                    } else if group_path.len() == 1 {
-                        (None, group_path[0].clone())
-                    } else {
-                        (None, String::new())
-                    };
-                    out.push(OpmlEntry {
-                        title,
-                        url: url.to_string(),
-                        group_name,
-                        parent_group,
-                        site_url,
-                    });
-                } else {
-                    let label = child
-                        .attribute("title")
-                        .or_else(|| child.attribute("text"))
-                        .unwrap_or("")
-                        .trim();
-                    let mut next = group_path.to_vec();
-                    if !label.is_empty() {
-                        next.push(label.to_string());
-                    }
-                    walk(child, &next, out);
-                }
-            } else {
-                walk(child, group_path, out);
-            }
-        }
-    }
-    walk(doc.root_element(), &[], &mut out);
-    Ok(out)
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpmlImportReport {
+    pub added: usize,
+    pub skipped: usize,
+    pub total: usize,
+    pub added_feed_ids: Vec<String>,
 }
 
-pub fn import_opml_into_db(state: &SipState, xml: &str) -> Result<usize> {
+fn parse_plain_feed_list(text: &str) -> Vec<OpmlEntry> {
+    let md_re = Regex::new(r#"\[([^\]]+)\]\((https?://[^\s)]+)\)"#).ok();
+    let url_re = Regex::new(r#"https?://[^\s<>'")\],;]+"#).ok();
+    let mut out = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        if let Some(cap) = md_re.as_ref().and_then(|re| re.captures(line)) {
+            let title = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let url = cap
+                .get(2)
+                .map(|m| m.as_str().trim_end_matches([')', '>', ',', ';', '.']))
+                .unwrap_or("");
+            if !url.is_empty() {
+                out.push(OpmlEntry {
+                    title: if title.is_empty() { url.to_string() } else { title.to_string() },
+                    url: url.to_string(),
+                    group_name: String::new(),
+                    parent_group: None,
+                    site_url: None,
+                });
+                continue;
+            }
+        }
+        let Some(m) = url_re.as_ref().and_then(|re| re.find(line)) else {
+            continue;
+        };
+        let url = m.as_str().trim_end_matches([')', '>', ',', ';']);
+        let before = line[..m.start()].trim().trim_end_matches(['|', '\t', ',', ':', '-', '—']).trim();
+        let after = line[m.end()..].trim().trim_start_matches(['|', '\t', ',', ':', '-', '—']).trim();
+        let title = if !before.is_empty() {
+            before.to_string()
+        } else if !after.is_empty() {
+            after.to_string()
+        } else {
+            url.to_string()
+        };
+        out.push(OpmlEntry {
+            title,
+            url: url.to_string(),
+            group_name: String::new(),
+            parent_group: None,
+            site_url: None,
+        });
+    }
+    out
+}
+
+pub fn parse_opml(xml: &str) -> Result<Vec<OpmlEntry>> {
+    let trimmed = xml.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.is_empty() {
+        return Err(anyhow!("文件内容为空"));
+    }
+
+    let retry;
+    let parsed_doc = if trimmed.starts_with('<') {
+        match roxmltree::Document::parse(trimmed) {
+            Ok(doc) => Some(doc),
+            Err(_) => {
+                if let Some(cleaned) = crate::rss_xml::clean_feed_noise(trimmed) {
+                    retry = cleaned;
+                    roxmltree::Document::parse(&retry).ok()
+                } else {
+                    None
+                }
+            }
+        }
+    } else {
+        None
+    };
+
+    if let Some(doc) = parsed_doc {
+        let mut out = Vec::new();
+        fn walk(node: roxmltree::Node, group_path: &[String], out: &mut Vec<OpmlEntry>) {
+            for child in node.children().filter(|c| c.is_element()) {
+                if child.tag_name().name().eq_ignore_ascii_case("outline") {
+                    let has_child_outlines = child
+                        .children()
+                        .any(|c| c.is_element() && c.tag_name().name().eq_ignore_ascii_case("outline"));
+                    let feed_url = child
+                        .attribute("xmlUrl")
+                        .or_else(|| child.attribute("xmlurl"))
+                        .or_else(|| child.attribute("xml_url"))
+                        .or_else(|| if !has_child_outlines { child.attribute("url") } else { None })
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+                    if let Some(url) = feed_url {
+                        let title = child
+                            .attribute("title")
+                            .or_else(|| child.attribute("text"))
+                            .unwrap_or(url)
+                            .trim()
+                            .to_string();
+                        let site_url = child
+                            .attribute("htmlUrl")
+                            .or_else(|| child.attribute("htmlurl"))
+                            .map(String::from);
+                        let (parent_group, group_name) = if group_path.len() >= 2 {
+                            (Some(group_path[0].clone()), group_path[1..].join(" / "))
+                        } else if group_path.len() == 1 {
+                            (None, group_path[0].clone())
+                        } else {
+                            (None, String::new())
+                        };
+                        out.push(OpmlEntry {
+                            title,
+                            url: url.to_string(),
+                            group_name,
+                            parent_group,
+                            site_url,
+                        });
+                    } else {
+                        let label = child
+                            .attribute("title")
+                            .or_else(|| child.attribute("text"))
+                            .unwrap_or("")
+                            .trim();
+                        let mut next = group_path.to_vec();
+                        if !label.is_empty() {
+                            next.push(label.to_string());
+                        }
+                        walk(child, &next, out);
+                    }
+                } else {
+                    walk(child, group_path, out);
+                }
+            }
+        }
+        walk(doc.root_element(), &[], &mut out);
+        if !out.is_empty() || trimmed.to_ascii_lowercase().contains("<opml") {
+            return Ok(out);
+        }
+        let plain = parse_plain_feed_list(trimmed);
+        if !plain.is_empty() {
+            return Ok(plain);
+        }
+        return Ok(out);
+    }
+
+    let plain = parse_plain_feed_list(trimmed);
+    if !plain.is_empty() {
+        return Ok(plain);
+    }
+    Err(anyhow!("OPML 或订阅列表解析失败，请确认文件内容有效"))
+}
+
+pub fn import_opml_detailed(state: &SipState, xml: &str) -> Result<OpmlImportReport> {
     let entries = parse_opml(xml)?;
-    let existing: std::collections::HashSet<String> = state
+    let total = entries.len();
+    let mut existing: std::collections::HashSet<String> = state
         .rss_db
         .lock()
         .list_personal_feeds()?
@@ -1149,8 +1642,12 @@ pub fn import_opml_into_db(state: &SipState, xml: &str) -> Result<usize> {
     let now = chrono::Utc::now().timestamp_millis();
     let db = state.rss_db.lock();
     let mut added = 0usize;
+    let mut skipped = 0usize;
+    let mut added_feed_ids = Vec::new();
     for e in entries {
-        if existing.contains(&e.url.trim().to_lowercase()) {
+        let key = e.url.trim().to_lowercase();
+        if !existing.insert(key.clone()) {
+            skipped += 1;
             continue;
         }
         let effective_group = if let Some(parent) = e.parent_group.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1178,8 +1675,9 @@ pub fn import_opml_into_db(state: &SipState, xml: &str) -> Result<usize> {
         } else {
             e.group_name
         };
+        let feed_id = format!("feed:{}", sha256_short(&key));
         let feed = PersonalFeed {
-            id: format!("feed:{}", sha256_short(&e.url.to_lowercase())),
+            id: feed_id.clone(),
             title: e.title,
             url: e.url,
             group_name: effective_group,
@@ -1197,13 +1695,23 @@ pub fn import_opml_into_db(state: &SipState, xml: &str) -> Result<usize> {
         };
         if db.upsert_personal_feed(&feed).is_ok() {
             added += 1;
+            added_feed_ids.push(feed_id);
         }
     }
-    Ok(added)
+    Ok(OpmlImportReport {
+        added,
+        skipped,
+        total,
+        added_feed_ids,
+    })
 }
 
-pub fn export_opml_from_db(state: &SipState) -> Result<String> {
-    let (feeds, folders, parents) = {
+pub fn import_opml_into_db(state: &SipState, xml: &str) -> Result<usize> {
+    Ok(import_opml_detailed(state, xml)?.added)
+}
+
+pub fn export_opml_with_count(state: &SipState) -> Result<(String, usize)> {
+    let (all_feeds, folders, parents) = {
         let db = state.rss_db.lock();
         (
             db.list_personal_feeds()?,
@@ -1211,6 +1719,14 @@ pub fn export_opml_from_db(state: &SipState) -> Result<String> {
             db.get_feed_folder_parents(),
         )
     };
+    let feeds: Vec<PersonalFeed> = all_feeds
+        .into_iter()
+        .filter(|f| {
+            let u = f.url.trim();
+            u.starts_with("http://") || u.starts_with("https://")
+        })
+        .collect();
+    let feed_count = feeds.len();
     let esc = |s: &str| {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -1306,12 +1822,128 @@ pub fn export_opml_from_db(state: &SipState) -> Result<String> {
         write_feed(&mut xml, "    ", f);
     }
     xml.push_str("  </body>\n</opml>\n");
-    Ok(xml)
+    Ok((xml, feed_count))
+}
+
+pub fn export_opml_from_db(state: &SipState) -> Result<String> {
+    Ok(export_opml_with_count(state)?.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qiaomu_podcast_audio_accepts_object_and_legacy_links() {
+        let url = "https://example.org/lex-507.mp3";
+        for entry in [
+            serde_json::json!({"id":"lex", "audio":{"url":url, "type":"audio/mpeg"}}),
+            serde_json::json!({"id":"lex", "audio":url}),
+            serde_json::json!({"id":"lex", "audio":{"url":"file:///bad"}, "audioUrl":url}),
+        ] {
+            let article = parse_qiaomu_entry(&entry, &Default::default()).unwrap();
+            assert_eq!(article.audio_url.as_deref(), Some(url));
+        }
+        assert!(qiaomu_audio_url(&serde_json::json!({"audio":{"url":"javascript:void(0)"}})).is_none());
+    }
+
+    #[test]
+    fn qiaomu_podcast_detail_only_repairs_missing_audio() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = crate::rss_db::RssDb::open(&dir.path().join("rss.sqlite"))?;
+        let article = parse_qiaomu_entry(
+            &serde_json::json!({"id":"lex-507","sourceId":"lex-zh","title":"Lex","link":"https://example.org/507"}),
+            &Default::default(),
+        ).unwrap();
+        db.upsert_articles(&[article])?;
+        db.backfill_qiaomu_audio("lex-507", "https://example.org/507.mp3")?;
+        db.backfill_qiaomu_audio("lex-507", "https://example.org/other.mp3")?;
+        let repaired = db.get_article("lex-507")?.unwrap();
+        assert_eq!(repaired.audio_url.as_deref(), Some("https://example.org/507.mp3"));
+        assert_eq!(repaired.title, "Lex");
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_lanes_cap_each_host_and_keep_every_feed() {
+        let feeds = (0..5)
+            .map(|i| (format!("a{i}"), format!("https://A.test/{i}")))
+            .chain([("b".to_string(), "https://b.test/feed".to_string())]);
+        let lanes = refresh_lanes(feeds);
+        assert_eq!(lanes.iter().map(Vec::len).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(lanes.iter().filter(|l| l[0].starts_with('a')).count(), 2);
+    }
+
+    #[test]
+    fn unchanged_feeds_skip_download_and_parsing_until_content_changes() -> Result<()> {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir()?;
+        let state = crate::test_state::make_test_state(dir.path());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let title = Arc::new(Mutex::new("第一篇"));
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (served, log) = (Arc::clone(&title), Arc::clone(&seen));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (mut request, mut buf) = (String::new(), [0u8; 2048]);
+                while !request.contains("\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => request.push_str(&String::from_utf8_lossy(&buf[..n])),
+                        _ => break,
+                    }
+                }
+                let request = request.to_ascii_lowercase();
+                let title = *served.lock();
+                let etag = format!("\"{}\"", title.len());
+                let plain = request.starts_with("get /plain");
+                let status = if request.starts_with("get /gone") {
+                    "500 Error"
+                } else if !plain && request.contains(&format!("if-none-match: {etag}")) {
+                    "304 Not Modified"
+                } else {
+                    "200 OK"
+                };
+                log.lock().push(status[..3].to_string());
+                let body = if status.starts_with("200") {
+                    format!("<rss><channel><title>源</title><item><title>{title}</title><link>https://example.test/{}</link></item></channel></rss>", title.len())
+                } else {
+                    String::new()
+                };
+                let tag = if plain { String::new() } else { format!("ETag: {etag}\r\n") };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\n{tag}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        for name in ["tagged", "plain", "gone"] {
+            state.rss_db.lock().upsert_personal_feed(&PersonalFeed {
+                id: format!("feed:{name}"),
+                title: name.into(),
+                url: format!("{base}/{name}"),
+                feed_kind: "rss".into(),
+                ..Default::default()
+            })?;
+        }
+        let refresh = |name: &str| state.rt.block_on(refresh_personal_feed(&state, &format!("feed:{name}")));
+        for name in ["tagged", "plain"] {
+            assert_eq!(refresh(name)?, (1, 1), "{name}");
+            assert_eq!(refresh(name)?, (1, 0), "{name}");
+        }
+        assert_eq!(*seen.lock(), ["200", "304", "200", "200"]);
+
+        // 一个源失败不影响其他源，也不会留下校验信息。
+        *title.lock() = "更新后的一篇";
+        assert_eq!(state.rt.block_on(refresh_all_personal_feeds(&state))?, (2, 2, 2));
+        let db = state.rss_db.lock();
+        assert!(db.get_personal_feed("feed:gone")?.unwrap().last_error.is_some());
+        let cached = |id: &str| db.feed_http_cache(id, &format!("{base}/{}", &id[5..]), FEED_PARSER_REVISION);
+        assert!(cached("feed:gone")?.is_none());
+        assert!(cached("feed:tagged")?.is_some());
+        assert!(db.feed_http_cache("feed:tagged", &format!("{base}/tagged"), "旧版本")?.is_none());
+        db.conn().execute("DELETE FROM personal_feeds WHERE id = 'feed:tagged'", [])?;
+        assert!(cached("feed:tagged")?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn substack_entities_decode_before_summary_limit_and_media_fallback() -> Result<()> {
@@ -1461,6 +2093,194 @@ Convenience food rarely invites a second look once it leaves the freezer aisle.<
         assert_eq!(entries[2].group_name, "论文 / 精读");
         assert_eq!(entries[3].parent_group, None);
         assert_eq!(entries[3].group_name, "");
+        Ok(())
+    }
+
+    #[test]
+    fn parse_json_feed_v11_supports_html_text_media_and_stable_ids() -> Result<()> {
+        let json = r#"{
+            "version": "https://jsonfeed.org/version/1.1",
+            "title": "Demo JSON Feed",
+            "home_page_url": "https://example.org",
+            "items": [
+                {
+                    "id": "post-1",
+                    "url": "https://example.org/post-1",
+                    "title": "First JSON Entry",
+                    "content_html": "<p>Rich <strong>HTML</strong> body</p>",
+                    "summary": "Short summary",
+                    "banner_image": "https://example.org/banner.jpg",
+                    "date_published": "2025-12-01T10:00:00Z",
+                    "attachments": [
+                        { "url": "https://example.org/ep1.mp3", "mime_type": "audio/mpeg" },
+                        { "url": "https://example.org/clip1.mp4", "mime_type": "video/mp4" }
+                    ]
+                },
+                {
+                    "id": 42,
+                    "external_url": "https://other.org/note",
+                    "content_text": "Line one\nLine two\n\nSecond paragraph",
+                    "date_modified": "2025-12-02T12:00:00Z"
+                }
+            ]
+        }"#;
+        let (title, site, items) =
+            parse_feed_xml("feed:j", "https://example.org/feed.json", "Fallback", json)?;
+        assert_eq!(title, "Demo JSON Feed");
+        assert_eq!(site.as_deref(), Some("https://example.org"));
+        assert_eq!(items.len(), 2);
+
+        assert_eq!(items[0].title, "First JSON Entry");
+        assert_eq!(items[0].link, "https://example.org/post-1");
+        assert_eq!(items[0].image.as_deref(), Some("https://example.org/banner.jpg"));
+        assert_eq!(items[0].audio_url.as_deref(), Some("https://example.org/ep1.mp3"));
+        assert_eq!(items[0].video_url.as_deref(), Some("https://example.org/clip1.mp4"));
+        assert!(items[0].published_ts > 0);
+        assert_eq!(
+            items[0].id,
+            format!("local:{}", sha256_short("https://example.org/feed.json|post-1"))
+        );
+
+        assert_eq!(items[1].title, "Line one");
+        assert_eq!(items[1].link, "https://other.org/note");
+        let html2 = items[1].content_html.as_deref().unwrap_or("");
+        assert!(html2.contains("<p>Line one<br/>Line two</p>"));
+        assert!(html2.contains("<p>Second paragraph</p>"));
+        assert_eq!(
+            items[1].id,
+            format!("local:{}", sha256_short("https://example.org/feed.json|42"))
+        );
+
+        assert!(parse_feed_xml("feed:j", "https://example.org/a.json", "F", r#"{"hello":"world"}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn discover_feed_url_recognizes_json_feed_alternate_link() {
+        let html = r#"<html><head><link rel="alternate" type="application/feed+json" href="/feed.json"></head></html>"#;
+        assert_eq!(
+            discover_feed_url_from_html("https://example.org/blog/", html).as_deref(),
+            Some("https://example.org/feed.json")
+        );
+    }
+
+    #[test]
+    fn parse_opml_tolerates_bom_unescaped_amp_url_attr_and_plain_list() -> Result<()> {
+        let dirty_opml = "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<opml version=\"2.0\">
+  <body>
+    <outline text=\"News & Tech\">
+      <outline text=\"Feed A\" xmlUrl=\"https://example.com/feed?a=1&b=2\"/>
+      <outline text=\"Feed B\" url=\"https://example.org/feed.json\"/>
+    </outline>
+  </body>
+</opml>";
+        let entries = parse_opml(dirty_opml)?;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].group_name, "News & Tech");
+        assert_eq!(entries[0].url, "https://example.com/feed?a=1&b=2");
+        assert_eq!(entries[1].url, "https://example.org/feed.json");
+
+        let plain = "# My feeds\nhttps://example.com/rss.xml\nBlog B | https://example.org/atom.xml\n[Feed C](https://example.net/feed.json)\n";
+        let plain_entries = parse_opml(plain)?;
+        assert_eq!(plain_entries.len(), 3);
+        assert_eq!(plain_entries[0].url, "https://example.com/rss.xml");
+        assert_eq!(plain_entries[1].title, "Blog B");
+        assert_eq!(plain_entries[1].url, "https://example.org/atom.xml");
+        assert_eq!(plain_entries[2].title, "Feed C");
+        assert_eq!(plain_entries[2].url, "https://example.net/feed.json");
+        Ok(())
+    }
+
+    #[test]
+    fn import_opml_detailed_and_export_opml_with_count_filter_pseudo_schemes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = crate::test_state::make_test_state(dir.path());
+        // Seed one non-HTTP pseudo feed that must be omitted from portable OPML export
+        state.rss_db.lock().upsert_personal_feed(&PersonalFeed {
+            id: "feed:wx-internal".to_string(),
+            title: "内部公众号".to_string(),
+            url: "wechat-mp://gh_abc123".to_string(),
+            group_name: "公众号".to_string(),
+            site_url: None,
+            updated_at: 0,
+            last_error: None,
+            unread_count: 0,
+            feed_kind: "rss".to_string(),
+            platform: String::new(),
+            handle: String::new(),
+            avatar_url: None,
+            created_at: 0,
+            article_count: 0,
+            latest_published_ts: 0,
+        })?;
+
+        let xml = r#"<opml version="2.0"><body>
+            <outline text="Tech">
+              <outline text="Blog One" xmlUrl="https://example.com/one.xml"/>
+              <outline text="Blog One Dup" xmlUrl="https://EXAMPLE.COM/one.xml"/>
+              <outline text="Blog Two" xmlUrl="https://example.org/feed.json"/>
+            </outline>
+        </body></opml>"#;
+        let first = import_opml_detailed(&state, xml)?;
+        assert_eq!(first.total, 3);
+        assert_eq!(first.added, 2);
+        assert_eq!(first.skipped, 1);
+        assert_eq!(first.added_feed_ids.len(), 2);
+
+        let second = import_opml_detailed(&state, xml)?;
+        assert_eq!(second.added, 0);
+        assert_eq!(second.skipped, 3);
+        assert!(second.added_feed_ids.is_empty());
+
+        let (exported, count) = export_opml_with_count(&state)?;
+        assert_eq!(count, 2);
+        assert!(exported.contains("https://example.com/one.xml"));
+        assert!(exported.contains("https://example.org/feed.json"));
+        assert!(!exported.contains("wechat-mp://"));
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_bestblogs_wechat_feeds_and_normalizes_group() {
+        let bb = "https://wechat2rss.bestblogs.dev/feed/21762bfa023b817580db467d80c446ec0dd752fe.xml";
+        let xlab = "https://wechat2rss.xlab.app/feed/667c03c3823e7c2c9da0c197b7b40f5b3ee94f8e.xml";
+        assert!(is_bestblogs_wechat_feed_url(bb));
+        assert!(is_bestblogs_wechat_feed_url(xlab));
+        assert!(!is_bestblogs_wechat_feed_url("https://blog.qiaomu.ai/feed.xml"));
+
+        assert_eq!(normalize_wechat_group(bb, None), "微信公众号");
+        assert_eq!(normalize_wechat_group(bb, Some("BestBlogs 精选公众号")), "微信公众号");
+        assert_eq!(normalize_wechat_group(bb, Some("精选公众号 · BestBlogs")), "微信公众号");
+        assert_eq!(normalize_wechat_group(bb, Some("BestBlogs 公开 RSS")), "微信公众号");
+        assert_eq!(normalize_wechat_group(bb, Some("财经评论")), "财经评论");
+        assert_eq!(
+            normalize_wechat_group("https://blog.qiaomu.ai/feed.xml", Some("BestBlogs 精选公众号")),
+            "BestBlogs 精选公众号"
+        );
+    }
+
+    #[test]
+    fn parses_bestblogs_wechat_rss_fixture() -> Result<()> {
+        let feed_url = "https://wechat2rss.bestblogs.dev/feed/21762bfa023b817580db467d80c446ec0dd752fe.xml";
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+          <channel>
+            <title>猫笔刀</title>
+            <link>https://wechat2rss.bestblogs.dev/feed/21762bfa023b817580db467d80c446ec0dd752fe.xml</link>
+            <description>记录与分享！</description>
+            <item>
+              <title>悬念留到了最后</title>
+              <link>https://mp.weixin.qq.com/s?__biz=MzE5ODk2NjUwOA==&amp;mid=2247499289&amp;idx=1&amp;sn=50c3cea945580e6e699fa45bf3349cf6</link>
+              <description></description>
+              <content:encoded><![CDATA[<p>正文内容。</p>]]></content:encoded>
+              <pubDate>Tue, 29 Dec 2026 22:26:00 +0800</pubDate>
+            </item>
+          </channel>
+        </rss>"#;
+        let (title, _, articles) = parse_feed_xml("feed:demo", feed_url, "猫笔刀", xml)?;
+        assert_eq!(title, "猫笔刀");
+        assert_eq!(articles.len(), 1);
+        assert!(articles[0].content_html.as_deref().unwrap_or("").contains("正文内容"));
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Node 测试框架、合成文章和模拟回环响应。
- * [OUTPUT]: 核对新旧服务的正文范围、并发剪藏、原页重试、切页隔离和按编号打开。
+ * [OUTPUT]: 核对右键朗读定向到来源框架。核对右键菜单分组、来源与偏好同步。核对新旧服务的正文范围、并发剪藏、原页重试、切页隔离和按编号打开。
  * [POS]: 验证内容脚本与后台的剪藏约定。不连接实际浏览器或 Sip。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -175,25 +175,44 @@ test("菜单、快捷键和弹窗都定向到发起标签，来源页面只展�
   let background!: Listen;
   let content!: Listen;
   let command!: (name: string, target?: typeof tab) => void;
-  let menu!: (info: { menuItemId: string }, target: typeof tab) => void;
+  const menus = new Map<string, { id: string; contexts: string[]; type: string; checked?: boolean }>();
+  const actions: Array<[number, Message]> = [];
+  let saved: Message = {token: "mock", selectionActionMode: "instant"};
+  const events: Array<(changes: Message, area: string) => void> = [];
+  let menu!: (info: { menuItemId: string; frameId?: number; frameUrl?: string; selectionText?: string; checked?: boolean }, target: typeof tab) => void;
   let writes = 0;
   const targets: number[] = [];
   const browser = {
     runtime: { onMessage: { addListener: (fn: Listen) => { background = fn; } } },
     commands: { onCommand: { addListener: (fn: typeof command) => { command = fn; } } },
     contextMenus: {
-      create: () => {},
+      create: (item: { id: string; contexts: string[]; type: string }) => menus.set(item.id, item),
+      update: (id: string, patch: Message) => Object.assign(menus.get(id)!, patch),
       removeAll: (done: () => void) => done(),
       onClicked: { addListener: (fn: typeof menu) => { menu = fn; } },
     },
     tabs: {
       query: async () => [{ id: 99, url: next }],
-      sendMessage: async (id: number, msg: Message) => {
+      sendMessage: async (id: number, msg: Message, target?: { frameId: number }) => {
+        if (msg.type === "READ_SELECTION") assert.deepEqual(target, { frameId: 9 });
+        if (msg.type !== "CLIP_PAGE_WITH_RECEIPT") {
+          actions.push([id, msg]);
+          return {ok:true};
+        }
         targets.push(id);
         return content(msg);
       },
     },
-    storage: { local: { get: async (key: string) => ({ [key]: { token: "mock" } }) } },
+    storage: {
+      local: {
+        get: async (key: string) => ({ [key]: saved }),
+        set: async (next: Record<string, Message>) => {
+          saved = next.sip_ext_settings_v1;
+          events.forEach(fn => fn({sip_ext_settings_v1: {newValue: saved}}, "local"));
+        },
+      },
+      onChanged: { addListener: (fn: (changes: Message, area: string) => void) => events.push(fn) },
+    },
   };
   bind("browser", browser);
   t.mock.method(globalThis, "fetch", async () => {
@@ -205,6 +224,33 @@ test("菜单、快捷键和弹窗都定向到发起标签，来源页面只展�
   Object.assign(browser.runtime, { sendMessage: (msg: Message) => background(msg, { tab }) });
   const request = installClipReceipt(() => article);
   try {
+    assert.deepEqual(menus.get("sip-read-selection")?.contexts, ["selection"]);
+    menu({menuItemId:"sip-read-selection", frameId:9, frameUrl: next, selectionText:"river"}, tab);
+    assert.deepEqual(actions.splice(0), [[41, {type:"READ_SELECTION", text:"river", url:next}]]);
+    assert.deepEqual(menus.get("sip-toolbar")?.contexts, ["selection"]);
+    assert.deepEqual(menus.get("sip-auto-toolbar")?.contexts, ["page"]);
+    assert.equal(menus.get("sip-auto-toolbar")?.type, "checkbox");
+    assert.deepEqual(menus.get("sip-vision-image")?.contexts, ["image"]);
+    for (const menuItemId of ["sip-bilingual", "sip-search", "sip-toolbar", "sip-search-selection"]) {
+      menu({menuItemId, selectionText:"river"}, tab);
+    }
+    assert.deepEqual(actions.splice(0), [
+      [41, {type:"TOGGLE_BILINGUAL", fromMenu:true}],
+      [41, {type:"TOGGLE_SPOTLIGHT", fromMenu:true}],
+      [41, {type:"OPEN_SELECTION_TOOLBAR", text:"river"}],
+      [41, {type:"SEARCH_SELECTION_SIP", text:"river"}],
+    ]);
+    assert.equal(saved.selectionActionMode, "instant");
+    menu({menuItemId:"sip-auto-toolbar", checked:true}, tab);
+    menu({menuItemId:"sip-floating-pill", checked:true}, tab);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(saved.selectionActionMode, "toolbar");
+    assert.equal(saved.showFloatingPill, true);
+    assert.equal(menus.get("sip-auto-toolbar")?.checked, true);
+    assert.equal(actions.at(-1)?.[1].type, "SIP_SETTINGS_UPDATED");
+    await background({type:"SIP_SAVE_SETTINGS", patch:{selectionActionMode:"off"}});
+    assert.equal(menus.get("sip-auto-toolbar")?.checked, false);
+    assert.equal(menus.get("sip-floating-pill")?.checked, true);
     command("clip-page", tab);
     menu({ menuItemId: "sip-clip-page" }, tab);
     await background({ type: "SIP_CLIP_PAGE", tabId: tab.id, sourceUrl: url });

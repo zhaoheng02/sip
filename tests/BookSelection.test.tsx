@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SettingsRedesign 窄窗搜索和持久化。BookSelection 的真实阅读器与模拟书页画布消息。
- * [OUTPUT]: 验证设置与浮卡的双向记忆。用手动时钟核对翻页提示淡出前后的目录入口。验证搜索切换、跨书重置和跳回命令。验证本地默认、持久化、快捷键、引擎去重、过期结果和保存保护。
+ * [OUTPUT]: 核对选文期间的空格翻页保护。核对四语 PDF 菜单和电子书菜单排版。验证设置与浮卡的双向记忆。用手动时钟核对翻页提示淡出前后的目录入口。验证搜索切换、跨书重置和跳回命令。验证本地默认、持久化、快捷键、引擎去重、过期结果和保存保护。
  * [POS]: 在隔离数据目录验证书内选文。不访问外部服务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -177,9 +177,9 @@ test("切书后目录清空，忽略旧回执，窄窗能从 PDF 目录跳页和
 });
 
 test("目录入口和 PDF 自动页码跟随四种语言，原书自带的章节名保持原文", async () => {
-  for (const [locale, label, page] of [
-    ["zh-CN", "目录", "第 2 页"], ["zh-TW", "目錄", "第 2 頁"],
-    ["ja", "目次", "2 ページ"], ["en", "Contents", "Page 2"],
+  for (const [locale, label, page, exportPdf] of [
+    ["zh-CN", "目录", "第 2 页", "导出带批注的 PDF"], ["zh-TW", "目錄", "第 2 頁", "匯出含註記的 PDF"],
+    ["ja", "目次", "2 ページ", "注釈付き PDF を書き出す"], ["en", "Contents", "Page 2", "Export annotated PDF"],
   ] as const) {
     using app = await open("./BookSelection.tsx", { platform: "macos", locale, width: 980, height: 640 });
     await app.press("id:fixture-pdf");
@@ -190,6 +190,13 @@ test("目录入口和 PDF 自动页码跟随四种语言，原书自带的章节
         { label: "第 2 页", href: "pdf-page:2", subitems: [] },
       ],
     });
+    await app.press("id:book-more-options");
+    await app.waitFor("text:" + exportPdf);
+    const pdf = app.layout("text:" + exportPdf)!;
+    const transfer = app.layout("id:book-transfer")!;
+    expect(pdf.clipped || transfer.clipped).toBe(false);
+    expect(transfer.y).toBeGreaterThan(pdf.y);
+    await app.press("id:popup-dismiss");
     expect(app.shows("text:" + label)).toBe(true);
     await app.press("id:book-open-toc");
     expect(app.shows("text:第一章 河流")).toBe(true);
@@ -229,8 +236,14 @@ test("电子书单击已有划线弹原地浮条：5 色改色、无/有想法�
 
   // 1. 开启专注模式并隐藏 HUD，验证 highlightClick 后 120ms 内 tapZone 不切换 HUD，超过 120ms 才切换 HUD
   await app.press("id:book-more-options");
-  await app.waitFor("text:专注阅读模式（点中央唤出 HUD）");
-  await app.press("text:专注阅读模式（点中央唤出 HUD）");
+  await app.waitFor("id:book-toggle-focus");
+  const focus = app.layout("text:专注阅读（点中央显示工具栏）")!;
+  const notes = app.layout("text:复制 Markdown 笔记")!;
+  expect(focus.x).toBe(notes.x);
+  expect(notes.y).toBeGreaterThan(app.layout("id:book-overflow-toggle-timer")!.y);
+  expect(app.layout("text:查找封面和作者…")!.y).toBeGreaterThan(notes.y);
+  expect(app.shows("text:查看高清原页")).toBe(false);
+  await app.press("id:book-toggle-focus");
   expect(app.shows("text:电子书架")).toBe(false);
 
   // 同一点击内先发 highlightClick 再冒泡 tapZone（< 120ms）：HUD 必须保持隐藏
@@ -338,4 +351,264 @@ test("电子书撤销栈：手动删 B 后 Cmd+Z 直接撤销 A、RPC 失败保�
   await app.wait(60);
   // sample-3 仍在 highlights 中且未发出新的 del:sample-3
   expect(app.shows("text:hlState:count=1|bookCount=0|memColor=amber|ops=add:amber,add:amber,del:sample-2,del:sample-1,del:sample-1,add:amber")).toBe(true);
+});
+
+test("原生空格不打断选文，取消后不补翻，下一次按下才翻页", async () => {
+  using app = await launch();
+  await canvasMessage(app, "ready", {});
+  await select(app, "river", "drag");
+  await app.keyboard.press("space");
+  expect(app.storage()["fixture.jump"]).toBe(undefined);
+  await canvasMessage(app, "selectionCleared", {});
+  await app.wait(120);
+  expect(app.storage()["fixture.jump"]).toBe(undefined);
+  await app.keyboard.press("space");
+  await app.waitUntil(() => !!app.storage()["fixture.jump"]);
+  expect(JSON.parse(app.storage()["fixture.jump"]).action).toBe("next");
+});
+
+test("电子书左右点击翻页：默认分页生效、弹层或滚动模式屏蔽、Aa 更多选项渐进展示", async () => {
+  using app = await launch();
+  await canvasMessage(app, "ready", {});
+  await canvasMessage(app, "bookLoaded", { bookId: "epub", toc: [] });
+
+  // 默认 paginated 且 clickTurnPage !== false：左右点击直接翻页
+  await canvasMessage(app, "tapZone", { zone: "right" });
+  await app.waitUntil(() => app.storage()["fixture.jump"]?.includes('"action":"right"'));
+  expect(JSON.parse(app.storage()["fixture.jump"])).toEqual({ type: "navigate", action: "right" });
+
+  await canvasMessage(app, "tapZone", { zone: "left" });
+  await app.waitUntil(() => app.storage()["fixture.jump"]?.includes('"action":"left"'));
+  expect(JSON.parse(app.storage()["fixture.jump"])).toEqual({ type: "navigate", action: "left" });
+
+  // 有选文浮条时，左右 tapZone 不翻页
+  await select(app, "river", "drag");
+  await app.waitFor("id:book-color");
+  await canvasMessage(app, "tapZone", { zone: "right" });
+  await app.wait(60);
+  expect(JSON.parse(app.storage()["fixture.jump"])).toEqual({ type: "navigate", action: "left" });
+  await app.keyboard.press("Escape");
+  await app.waitUntil(() => !app.shows("id:book-color"));
+
+  // 打开 Aa 排版弹层：宽度与翻页手势默认折叠在「更多选项」中
+  await app.press("text:Aa");
+  await app.waitFor("id:book-aa-more-toggle");
+  expect(app.shows("id:book-width-narrow")).toBe(false);
+  expect(app.shows("id:book-toggle-click-turn")).toBe(false);
+  expect(app.shows("id:book-toggle-wheel-turn")).toBe(false);
+
+  // Aa 打开期间左右点击不翻页
+  await canvasMessage(app, "tapZone", { zone: "right" });
+  await app.wait(60);
+  expect(JSON.parse(app.storage()["fixture.jump"])).toEqual({ type: "navigate", action: "left" });
+
+  // 展开「更多选项」后切换宽度与翻页开关
+  await app.press("id:book-aa-more-toggle");
+  await app.waitFor("id:book-width-wide");
+  await app.waitFor("id:book-toggle-click-turn");
+  await app.waitFor("id:book-toggle-wheel-turn");
+
+  await app.press("id:book-width-wide");
+  await app.waitUntil(() => app.storage()["fixture.appearance"]?.includes('"pageWidth":"wide"'));
+
+  await app.press("id:book-toggle-click-turn");
+  await app.waitUntil(() => app.storage()["fixture.appearance"]?.includes('"clickTurnPage":false'));
+
+  await app.press("id:book-toggle-wheel-turn");
+  await app.waitUntil(() => app.storage()["fixture.appearance"]?.includes('"wheelTurnPage":false'));
+
+  // 关闭 Aa 后，clickTurnPage 为 false 时左右 tapZone 不再发翻页命令
+  await app.keyboard.press("Escape");
+  await app.waitUntil(() => !app.shows("id:book-aa-more-toggle"));
+  await canvasMessage(app, "tapZone", { zone: "right" });
+  await app.wait(60);
+  expect(JSON.parse(app.storage()["fixture.jump"])).toEqual({ type: "navigate", action: "left" });
+
+  // 切换到滚动模式：重新打开 Aa → 更多选项，点击/滚轮翻页开关隐藏
+  await app.press("text:Aa");
+  await app.waitFor("id:book-aa-more-toggle");
+  await app.press("id:book-mode-scroll");
+  await app.waitUntil(() => app.storage()["fixture.appearance"]?.includes('"epub":"scroll"'));
+  await app.press("id:book-aa-more-toggle");
+  await app.waitFor("id:book-width-wide");
+  expect(app.shows("id:book-toggle-click-turn")).toBe(false);
+  expect(app.shows("id:book-toggle-wheel-turn")).toBe(false);
+});
+
+test("电子书 AI 伴读栏取消固定宽度上限，可自由拖拽左右比例、窄栏降级图标标签并在窄窗临时收窄不覆盖偏好", async () => {
+  using app = await open("./BookSelection.tsx", { platform: "macos", locale: "zh-CN", width: 1280, height: 720 });
+  await canvasMessage(app, "ready", {});
+  await canvasMessage(app, "bookLoaded", { bookId: "epub", toc: [] });
+  await app.press("id:book-toggle-inspector");
+  await app.waitFor("id:book-inspector");
+  const initialWidth = app.layout("id:book-inspector")!.width;
+  expect(initialWidth).toBeLessThanOrEqual(380);
+
+  // 分隔线热区对称 16px（±8px），且完全位于原生书页 WebView 右侧（0px 被遮挡）
+  const splitterBox = app.layout("id:splitter-book-inspector")!;
+  const canvasBox = app.layout("id:book-reader-canvas")!;
+  expect(splitterBox.width).toBe(16);
+  expect(splitterBox.x).toBeGreaterThanOrEqual(canvasBox.x + canvasBox.width);
+
+  // 向左大幅拖动，突破旧的 540px 上限
+  await app.drag("id:splitter-book-inspector", { x: -340, y: 0 });
+  await app.waitUntil(() => app.layout("id:book-inspector")!.width >= 620);
+  const wideWidth = app.layout("id:book-inspector")!.width;
+  expect(wideWidth).toBeGreaterThanOrEqual(620);
+  await app.waitUntil(() => Number(app.storage()["fixture.savedInspectorWidth"]) === wideWidth);
+
+  // 窗口变窄时临时收窄以保证书页可读（>= 320px），但不覆盖用户保存的偏好
+  await app.setViewport(760, 640);
+  await app.wait(120);
+  expect(app.layout("id:book-reader-canvas")!.width).toBeGreaterThanOrEqual(320);
+  expect(Number(app.storage()["fixture.savedInspectorWidth"])).toBe(wideWidth);
+
+  // 恢复宽窗后自动回到之前拖好的比例
+  await app.setViewport(1280, 720);
+  await app.wait(120);
+  expect(app.layout("id:book-inspector")!.width).toBe(wideWidth);
+
+  // 再向右大幅拖动到 260px 下限：中文短标签仍完整可见、无裁切，窄于文本所需宽度时自动降级图标 + Tooltip
+  await app.drag("id:splitter-book-inspector", { x: 460, y: 0 });
+  await app.waitUntil(() => app.layout("id:book-inspector")!.width === 260);
+  await app.waitUntil(() => Number(app.storage()["fixture.savedInspectorWidth"]) === 260);
+  for (const key of ["ai", "toc", "notes", "cards"]) {
+    expect(app.shows(`id:book-tab-${key}`)).toBe(true);
+    expect(app.layout(`id:book-tab-${key}`)?.clipped).toBe(false);
+  }
+  expect(app.accessibility("id:book-tab-ai")?.label).toBe("AI 伴读");
+
+  // 双击分隔线恢复默认 360px 宽度并持久化
+  await app.touch([
+    {
+      id: 1,
+      actions: [
+        { type: "down", target: "id:splitter-book-inspector" },
+        { type: "up" },
+        { type: "pause", duration: 40 },
+        { type: "down", target: "id:splitter-book-inspector" },
+        { type: "up" },
+      ],
+    },
+  ]);
+  await app.waitUntil(() => app.layout("id:book-inspector")!.width === 360);
+  await app.waitUntil(() => Number(app.storage()["fixture.savedInspectorWidth"]) === 360);
+  expect(app.shows("text:目录")).toBe(true);
+});
+
+test("电子书弹窗写想法被其他弹窗或取消焦点打断后自动暂存草稿，重开恢复、保存或显式取消后清空", async () => {
+  using app = await launch();
+  await app.press("id:fixture-seed-hl");
+  await app.waitFor("text:hlState:count=3|bookCount=2|memColor=amber|ops=");
+
+  // A. 已有划线浮条：写一半被右上角更多菜单打断，再点该划线自动展开并恢复草稿
+  await canvasMessage(app, "highlightClick", {
+    id: "hl-plain",
+    rect: { x: 420, y: 260, width: 120, height: 22 },
+  });
+  await app.waitFor("id:book-hl-note");
+  await app.press("id:book-hl-note");
+  await app.waitFor("id:book-hl-draft");
+  await app.type("id:book-hl-draft", "这段关于创造的洞察很深");
+
+  await app.press("id:book-more-options");
+  await app.waitFor("text:专注阅读（点中央显示工具栏）");
+  await app.keyboard.press("escape");
+
+  await canvasMessage(app, "highlightClick", {
+    id: "hl-plain",
+    rect: { x: 420, y: 260, width: 120, height: 22 },
+  });
+  await app.waitFor("id:book-hl-draft");
+  expect(app.value("id:book-hl-draft")).toBe("这段关于创造的洞察很深");
+  await app.press("id:book-hl-save-note");
+  await app.waitFor("text:hlState:count=3|bookCount=2|memColor=amber|ops=note:hl-plain:这段关于创造的洞察很深");
+
+  // 保存后草稿已清空：再次点击该划线不再自动展开输入框
+  await canvasMessage(app, "highlightClick", {
+    id: "hl-plain",
+    rect: { x: 420, y: 260, width: 120, height: 22 },
+  });
+  await app.waitFor("id:book-highlight-popover");
+  expect(app.shows("id:book-hl-draft")).toBe(false);
+  await app.keyboard.press("escape");
+
+  // B. 新选文浮条：写一半被打断，略微重划重叠子串仍可找回草稿，点取消后彻底清空
+  await select(app, "A brand new passage to think about", "drag", "epubcfi(/6/12)");
+  await app.waitFor("id:book-more");
+  await app.press("id:book-more");
+  await app.waitFor("id:book-note");
+  await app.press("id:book-note");
+  await app.waitFor("id:book-draft");
+  await app.type("id:book-draft", "未保存的新划词想法");
+
+  await app.keyboard.press("escape");
+  await select(app, "new passage to think", "drag", "epubcfi(/6/12)");
+  await app.waitFor("id:book-more");
+  await app.press("id:book-more");
+  await app.waitFor("id:book-note");
+  await app.press("id:book-note");
+  await app.waitFor("id:book-draft");
+  expect(app.value("id:book-draft")).toBe("未保存的新划词想法");
+
+  await app.press("id:book-draft-cancel");
+  await app.press("id:book-more");
+  await app.waitFor("id:book-note");
+  await app.press("id:book-note");
+  await app.waitFor("id:book-draft");
+  expect(app.value("id:book-draft")).toBe("");
+});
+
+test("划线浮条支持切换直线/波浪线型，想法输入框自适应同宽并支持 ⌘+Enter 保存", async () => {
+  using app = await open("./BookSelection.tsx", { platform: "macos", locale: "zh-CN", width: 1080, height: 720 });
+  await canvasMessage(app, "ready", {});
+  await canvasMessage(app, "bookLoaded", { bookId: "epub", toc: [] });
+  await app.press("id:fixture-seed-hl");
+  await app.waitFor("text:hlState:count=3|bookCount=2|memColor=amber|ops=");
+
+  // A. 已有划线浮条：切换直线与波浪立即写入 color:style，且 ⌘+Enter 保存想法
+  await canvasMessage(app, "highlightClick", {
+    id: "hl-plain",
+    rect: { x: 420, y: 260, width: 120, height: 22 },
+  });
+  await app.waitFor("id:book-hl-style-underline");
+  await app.press("id:book-hl-style-underline");
+  await app.waitFor("text:hlState:count=3|bookCount=2|memColor=amber|ops=color:hl-plain:amber:underline");
+
+  await app.press("id:book-hl-style-wavy");
+  await app.waitFor("text:hlState:count=3|bookCount=2|memColor=amber|ops=color:hl-plain:amber:underline,color:hl-plain:amber:wavy");
+
+  await app.press("id:book-hl-note");
+  await app.waitFor("id:book-hl-draft");
+  const popBox = app.layout("id:book-highlight-popover")!;
+  const hlDraftBox = app.layout("id:book-hl-draft")!;
+  expect(hlDraftBox.width).toBeGreaterThanOrEqual(popBox.width - 36);
+
+  await app.type("id:book-hl-draft", "用快捷键保存的想法");
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("text:hlState:count=3|bookCount=2|memColor=amber|ops=color:hl-plain:amber:underline,color:hl-plain:amber:wavy,note:hl-plain:用快捷键保存的想法");
+  expect(app.shows("id:book-hl-draft")).toBe(false);
+
+  // B. 新选文浮条：切换直线后划线编码为 amber:underline，写想法输入框与工具条同宽且 ⌘+Enter 保存
+  await select(app, "Style switch test sentence", "drag", "epubcfi(/6/14)");
+  await app.waitFor("id:book-color-picker");
+  await app.press("id:book-color-picker");
+  await app.waitFor("id:book-hl-style-underline");
+  await app.press("id:book-hl-style-underline");
+  await app.press("id:book-color");
+  await app.waitFor("text:hlState:count=4|bookCount=3|memColor=amber|ops=color:hl-plain:amber:underline,color:hl-plain:amber:wavy,note:hl-plain:用快捷键保存的想法,add:amber:underline");
+
+  await select(app, "Adaptive width shortcut note", "drag", "epubcfi(/6/16)");
+  await app.waitFor("id:book-more");
+  await app.press("id:book-more");
+  await app.waitFor("id:book-note");
+  await app.press("id:book-note");
+  await app.waitFor("id:book-draft");
+  const barBox = app.layout("id:book-bar")!;
+  const draftBox = app.layout("id:book-draft")!;
+  expect(draftBox.width).toBeGreaterThanOrEqual(barBox.width - 36);
+
+  await app.type("id:book-draft", "选文浮条快捷键保存");
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("text:hlState:count=5|bookCount=4|memColor=amber|ops=color:hl-plain:amber:underline,color:hl-plain:amber:wavy,note:hl-plain:用快捷键保存的想法,add:amber:underline,add:amber:underline");
 });

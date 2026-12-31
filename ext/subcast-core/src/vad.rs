@@ -156,6 +156,28 @@ fn deepest_silence_in(vad: &VadResult, win_start: f64, win_end: f64, fallback: f
         .unwrap_or(fallback)
 }
 
+/// Finds a natural silence cut index inside `[min_secs, max_secs]` of `samples`,
+/// returning a sample offset clamped to `[1, samples.len()]`.
+pub(crate) fn find_silence_cut(
+    samples: &[f32],
+    rate: u32,
+    min_secs: f64,
+    max_secs: f64,
+    fallback_secs: f64,
+) -> usize {
+    if samples.is_empty() {
+        return 0;
+    }
+    let rate_u = rate.max(8000);
+    let total_secs = samples.len() as f64 / rate_u as f64;
+    let lo = min_secs.clamp(0.0, total_secs);
+    let hi = max_secs.clamp(lo, total_secs);
+    let fb = fallback_secs.clamp(lo, hi);
+    let vad = detect_speech_and_silences(samples, rate_u);
+    let cut_sec = deepest_silence_in(&vad, lo, hi, fb);
+    ((cut_sec * rate_u as f64).round() as usize).clamp(1, samples.len())
+}
+
 /// Finds a low-energy silence valley inside `[30%, 70%]` of `samples` for safe bisection,
 /// preferring the center on flat audio so chunks split evenly.
 pub fn find_silence_midpoint(samples: &[f32], rate: u32) -> usize {

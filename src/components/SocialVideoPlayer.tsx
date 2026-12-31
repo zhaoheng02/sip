@@ -1,12 +1,18 @@
 /**
- * [INPUT]: depends on effect/Image/openUrl/signal/Text/Video/View/WebView from "nsh", Icons (ExternalLink, Globe, Ico, Maximize2, Play), SipSpinner from ./SipArt, sipApi from ../api/client, SocialVideoMeta from "../types", lightboxActive from "../store/appStore", MAC_SAFARI_UA and resolveSocialMediaUrl from "../utils/socialMeta", showVideoContextMenu from "../utils/mediaContextMenu", and MediaLightbox from "./MediaLightbox"
- * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with on-demand Jike/Weibo video URL resolution/refresh, fullscreen zoom, zero-clutter native right-click download/copy menu, and seamless Safari WKWebView fallback across ArticleReader and SocialStreamView
+ * [INPUT]: depends on cleanup/effect/Image/openUrl/signal/Text/Video/View/WebView/WebViewRef from "nsh", Icons (ExternalLink, Globe, Ico, Maximize2, Play), SipSpinner from ./SipArt, sipApi from ../api/client, SocialVideoMeta from "../types", lightboxActive from "../store/appStore", videoPlayback coordinator, MAC_SAFARI_UA and resolveSocialMediaUrl from "../utils/socialMeta", showVideoContextMenu from "../utils/mediaContextMenu", and MediaLightbox from "./MediaLightbox"
+ * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with single-active-video mutual exclusion, stop-on-navigation/unmount teardown (incl. fallback WKWebView), on-demand Jike/Weibo video URL resolution/refresh, fullscreen zoom, zero-clutter native right-click download/copy menu, and seamless Safari WKWebView fallback across ArticleReader and SocialStreamView
  * [POS]: Shared inline video player component supporting direct X/Bluesky streaming, proxy MP4/HLS URLs, on-demand Jike mediaMeta/interactive & Weibo statuses/show refresh, poster previews, fullscreen lightbox playback, and WKWebView/browser fallback
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { effect, Image, openUrl, signal, Text, Video, View, WebView } from "nsh";
+import { cleanup, effect, Image, openUrl, signal, Text, Video, View, WebView, type WebViewRef } from "nsh";
 import { sipApi } from "../api/client";
 import { lightboxActive } from "../store/appStore";
+import {
+  claimActiveVideo,
+  nextVideoSessionId,
+  releaseActiveVideo,
+  teardownWebViewMedia,
+} from "../store/videoPlayback";
 import type { SocialVideoMeta } from "../types";
 import { showVideoContextMenu } from "../utils/mediaContextMenu";
 import { MAC_SAFARI_UA, resolveSocialMediaUrl } from "../utils/socialMeta";
@@ -38,10 +44,31 @@ export function SocialVideoPlayer(props: {
   const resolvedOverride = signal<string | null>(null);
   const resolving = signal(false);
   const retriedRefresh = signal(false);
+  const sessionId = nextVideoSessionId("social-video");
+  let webViewRef: WebViewRef | undefined;
+
+  function teardownFallbackWebView() {
+    const ref = webViewRef;
+    webViewRef = undefined;
+    if (ref) teardownWebViewMedia(ref);
+  }
+
+  function stopPlayer() {
+    teardownFallbackWebView();
+    playing.set(false);
+    webFallback.set(false);
+    if (fullscreen()) {
+      fullscreen.set(false);
+      lightboxActive.set(false);
+    }
+    releaseActiveVideo(sessionId);
+  }
 
   // Reset player state when switching to a different post/video
   effect(() => {
     const _u = props.video.url;
+    const _o = props.originUrl;
+    teardownFallbackWebView();
     playing.set(false);
     failed.set(false);
     webFallback.set(false);
@@ -50,7 +77,25 @@ export function SocialVideoPlayer(props: {
     resolvedOverride.set(null);
     resolving.set(false);
     retriedRefresh.set(false);
+    releaseActiveVideo(sessionId);
   });
+
+  // Register active inline/fullscreen video for mutual exclusion and navigation stop
+  effect(() => {
+    const active = playing() || fullscreen();
+    if (!active) {
+      if (!webFallback()) teardownFallbackWebView();
+      releaseActiveVideo(sessionId);
+      return;
+    }
+    claimActiveVideo({
+      id: sessionId,
+      leavePolicy: () => "stop",
+      stop: () => stopPlayer(),
+    });
+  });
+
+  cleanup(() => stopPlayer());
 
   // Synchronize global lightboxActive lifecycle strictly with fullscreen state and unmount cleanup
   effect(() => {
@@ -175,6 +220,9 @@ export function SocialVideoPlayer(props: {
                 else={
                   <View class="relative w-full h-full bg-[#141413]">
                     <WebView
+                      ref={(r) => {
+                        webViewRef = r;
+                      }}
                       src={fallbackHref()}
                       userAgent={MAC_SAFARI_UA}
                       class="w-full h-full"

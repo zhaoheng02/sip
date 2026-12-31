@@ -1,17 +1,20 @@
 /**
  * [INPUT]: 识别设置、任务列表、单集 ID、activity store、SipPixelFriend 像素书友与 sipApi 转写命令。
- * [OUTPUT]: EngineDialog 选择本次引擎和语言；TranscriptionProgress 显示紧凑顶栏进度；TranscriptionCraftStage 使用像素小动物（金刚鹦鹉）搭配 4 步流水线、计时/进度与可点击轮换陪伴金句。
+ * [OUTPUT]: 首段前显示简介与章节。出字后显示句数和时间。EngineDialog 选择本次引擎和语言；TranscriptionProgress 显示紧凑顶栏进度；TranscriptionCraftStage 使用像素小动物（金刚鹦鹉）搭配 4 步流水线、计时/进度与可点击轮换陪伴金句。
  * [POS]: 字幕侧栏与播放器下方共用。选择引擎不修改全局偏好。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { t as tr } from "../utils/i18n";
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
 import { openActivityCenter } from "../store/activity";
 import { activeTasks, notify, openSettingsPage, unifiedSettings } from "../store/appStore";
+import { stamps } from "../store/study";
 import { recognition, supportsFastAlignToggle } from "../store/transcription";
 import type { TaskStatus } from "../types";
+import { formatClock } from "../utils/format";
 import { SIP_ACCENT } from "../utils/tokens";
-import { Check, Cloud, Cpu, Ico, RefreshCw } from "./Icons";
+import { Check, Cloud, Cpu, Ico, Play, RefreshCw } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
 import { SipPixelFriend } from "./SipPixelFriend";
@@ -120,10 +123,29 @@ export function EngineDialog(p:{existing:boolean;close:()=>void;start:(choice:st
   </SipDialog>;
 }
 
-export function TranscriptionProgress(p:{task:()=>TaskStatus}){
+export function TranscriptionProgress(p: {
+  task: () => TaskStatus;
+  liveCount?: () => number;
+  coveredSec?: () => number;
+  durationSec?: () => number;
+}) {
   const pending=signal(false);
   const stage=()=>p.task().stage;
   const pct=()=>Math.max(0,Math.min(100,Math.round(p.task().progress*100)));
+  const statusLabel = () => {
+    const count = p.liveCount?.() ?? 0;
+    if (count > 0 && stage() !== "paused" && stage() !== "stopping" && stage() !== "saving") {
+      const covered = p.coveredSec?.() ?? 0;
+      const dur = p.durationSec?.() ?? 0;
+      const span = covered > 0
+        ? dur > 0
+          ? `（${formatClock(covered)} / ${formatClock(dur)}）`
+          : `（${formatClock(covered)}）`
+        : "";
+      return tr("liveAsr.count", { count }) + span;
+    }
+    return p.task().message;
+  };
   async function send(action:"pause"|"resume"|"stop"){
     if(pending())return;
     pending.set(true);
@@ -137,7 +159,7 @@ export function TranscriptionProgress(p:{task:()=>TaskStatus}){
   }
   return <View class="px-3 py-2 gap-2 rounded-lg bg-secondary border border-border/60">
     <View class="flex-row items-center gap-1.5">
-      <Text class={"flex-1 min-w-0 line-clamp-1 "+hint}>{p.task().message}</Text>
+      <Text class={"flex-1 min-w-0 line-clamp-1 "+hint} style={{ fontVariant: ["tabular-nums"] }}>{statusLabel()}</Text>
       <Text class={hint} style={{ fontVariant: ["tabular-nums"] }}>{pct()+"%"}</Text>
       <If when={stage()==="paused"||stage()==="cohere"}>
         <SipButton size="xs" testID="asr-pause" disabled={pending} label={()=>stage()==="paused"?"继续":"暂停"}
@@ -240,14 +262,45 @@ function formatElapsedClock(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function stageHeading(stage: string, rawMsg: string): string {
+  const s = (stage || "").toLowerCase();
+  if (s === "paused") return tr("liveAsr.paused");
+  if (s === "stopping") return tr("liveAsr.stop");
+  if (s === "saving") return tr("liveAsr.save");
+  if (s === "postprocess" || s === "aligning") return tr("liveAsr.align");
+  if (s === "download" || s === "downloading" || s === "starting") return rawMsg || tr("liveAsr.load");
+  if (s === "extract" || s === "preparing" || s === "runtime") return tr("liveAsr.decode");
+  if (s === "transcribe" || s === "cohere") return tr("liveAsr.first");
+  return rawMsg || tr("liveAsr.first");
+}
+
+function cleanEpisodeNotes(raw?: string | null): string {
+  if (!raw) return "";
+  return raw
+    .replace(/<br\s*\/?>|<\/p>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /**
- * Serene pixel-friend transcription stage shown when an episode has no transcript yet.
- * Replaces empty white space with the transcript pixel friend, unified progress card, 4-step pipeline, controls, and fixed-height rotating companion quotes.
+ * Serene pixel-friend transcription stage shown when an episode has no transcript segments yet.
+ * Highlights clear stage feedback, an immediate "play while waiting" CTA, and chapter/notes preview before falling back to concise tips.
  */
 export function TranscriptionCraftStage(p: {
   task: () => TaskStatus;
   engineLabel?: string;
   durationLabel?: string;
+  episodeNotes?: () => string | null | undefined;
+  durationSec?: () => number;
+  isPlaying?: () => boolean;
+  onTogglePlay?: () => void;
+  onSeek?: (sec: number) => void;
   compact?: boolean;
 }) {
   const pending = signal(false);
@@ -278,6 +331,17 @@ export function TranscriptionCraftStage(p: {
   const activeStep = () => resolveTranscribeStepIndex(stage(), smoothProgress());
   const etaText = () => formatTranscribeEta(elapsedSec(), smoothProgress(), stage());
   const currentTip = () => TRANSCRIBE_TIPS[tipIdx() % TRANSCRIBE_TIPS.length];
+  const cleanedNotes = computed(() => cleanEpisodeNotes(p.episodeNotes?.()));
+  const chapterPreview = computed(() => {
+    const raw = p.episodeNotes?.();
+    if (!raw) return [];
+    const list = stamps(raw, p.durationSec?.() ?? 0);
+    return list.length >= 2 ? list.slice(0, 4) : [];
+  });
+  const notesPreview = computed(() => {
+    const text = cleanedNotes().replace(/\s+/g, " ").trim();
+    return text.length >= 20 ? text.slice(0, 140) : "";
+  });
 
   async function send(action: "pause" | "resume" | "stop") {
     if (pending()) return;
@@ -309,7 +373,7 @@ export function TranscriptionCraftStage(p: {
       {/* Heading + Non-breaking Metadata Capsules */}
       <View class="items-center gap-2 w-full">
         <Text class="text-[15px] font-semibold text-foreground text-center">
-          {paused() ? "已暂停转写" : p.task().message || "正在聆听并转写音频…"}
+          {stageHeading(stage(), p.task().message)}
         </Text>
         <If when={Boolean(p.engineLabel || p.durationLabel)}>
           <View class="flex-row items-center justify-center flex-wrap gap-1.5">
@@ -435,7 +499,17 @@ export function TranscriptionCraftStage(p: {
       </View>
 
       {/* Controls */}
-      <View class="flex-row items-center justify-center gap-2">
+      <View class="flex-row items-center justify-center flex-wrap gap-2">
+        <If when={Boolean(p.onTogglePlay) && !p.isPlaying?.()}>
+          <SipButton
+            size="sm"
+            testID="asr-play-while-waiting"
+            variant="accent"
+            icon={Play}
+            label={tr("liveAsr.play")}
+            onPress={() => p.onTogglePlay?.()}
+          />
+        </If>
         <If when={stage() === "paused" || stage() === "cohere"}>
           <SipButton
             size="sm"
@@ -467,26 +541,74 @@ export function TranscriptionCraftStage(p: {
         </If>
       </View>
 
-      {/* Fixed-Height Clickable Rotating Companion Card (Zero Layout Jitter, No Left Vertical Bar) */}
-      <View
-        role="button"
-        onPress={() => tipIdx.set((tipIdx() + 1) % TRANSCRIBE_TIPS.length)}
-        style={{ cursor: "pointer", height: p.compact ? 80 : 88 }}
-        class="w-full rounded-2xl border border-border/70 bg-muted/45 hover:bg-muted/75 active:opacity-80 px-4 py-3 justify-between"
+      {/* Episode chapters/notes preview when available; otherwise fixed-height clickable tips */}
+      <If
+        when={chapterPreview().length >= 2}
+        else={
+          <If
+            when={Boolean(notesPreview())}
+            else={
+              <View
+                role="button"
+                onPress={() => tipIdx.set((tipIdx() + 1) % TRANSCRIBE_TIPS.length)}
+                style={{ cursor: "pointer", height: p.compact ? 80 : 88 }}
+                class="w-full rounded-2xl border border-border/70 bg-muted/45 hover:bg-muted/75 active:opacity-80 px-4 py-3 justify-between"
+              >
+                <View style={{ height: 38, justifyContent: "center" }}>
+                  <Text class="text-[12px] leading-[19px] text-foreground/85 line-clamp-2">
+                    {currentTip().text}
+                  </Text>
+                </View>
+                <View class="flex-row items-center justify-between">
+                  <Text class="text-[11px] text-muted-foreground">—— {currentTip().by}</Text>
+                  <View class="flex-row items-center gap-1">
+                    <Ico icon={RefreshCw} size={10} class="text-muted-foreground" />
+                    <Text class="text-[10.5px] text-muted-foreground">{tr("liveAsr.swap")}</Text>
+                  </View>
+                </View>
+              </View>
+            }
+          >
+            <View
+              testID="asr-notes-preview"
+              style={{ maxHeight: p.compact ? 96 : 112 }}
+              class="w-full rounded-2xl border border-border/70 bg-muted/45 px-4 py-3 gap-1.5 overflow-hidden"
+            >
+              <Text class="text-[11px] font-medium text-muted-foreground">{tr("liveAsr.intro")}</Text>
+              <Text class="text-[12px] leading-[18px] text-foreground/85 line-clamp-3">
+                {notesPreview()}
+              </Text>
+            </View>
+          </If>
+        }
       >
-        <View style={{ height: 38, justifyContent: "center" }}>
-          <Text class="text-[12px] leading-[19px] text-foreground/85 line-clamp-2">
-            {currentTip().text}
-          </Text>
+        <View
+          testID="asr-chapter-preview"
+          class="w-full rounded-2xl border border-border/70 bg-muted/45 px-3.5 py-2.5 gap-1"
+        >
+          <Text class="text-[11px] font-medium text-muted-foreground px-1 pb-0.5">{tr("liveAsr.chapters")}</Text>
+          <Each of={chapterPreview()}>
+            {(ch) => (
+              <View
+                role="button"
+                style={{ cursor: p.onSeek ? "pointer" : "default" }}
+                class="flex-row items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-accent/70 active:opacity-75"
+                onPress={() => p.onSeek?.(ch().start)}
+              >
+                <Text
+                  class="text-[11px] text-sip-accent"
+                  style={{ fontVariant: ["tabular-nums"], width: 42, flexShrink: 0 }}
+                >
+                  {formatClock(ch().start)}
+                </Text>
+                <Text class="flex-1 min-w-0 line-clamp-1 text-[12px] text-foreground/90">
+                  {ch().title || tr("liveAsr.chapter", { at: formatClock(ch().start) })}
+                </Text>
+              </View>
+            )}
+          </Each>
         </View>
-        <View class="flex-row items-center justify-between">
-          <Text class="text-[11px] text-muted-foreground">—— {currentTip().by}</Text>
-          <View class="flex-row items-center gap-1">
-            <Ico icon={RefreshCw} size={10} class="text-muted-foreground" />
-            <Text class="text-[10.5px] text-muted-foreground">点击换一条</Text>
-          </View>
-        </View>
-      </View>
+      </If>
     </View>
   );
 }

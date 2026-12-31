@@ -178,8 +178,6 @@ fn answer_style_directive(style: &str) -> &'static str {
 fn build_extra_book_context(state: &SipState, current_book_id: &str, extra_ids: &[String]) -> (String, Vec<BookGroundedSource>) {
     let mut ctx_out = String::new();
     let mut sources = Vec::new();
-    let all_hls = state.rss_db.lock().list_highlights(Some("book"), None).unwrap_or_default();
-
     for (idx, eid) in extra_ids
         .iter()
         .filter(|id| id.as_str() != current_book_id)
@@ -194,9 +192,10 @@ fn build_extra_book_context(state: &SipState, current_book_id: &str, extra_ids: 
             let desc: String = extra_book.description.trim().chars().take(600).collect();
             snippet_parts.push(format!("简介：{desc}"));
         }
-        let hls: Vec<String> = all_hls
+        let book_hls = state.rss_db.lock().list_book_highlights(&extra_book.id).unwrap_or_default();
+        let hls: Vec<String> = book_hls
             .iter()
-            .filter(|h| h.source_id == extra_book.id && !h.quote_orig.trim().is_empty())
+            .filter(|h| !h.quote_orig.trim().is_empty())
             .take(8)
             .map(|h| {
                 let q: String = h.quote_orig.trim().chars().take(240).collect();
@@ -721,11 +720,12 @@ pub async fn lookup_or_translate(state: &SipState, payload: &Value) -> Result<Va
         String::new()
     };
     let book_title = payload.get("bookTitle").and_then(Value::as_str).unwrap_or("");
+    let default_target = crate::walk_translation::effective_translation_target(state);
     let requested_target = payload
         .get("target")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .unwrap_or("zh-CN");
+        .unwrap_or(default_target);
     let engine = payload
         .get("engine")
         .and_then(Value::as_str)
@@ -1190,10 +1190,9 @@ pub async fn generate_smart_annotations(state: &SipState, payload: &Value) -> Re
     let existing_quotes: Vec<String> = state
         .rss_db
         .lock()
-        .list_highlights(Some("book"), None)
+        .list_book_highlights(book_id)
         .unwrap_or_default()
         .into_iter()
-        .filter(|h| h.source_id == book_id)
         .map(|h| h.quote_orig)
         .collect();
     let verified = verify_smart_candidates(raw_arr, &snippet, &existing_quotes, page);
@@ -1211,8 +1210,7 @@ pub fn export_book_reading_note(state: &SipState, book_id: &str) -> Result<Value
         .lock()
         .get_book(book_id)?
         .ok_or_else(|| anyhow!("书籍不存在"))?;
-    let all_hls = state.rss_db.lock().list_highlights(Some("book"), None)?;
-    let book_hls: Vec<_> = all_hls.into_iter().filter(|h| h.source_id == book.id).collect();
+    let book_hls = state.rss_db.lock().list_book_highlights(&book.id)?;
     let bookmarks = state.book_db.lock().list_bookmarks(book_id)?;
 
     let pct = (book.progress_fraction * 100.0).round() as i64;

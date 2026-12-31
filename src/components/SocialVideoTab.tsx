@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (effect, Image, Scroll, signal, Text, View), nsh/base (Input), nsh/desktop (Menu), sipApi, appStore (mediaShows, notify, deleteMediaShowById, openEpisode), YouTubeLoginDialog, BilibiliLoginDialog, PlatformIcon, SipButton, SipDialog, and Icons
- * [OUTPUT]: exports SocialVideoTab unified Settings › 社交平台 tab for YouTube and Bilibili (account connection, one-click subscription/following import, inline subscription list with filter/add/refresh/unsubscribe)
+ * [OUTPUT]: 重新登录与退出账号分组显示。exports SocialVideoTab unified Settings › 社交平台 tab for YouTube and Bilibili (account connection, one-click subscription/following import, inline subscription list with filter/add/refresh/unsubscribe)
  * [POS]: Mounted inside SettingsSocialPanel alongside X, Weibo, Jike, and Zhihu tabs for consistent platform account & subscription management
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -137,10 +137,13 @@ export function SocialVideoTab(props: { platform: ManagedVideoPlatform }) {
     void Menu.popup([
       {
         label: "重新登录",
+        symbol: "person.crop.circle",
         onSelect: () => handleOpenLogin(),
       },
+      { type: "separator" },
       {
         label: "退出当前账号",
+        symbol: "rectangle.portrait.and.arrow.right",
         onSelect: () => void handleSignOut(),
       },
     ]);
@@ -393,6 +396,7 @@ export function SocialVideoTab(props: { platform: ManagedVideoPlatform }) {
               />
               <View
                 role="button"
+                accessibilityLabel="更多账号操作"
                 onPress={openAccountMenu}
                 style={{ cursor: "pointer" }}
                 class="h-8 w-8 items-center justify-center rounded-lg border border-border bg-card hover:bg-muted active:opacity-75"

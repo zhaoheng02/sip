@@ -1,0 +1,25 @@
+# [INPUT]: Pure-Rust protocol dependencies matching sip-native and sip-pocket locked versions.
+# [OUTPUT]: sip-sync-core library crate (no rusqlite, no reqwest, no tokio).
+# [POS]: Shared multi-device WebDAV/cloud-folder sync protocol kernel vendored identically into desktop and mobile repos.
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
+[workspace]
+
+[package]
+name = "sip-sync-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+age = { version = "=0.13.0", default-features = false }
+anyhow = "1"
+flate2 = "1"
+getrandom = "0.2.17"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+zeroize = "1.8"

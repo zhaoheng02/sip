@@ -1,10 +1,10 @@
 /**
  * [INPUT]: ttsCatalog 选取当前音色。ttsText 按引擎分句。sipTts 提供当前回答的播放状态。
- * [OUTPUT]: AnswerSpeechButton 原位切换朗读与停止。只在持续等待时显示外圈。
+ * [OUTPUT]: AnswerSpeechButton 原位切换朗读与停止，切页或切换回答时自动停止播放。只在持续等待时显示外圈。
  * [POS]: 学习助理与三类伴读共用。换句不改变 AiAnswerActionBar 的布局。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, effect, reduceMotion, signal, View } from "nsh";
+import { cleanup, computed, effect, reduceMotion, signal, View } from "nsh";
 import { notify } from "../store/appStore";
 import { t } from "../utils/i18n";
 import { sipButtonTransition } from "../utils/motion";
@@ -22,6 +22,18 @@ export function AnswerSpeechButton(props: { ownerId: () => string; content: () =
   const active = computed(() => state() === "loading" || state() === "playing");
   const label = () => active() ? t("reader.stopReadAloud") : t("assistant.readAnswer");
   const waiting = signal(false);
+
+  let lastOwner = props.ownerId();
+  effect(() => {
+    const nextOwner = props.ownerId();
+    if (nextOwner !== lastOwner) {
+      if (lastOwner) sipTts.stop(lastOwner);
+      lastOwner = nextOwner;
+    }
+  });
+  cleanup(() => {
+    if (lastOwner) sipTts.stop(lastOwner);
+  });
 
   // 命中预取的句子也会经过 loading。只延迟外圈，停止始终可用。
   effect(() => {

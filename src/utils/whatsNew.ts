@@ -1,6 +1,6 @@
 /**
  * [INPUT]: i18n 提供四语说明。nsh/updater 提供运行包和外壳版本。updater 提供发布页地址。
- * [OUTPUT]: changelogThrough 按版本筛选离线记录。安装提示和手动查看共用四语说明。
+ * [OUTPUT]: 0.5.16 说明文章与精读目录、自定义阅读快捷键、全局繁简译文语言、本机朗读缓存导入与扩展免密钥朗读高亮。0.5.15 说明音视频加速转写与播客日历、PDF 双轨渐进翻译、离线朗读管理、插件导出与缓存及豆包助理。0.5.14 说明市场、插件图标和论文库。0.5.13 说明  Agent 优先社区插件市场、独立设置入口与 sip:// 一键安装、Obsidian 仓库自动识别与划线同步及公众号抓取增强。0.5.12 说明音视频字幕零感声学对齐与 AI 断句优化、大型 PDF 流畅度修复、社区共享章节自动加载、外部书库插件路径探测与 Windows 增量自动更新修复。0.5.11 说明学习助理教学与工具调用、全局悬浮朗读播控、自动备份与电子书翻页、跨端同步增强与播客站内试听。0.5.10 说明设备互通检查和离线朗读。0.5.9 用五个独立键同步客户端与候选包。覆盖分 P、跨章朗读和微信读书设置。标明播放条语言入口。说明 DeepSeek 朗读和自定义协议。0.5.9 说明 Windows 后台增量更新与退出安装。播客说明包含 B 站长视频续播、实时字幕、精读站与官网时间稿。说明文章空格翻屏和 Mac 与 Windows 滚轮偏好。0.5.9 增补想读、书单与版本关联。0.5.9 说明视频首播、原声与 Linux 诊断、朗读高亮、双语选读、小歪的全文与摘录分析、Markdown 回答、插画书单优先与公共书库联搜、伴读、接续、配色与菜单分组。按版本筛选离线更新记录。
  * [POS]: 设置页与 appStore 共用离线版本记录。热更缓存只覆盖匹配的更新提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,6 +15,115 @@ export interface ChangelogEntry {
 }
 
 const BUNDLED_CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    ver: "v0.5.16",
+    date: "2026-12-31",
+    get notes() {
+      return [
+        t("release0516.toc"),
+        t("release0516.traditional"),
+        t("release0516.ttsImport"),
+        t("release0516.extension"),
+        t("release0516.ttsSmooth"),
+      ];
+    },
+  },
+  {
+    ver: "v0.5.15",
+    date: "2026-12-30",
+    get notes() {
+      return [
+        t("release0515.media"),
+        t("release0515.pdf"),
+        t("release0515.tts"),
+        t("release0515.plugins"),
+        t("release0515.agents"),
+      ];
+    },
+  },
+  {
+    ver: "v0.5.14",
+    date: "2026-12-30",
+    get notes() {
+      return [t("release0514.gallery"), t("release0514.icons"), t("release0514.papers")];
+    },
+  },
+  {
+    ver: "v0.5.13",
+    date: "2026-12-29",
+    get notes() {
+      return [
+        t("release0513.marketplace"),
+        t("release0513.settings"),
+        t("release0513.obsidian"),
+        t("release0513.wechat"),
+      ];
+    },
+  },
+  {
+    ver: "v0.5.12",
+    date: "2026-12-29",
+    get notes() {
+      return [
+        t("release0512.subtitles"),
+        t("release0512.pdf"),
+        t("release0512.share"),
+        t("release0512.books"),
+        t("release0512.winUpdate"),
+      ];
+    },
+  },
+  {
+    ver: "v0.5.11",
+    date: "2026-12-29",
+    get notes() {
+      return [
+        t("release0511.assistant"),
+        t("release0511.audio"),
+        t("release0511.backup"),
+        t("release0511.sync"),
+        t("release0511.media"),
+      ];
+    },
+  },
+  {
+    ver: "v0.5.10",
+    date: "2026-12-28",
+    get notes() {
+      return [t("release0510.folder"), t("release0510.controls"), t("release0510.receipt"), t("release0510.voice"), t("release0510.pokka")];
+    },
+  },
+  {
+    ver: "v0.5.9",
+    date: "2026-12-27",
+    get notes() {
+      return [
+        t("release059.assistant"), t("release059.books"), t("release059.podcast"),
+        t("release059.progress"), t("release059.paper"),
+      ];
+    },
+  },
+  {
+    ver: "v0.5.8",
+    date: "2026-12-27",
+    get notes() {
+      return [t("release058.safari"), t("release058.media"), t("release058.source")];
+    },
+  },
+  {
+    ver: "v0.5.7",
+    date: "2026-12-26",
+    get notes() {
+      return [t("release057.safari"), t("release057.media"), t("release057.sources"), t("release057.fluid"), t("release057.cli")];
+    },
+  },
+  {
+    ver: "v0.5.6",
+    date: "2026-12-26",
+    get notes() {
+      return [t("release056.icons"), t("release056.chat"), t("release056.image"), t("release056.feeds"), t("release056.clips")];
+    },
+  },
   {
     ver: "v0.5.5",
     date: "2026-12-25",

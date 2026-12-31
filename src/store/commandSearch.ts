@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Storage 仅保存本地检索偏好。i18n 提供来源名称。sipApi 提供本地库、目录、博主、播客和视频频道查询。
- * [OUTPUT]: 读取偏好前仅查本机。createCommandSearch 按来源返回进度与结果。显式刷新去重。部分失败时只补查失败来源。
+ * [OUTPUT]: 无查询时跳过重复清空。读取偏好前仅查本机。createCommandSearch 按来源返回进度与结果。显式刷新去重。部分失败时只补查失败来源。
  * [POS]: 每个 CommandModal 持有一份会话。新词和关闭操作使所有旧请求失效。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -96,6 +96,7 @@ export function createCommandSearch() {
   }
 
   function reset() {
+    if (!current) return;
     generation++;
     current = "";
     started.clear();
@@ -136,7 +137,7 @@ export function createCommandSearch() {
         const res = await sipApi.searchSocialPeople(q, "all", 36);
         if (seq === generation) socialResults.set(res.results ?? []);
       } else if (source === "podcast") {
-        const res = await sipApi.searchMedia(q);
+        const res = await sipApi.searchMedia(q, undefined, "podcast");
         if (seq !== generation) return;
         podcasts.set(res.results ?? []);
         if (res.warning && !res.results?.length) failed.update(list => [...list, source]);

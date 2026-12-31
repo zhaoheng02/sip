@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (computed, Scroll, signal, Text, View), Input from "nsh/base", sipApi.fetchProviderModels, RemoteModelInfo, Icons, SipButton
- * [OUTPUT]: exports ProviderModelCatalog inline saved-model manager + remote catalog fetcher with live search and quick-add
+ * [OUTPUT]: 自定义目录随地址与协议隔离。exports ProviderModelCatalog inline saved-model manager + remote catalog fetcher with live search and quick-add
  * [POS]: Embedded inside SettingsAiPanel's active provider card so OpenRouter and OpenAI-compatible gateways support remote model discovery, filtering, pinning, and removal
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -50,6 +50,7 @@ export interface ProviderModelCatalogProps {
   providerId: () => string;
   providerName: () => string;
   baseUrl: () => string;
+  protocol?: () => string | undefined;
   apiKeyDraft: () => string;
   selectedModel: () => string;
   savedModels: () => string[];
@@ -68,10 +69,12 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
   const activeFilter = signal<(typeof QUICK_FILTERS)[number]["id"]>("all");
   const mutatingModelId = signal<string | null>(null);
 
-  const currentCatalog = computed(() => catalogByProvider()[props.providerId()] ?? []);
+  const catalogKey = () => props.providerId() === "custom"
+    ? JSON.stringify(["custom", props.protocol?.(), props.baseUrl().trim()]) : props.providerId();
+  const currentCatalog = computed(() => catalogByProvider()[catalogKey()] ?? []);
   const isFetching = computed(() => fetchingProvider() === props.providerId());
-  const currentError = computed(() => fetchErrorByProvider()[props.providerId()] ?? "");
-  const isDrawerOpen = computed(() => Boolean(drawerOpenByProvider()[props.providerId()]));
+  const currentError = computed(() => fetchErrorByProvider()[catalogKey()] ?? "");
+  const isDrawerOpen = computed(() => Boolean(drawerOpenByProvider()[catalogKey()]));
 
   const normalizedSavedModels = computed(() => {
     const pid = props.providerId();
@@ -147,29 +150,33 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
   async function pullModels() {
     const pid = props.providerId();
     if (fetchingProvider()) return;
+    const key = catalogKey();
     fetchingProvider.set(pid);
-    fetchErrorByProvider.update((prev) => ({ ...prev, [pid]: "" }));
+    fetchErrorByProvider.update((prev) => ({ ...prev, [key]: "" }));
     try {
       const res = await sipApi.fetchProviderModels(
         pid,
         props.baseUrl().trim() || undefined,
-        props.apiKeyDraft().trim() || undefined
+        props.apiKeyDraft().trim() || undefined,
+        props.protocol?.()
       );
-      catalogByProvider.update((prev) => ({ ...prev, [pid]: res.models }));
-      drawerOpenByProvider.update((prev) => ({ ...prev, [pid]: true }));
+      if (key !== catalogKey()) return;
+      catalogByProvider.update((prev) => ({ ...prev, [key]: res.models }));
+      drawerOpenByProvider.update((prev) => ({ ...prev, [key]: true }));
       searchQuery.set("");
       activeFilter.set("all");
       if (res.models.length === 0) {
         fetchErrorByProvider.update((prev) => ({
           ...prev,
-          [pid]: "接口已连通，但未返回可用模型列表，可直接在上方手动填写模型名。",
+          [key]: "接口已连通，但未返回可用模型列表，可直接在上方手动填写模型名。",
         }));
       } else {
         notify(`已拉取 ${props.providerName()} ${res.models.length} 个模型`);
       }
     } catch (e) {
+      if (key !== catalogKey()) return;
       const msg = String(e);
-      fetchErrorByProvider.update((prev) => ({ ...prev, [pid]: msg }));
+      fetchErrorByProvider.update((prev) => ({ ...prev, [key]: msg }));
       notify(`拉取模型列表失败：${msg}`, "error");
     } finally {
       fetchingProvider.set(null);
@@ -177,7 +184,7 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
   }
 
   function toggleDrawer() {
-    const pid = props.providerId();
+    const pid = catalogKey();
     drawerOpenByProvider.update((prev) => ({ ...prev, [pid]: !prev[pid] }));
   }
 

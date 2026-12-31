@@ -1,11 +1,12 @@
 /**
  * [INPUT]: 媒体库提供单集和 episode_favorites。media_titles 提供标题与译名。RSS 库提供频道别名。
- * [OUTPUT]: unread_recommendations 返回未播完单集及收藏标记。list 和 mark_preview_favorites 返回收藏标记。collection="imported" 合并独立导入的链接与本地音视频并按 platform="local" 或链接平台精确筛选。收藏按保存时间续查。普通列表按发布时间续查。favorite_count 只统计仍能打开的单集。
+ * [OUTPUT]: unread_recommendations 返回未播完单集及收藏标记。list 和 mark_preview_favorites 返回收藏标记。list 支持 sortOrder（desc/asc）、playbackFilter（unread/watched/transcribed）、month（YYYY-MM + tzOffsetMinutes）并在首屏返回 monthCounts。collection="imported" 合并独立导入的链接与本地音视频并按 platform="local" 或链接平台精确筛选。收藏按保存时间续查。普通列表按发布时间与方向续查。favorite_count 只统计仍能打开的单集。
  * [POS]: 推荐、/media/episodes 与 media 的 CLI 入口共用。所有筛选先于排序和分页。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::state::SipState;
 use anyhow::Result;
+use chrono::NaiveDate;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,6 +23,9 @@ pub(super) struct EpisodeQuery {
     pub scope_show_ids: Option<Vec<String>>,
     pub title_query: Option<String>,
     pub playback_filter: Option<PlaybackFilter>,
+    pub sort_order: Option<SortOrder>,
+    pub month: Option<String>,
+    pub tz_offset_minutes: Option<i32>,
     #[serde(default)]
     pub only_favorites: bool,
     pub limit: Option<i64>,
@@ -85,7 +89,16 @@ pub(super) fn mark_preview_favorites(
 #[serde(rename_all = "lowercase")]
 pub(super) enum PlaybackFilter {
     Unread,
+    Watched,
     Transcribed,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum SortOrder {
+    #[default]
+    Desc,
+    Asc,
 }
 
 impl EpisodeQuery {
@@ -164,8 +177,19 @@ fn page_from_db(
     query: &EpisodeQuery,
     matches: Option<&HashMap<String, MatchLabel>>,
 ) -> Result<Value> {
-    let (rows, more) = query_rows(conn, query, matches)?;
+    let base = build_base_filters(query, matches)?;
+    let (rows, more) = query_rows(conn, query, base.as_ref())?;
     let mut page = json!({"episodes":rows,"hasMore":more});
+    let offset = query.offset.unwrap_or(0).max(0);
+    let after = query.after_id.as_deref().filter(|id| !id.is_empty());
+    let has_month = query.month.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if offset == 0 && after.is_none() && !query.only_favorites && (!rows.is_empty() || has_month) {
+        if let Some((filters, values)) = &base {
+            let tz_offset_sec = (query.tz_offset_minutes.unwrap_or(0).clamp(-840, 840) as i64) * 60;
+            let month_counts = query_month_counts(conn, filters, values, tz_offset_sec)?;
+            page["monthCounts"] = json!(month_counts);
+        }
+    }
     if let Some(matches) = matches {
         for row in page["episodes"].as_array_mut().unwrap() {
             if let Some(label) = row["id"].as_str().and_then(|id| matches.get(id)) {
@@ -188,15 +212,42 @@ pub(crate) fn unread_recommendations(
         limit: Some(180),
         ..Default::default()
     };
-    let (rows, _) = query_rows(&state.subcast.db.lock(), &query, None)?;
+    let conn = state.subcast.db.lock();
+    let base = build_base_filters(&query, None)?;
+    let (rows, _) = query_rows(&conn, &query, base.as_ref())?;
     Ok(rows.into_iter().map(|row| (row.episode, row.is_favorite)).collect())
 }
 
-fn query_rows(
-    conn: &rusqlite::Connection,
+fn parse_month_bounds(month: &str, tz_offset_minutes: i32) -> Option<(i64, i64, i64, i64)> {
+    let trimmed = month.trim();
+    if trimmed.len() != 7 || trimmed.as_bytes()[4] != b'-' {
+        return None;
+    }
+    let year_str = &trimmed[..4];
+    let mon_str = &trimmed[5..7];
+    if !year_str.bytes().all(|b| b.is_ascii_digit())
+        || !mon_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let year: i32 = year_str.parse().ok()?;
+    let mon: u32 = mon_str.parse().ok()?;
+    if !(1..=12).contains(&mon) {
+        return None;
+    }
+    let start_naive = NaiveDate::from_ymd_opt(year, mon, 1)?.and_hms_opt(0, 0, 0)?;
+    let (next_year, next_mon) = if mon == 12 { (year + 1, 1) } else { (year, mon + 1) };
+    let end_naive = NaiveDate::from_ymd_opt(next_year, next_mon, 1)?.and_hms_opt(0, 0, 0)?;
+    let offset_sec = (tz_offset_minutes.clamp(-840, 840) as i64) * 60;
+    let start_sec = start_naive.and_utc().timestamp() - offset_sec;
+    let end_sec = end_naive.and_utc().timestamp() - offset_sec;
+    Some((start_sec * 1000, end_sec * 1000, start_sec, end_sec))
+}
+
+fn build_base_filters(
     query: &EpisodeQuery,
     matches: Option<&HashMap<String, MatchLabel>>,
-) -> Result<(Vec<EpisodeRow>, bool)> {
+) -> Result<Option<(Vec<&'static str>, Vec<rusqlite::types::Value>)>> {
     let (show, collection) = query.source();
     let platform = query
         .platform
@@ -205,8 +256,6 @@ fn query_rows(
         .map(str::to_ascii_lowercase);
     let platform = platform.as_deref();
     let scope = query.scope_show_ids.as_deref();
-    let limit = query.limit.unwrap_or(80).clamp(1, 200);
-    let mut offset = query.offset.unwrap_or(0).max(0);
     // 只生成有效条件，让单频道查询直接使用 episodes_show。
     let mut filters = vec!["1=1"];
     let mut values = Vec::<rusqlite::types::Value>::new();
@@ -220,7 +269,7 @@ fn query_rows(
             filters.push("e.show_id = 'single' AND e.origin = ?");
             values.push(kind.to_owned().into());
         } else {
-            return Ok((Vec::new(), false));
+            return Ok(None);
         }
     } else if !query.only_favorites {
         filters.push("(s.id IS NOT NULL OR e.show_id = 'single')");
@@ -244,7 +293,7 @@ fn query_rows(
     }
     if let Some(ids) = scope {
         if ids.is_empty() {
-            return Ok((Vec::new(), false));
+            return Ok(None);
         }
         // 只绑定一个 JSON 参数。超大分组也不受 SQL 变量数量上限影响。
         filters.push("e.show_id IN (SELECT value FROM json_each(?))");
@@ -252,7 +301,7 @@ fn query_rows(
     }
     if let Some(matches) = matches {
         if matches.is_empty() {
-            return Ok((Vec::new(), false));
+            return Ok(None);
         }
         filters.push("e.id IN (SELECT value FROM json_each(?))");
         values.push(serde_json::to_string(&matches.keys().collect::<Vec<_>>())?.into());
@@ -269,8 +318,75 @@ fn query_rows(
                     AND (e.duration <= 300 OR e.duration-COALESCE(e.progress,0) > 90)) END",
             );
         }
+        Some(PlaybackFilter::Watched) => {
+            // 与 Unread 精确互补。
+            filters.push(
+                "CASE e.watched_override WHEN 'done' THEN 1 WHEN 'unseen' THEN 0 ELSE
+                COALESCE(e.duration,0) > 0 AND (COALESCE(e.progress,0) >= e.duration*0.95
+                    OR (e.duration > 300 AND e.duration-COALESCE(e.progress,0) <= 90)) END",
+            );
+        }
         None => {}
     }
+    Ok(Some((filters, values)))
+}
+
+fn query_month_counts(
+    conn: &rusqlite::Connection,
+    base_filters: &[&'static str],
+    base_values: &[rusqlite::types::Value],
+    tz_offset_sec: i64,
+) -> Result<Vec<Value>> {
+    let mut values = Vec::with_capacity(base_values.len() + 1);
+    values.push(tz_offset_sec.into());
+    values.extend(base_values.iter().cloned());
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT strftime('%Y-%m',
+           (CASE WHEN e.published >= 1000000000000 THEN e.published / 1000 ELSE e.published END) + ?,
+           'unixepoch'
+         ) AS ym, COUNT(*)
+         FROM episodes e LEFT JOIN shows s ON s.id=e.show_id
+         WHERE {} AND e.published IS NOT NULL AND e.published > 0
+         GROUP BY ym
+         HAVING ym IS NOT NULL
+         ORDER BY ym DESC",
+        base_filters.join(" AND ")
+    ))?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(values), |r| {
+            let month: String = r.get(0)?;
+            let count: i64 = r.get(1)?;
+            Ok(json!({ "month": month, "count": count }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn query_rows(
+    conn: &rusqlite::Connection,
+    query: &EpisodeQuery,
+    base: Option<&(Vec<&'static str>, Vec<rusqlite::types::Value>)>,
+) -> Result<(Vec<EpisodeRow>, bool)> {
+    let Some((base_filters, base_values)) = base else {
+        return Ok((Vec::new(), false));
+    };
+    let limit = query.limit.unwrap_or(80).clamp(1, 200);
+    let mut offset = query.offset.unwrap_or(0).max(0);
+    let mut filters = base_filters.clone();
+    let mut values = base_values.clone();
+    if let Some(month_str) = query.month.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((start_ms, end_ms, start_sec, end_sec)) =
+            parse_month_bounds(month_str, query.tz_offset_minutes.unwrap_or(0))
+        else {
+            return Ok((Vec::new(), false));
+        };
+        filters.push("((e.published >= ? AND e.published < ?) OR (e.published >= ? AND e.published < ?))");
+        values.push(start_ms.into());
+        values.push(end_ms.into());
+        values.push(start_sec.into());
+        values.push(end_sec.into());
+    }
+    let asc = query.sort_order.unwrap_or_default() == SortOrder::Asc;
     // 两种排序都按末行续查。取消收藏或删除后，回退到当前有效行数。
     let after = query.after_id.as_deref().filter(|id| !id.is_empty());
     if query.only_favorites {
@@ -280,7 +396,11 @@ fn query_rows(
                 .query_row([id], |row| row.get::<_, i64>(0))
                 .optional()?;
             if let Some(at) = cursor {
-                filters.push("(f.saved_at, f.episode_id) < (?,?)");
+                if asc {
+                    filters.push("(f.saved_at, f.episode_id) > (?,?)");
+                } else {
+                    filters.push("(f.saved_at, f.episode_id) < (?,?)");
+                }
                 values.push(at.into());
                 values.push(id.to_owned().into());
                 offset = 0;
@@ -294,7 +414,14 @@ fn query_rows(
             })
             .optional()?;
         if let Some((published, row)) = cursor {
-            if let Some(ts) = published {
+            if asc {
+                if let Some(ts) = published {
+                    filters.push("((e.published,e.rowid) > (?,?) OR e.published IS NULL)");
+                    values.push(ts.into());
+                } else {
+                    filters.push("(e.published IS NULL AND e.rowid > ?)");
+                }
+            } else if let Some(ts) = published {
                 filters.push("((e.published,e.rowid) < (?,?) OR e.published IS NULL)");
                 values.push(ts.into());
             } else {
@@ -310,13 +437,21 @@ fn query_rows(
         (
             FAVORITE_ROWS,
             "1, f.saved_at",
-            "f.saved_at DESC, f.episode_id DESC",
+            if asc {
+                "f.saved_at ASC, f.episode_id ASC"
+            } else {
+                "f.saved_at DESC, f.episode_id DESC"
+            },
         )
     } else {
         (
             "episodes e",
             "e.id IN (SELECT episode_id FROM episode_favorites), NULL",
-            "e.published DESC, e.rowid DESC",
+            if asc {
+                "(e.published IS NULL) ASC, e.published ASC, e.rowid ASC"
+            } else {
+                "e.published DESC, e.rowid DESC"
+            },
         )
     };
     let mut stmt = conn.prepare_cached(&format!(
@@ -792,5 +927,201 @@ fn imported_collection_merges_link_and_local_and_filters_accurately() -> Result<
         query(json!({"collection": "imported", "platform": "youtube"}))?,
         vec!["yt-ep"]
     );
+    Ok(())
+}
+
+#[test]
+fn sort_order_asc_desc_and_cursor_pagination_preserve_nulls_at_tail() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = crate::test_state::make_test_state(dir.path());
+    {
+        let conn = state.subcast.db.lock();
+        conn.execute(
+            "INSERT INTO shows(id,title,kind,feed_url) VALUES('pod','播客','podcast','https://example.org/p.xml')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO episodes(id,show_id,guid,title,published) VALUES
+              ('e1','pod','g1','一',1704067200000),
+              ('e2','pod','g2','二',1706745600000),
+              ('e3','pod','g3','三',1706745600000),
+              ('e4','pod','g4','四',1709251200000),
+              ('e_null1','pod','gn1','无日期一',NULL),
+              ('e_null2','pod','gn2','无日期二',NULL)",
+            [],
+        )?;
+    }
+
+    let collect_pages = |sort: &str| -> Result<Vec<String>> {
+        let mut all = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..10 {
+            let page = list(
+                &state,
+                serde_json::from_value(json!({
+                    "showId": "pod",
+                    "sortOrder": sort,
+                    "limit": 2,
+                    "afterId": after,
+                }))?,
+            )?;
+            let arr = page["episodes"].as_array().unwrap();
+            for row in arr {
+                all.push(row["id"].as_str().unwrap().to_string());
+            }
+            if !page["hasMore"].as_bool().unwrap() {
+                break;
+            }
+            after = arr.last().and_then(|r| r["id"].as_str()).map(str::to_owned);
+        }
+        Ok(all)
+    };
+
+    assert_eq!(
+        collect_pages("asc")?,
+        vec!["e1", "e2", "e3", "e4", "e_null1", "e_null2"]
+    );
+    assert_eq!(
+        collect_pages("desc")?,
+        vec!["e4", "e3", "e2", "e1", "e_null2", "e_null1"]
+    );
+    Ok(())
+}
+
+#[test]
+fn playback_filter_watched_complements_unread() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = crate::test_state::make_test_state(dir.path());
+    {
+        let conn = state.subcast.db.lock();
+        conn.execute(
+            "INSERT INTO shows(id,title,kind,feed_url) VALUES('pod','播客','podcast','https://example.org/p.xml')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO episodes(id,show_id,guid,title,published,duration,progress,watched_override) VALUES
+              ('done_ovr','pod','g1','手标已看',500,1000,0,'done'),
+              ('unseen_ovr','pod','g2','手标未看',400,1000,990,'unseen'),
+              ('auto_done','pod','g3','自动已看',300,200,192,NULL),
+              ('in_prog','pod','g4','播放中',200,1000,300,NULL),
+              ('fresh','pod','g5','未播放',100,1000,0,NULL)",
+            [],
+        )?;
+    }
+    let ids = |filter: &str| -> Result<Vec<String>> {
+        let page = list(
+            &state,
+            serde_json::from_value(json!({ "showId": "pod", "playbackFilter": filter }))?,
+        )?;
+        Ok(page["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect())
+    };
+    assert_eq!(ids("watched")?, vec!["done_ovr", "auto_done"]);
+    assert_eq!(ids("unread")?, vec!["unseen_ovr", "in_prog", "fresh"]);
+    Ok(())
+}
+
+#[test]
+fn month_filter_respects_timezone_and_preserves_full_month_counts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = crate::test_state::make_test_state(dir.path());
+    // 2026-02-28 20:00:00Z == 2026-03-01 04:00:00+08:00 (March in UTC+8, Feb in UTC and UTC-5)
+    let boundary_ms = chrono::NaiveDate::from_ymd_opt(2026, 2, 28)
+        .unwrap()
+        .and_hms_opt(20, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let feb_ms = chrono::NaiveDate::from_ymd_opt(2026, 2, 10)
+        .unwrap()
+        .and_hms_opt(12, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let jan_sec = chrono::NaiveDate::from_ymd_opt(2026, 1, 15)
+        .unwrap()
+        .and_hms_opt(12, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp();
+    {
+        let conn = state.subcast.db.lock();
+        conn.execute(
+            "INSERT INTO shows(id,title,kind,feed_url) VALUES('pod','播客','podcast','https://example.org/p.xml')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO episodes(id,show_id,guid,title,published) VALUES
+              ('b_ep','pod','gb','边界',?1),
+              ('f_ep','pod','gf','二月',?2),
+              ('j_ep','pod','gj','一月秒',?3)",
+            rusqlite::params![boundary_ms, feb_ms, jan_sec],
+        )?;
+    }
+
+    // In UTC+8 (+480): 2026-03 has b_ep, 2026-02 has f_ep, 2026-01 has j_ep.
+    let mar_east = list(
+        &state,
+        serde_json::from_value(json!({
+            "showId": "pod",
+            "month": "2026-03",
+            "tzOffsetMinutes": 480
+        }))?,
+    )?;
+    assert_eq!(
+        mar_east["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["b_ep"]
+    );
+    // monthCounts ignores the active month filter so calendar stays populated.
+    assert_eq!(
+        mar_east["monthCounts"],
+        json!([
+            { "month": "2026-03", "count": 1 },
+            { "month": "2026-02", "count": 1 },
+            { "month": "2026-01", "count": 1 }
+        ])
+    );
+
+    // In UTC-5 (-300): b_ep falls in 2026-02 alongside f_ep.
+    let feb_west = list(
+        &state,
+        serde_json::from_value(json!({
+            "showId": "pod",
+            "month": "2026-02",
+            "tzOffsetMinutes": -300
+        }))?,
+    )?;
+    assert_eq!(
+        feb_west["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["b_ep", "f_ep"]
+    );
+    assert_eq!(
+        feb_west["monthCounts"],
+        json!([
+            { "month": "2026-02", "count": 2 },
+            { "month": "2026-01", "count": 1 }
+        ])
+    );
+
+    // Invalid month returns empty list cleanly.
+    let bad = list(
+        &state,
+        serde_json::from_value(json!({ "showId": "pod", "month": "2026-13" }))?,
+    )?;
+    assert_eq!(bad["episodes"].as_array().unwrap().len(), 0);
     Ok(())
 }

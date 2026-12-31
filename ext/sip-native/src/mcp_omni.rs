@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 调研优先使用 topic，兼容旧助理的 query。显式空来源不回退联网。depends on state::SipState, ambient_brain, bilibili, discovery, hn, hn_discussion, media, mcp_handlers, readability, social, social_discover, ted, wechat_mp, youtube, subcast_core::{ai, ctx::NoopSink, db, llm, ops, settings}
- * [OUTPUT]: 播客先剔除视频再截取。exports smart_excerpt, query_platform_fanout, handle_fetch_content, handle_research, handle_translate, handle_generate_cards, handle_run_pipeline
+ * [OUTPUT]: 播客先剔除视频再截取。向两种 MCP 入口提供分页参数和文本切片。exports smart_excerpt, query_platform_fanout, handle_fetch_content, handle_research, handle_translate, handle_generate_cards, handle_run_pipeline
  * [POS]: CLI-converged omnichannel acquisition, parallel fan-out, two-phase intelligence research, translation, card generation, and multi-stage pipeline engine shared by HTTP and stdio MCP
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -83,7 +83,25 @@ pub fn smart_excerpt(text: &str, max_chars: usize) -> String {
     format!("{head}\n\n[... middle excerpt ...]\n\n{mid}\n\n[... tail excerpt ...]\n\n{tail}")
 }
 
-fn format_text_slice(
+// HTTP 和命令行以字符计数，使用相同的页长上限。
+pub(crate) fn fetch_page_options(args: &Value) -> (&str, usize, usize) {
+    let excerpt_mode = args
+        .get("excerpt_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("paginate");
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let max_chars = args
+        .get("max_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or(mcp_handlers::DEFAULT_DOC_MAX_CHARS as u64)
+        .clamp(
+            mcp_handlers::MIN_DOC_MAX_CHARS as u64,
+            mcp_handlers::MAX_DOC_MAX_CHARS as u64,
+        ) as usize;
+    (excerpt_mode, offset, max_chars)
+}
+
+pub(crate) fn format_text_slice(
     text: &str,
     excerpt_mode: &str,
     offset: usize,
@@ -296,19 +314,7 @@ pub fn handle_fetch_content(state: &Arc<SipState>, args: &Value) -> Result<Value
     })?;
     let no_enrich = args.get("no_enrich").and_then(Value::as_bool).unwrap_or(false);
     let include_zh = args.get("include_zh").and_then(Value::as_bool).unwrap_or(true);
-    let excerpt_mode = args
-        .get("excerpt_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("paginate");
-    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let max_chars = args
-        .get("max_chars")
-        .and_then(Value::as_u64)
-        .unwrap_or(mcp_handlers::DEFAULT_DOC_MAX_CHARS as u64)
-        .clamp(
-            mcp_handlers::MIN_DOC_MAX_CHARS as u64,
-            mcp_handlers::MAX_DOC_MAX_CHARS as u64,
-        ) as usize;
+    let (excerpt_mode, offset, max_chars) = fetch_page_options(args);
 
     // 1. Explicit modality prefixes
     if let Some(id) = target.strip_prefix("ep:") {
@@ -852,7 +858,7 @@ async fn query_one_platform_normalized(
                 }
             }
             "podcast" => {
-                if let Ok(v) = crate::media::search_media(&state, &query, None).await {
+                if let Ok(v) = crate::media::search_media(&state, &query, None, Some("podcast")).await {
                     if let Some(arr) = v["results"].as_array() {
                         for it in arr.iter().filter(|it| it["isVideo"] != true).take(limit) {
                             hits.push(ResearchHit {

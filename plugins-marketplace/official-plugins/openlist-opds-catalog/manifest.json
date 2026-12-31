@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 2,
+  "id": "openlist-opds-catalog",
+  "name": "OpenList / OPDS 书库浏览器",
+  "tagline": "浏览自建 OpenList/AList 网盘或任意 OPDS 1.2 书库并一键导入书架。",
+  "description": "官方参考插件：统一接入自建 OpenList/AList 多网盘聚合服务或标准 OPDS 1.2 电子书目录，支持目录浏览、关键词检索与直接导入 Sip 书架阅读。兼容局域网 NAS 地址。",
+  "version": "1.0.0",
+  "author": "Sip Community",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/sip",
+  "repository": "https://github.com/joeseesun/sip",
+  "category": "catalog",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["catalog"],
+  "mobileCompatible": true,
+  "tags": ["openlist", "alist", "opds", "nas", "cloud-drive", "books"],
+  "permissions": {
+    "domains": ["*"],
+    "localNetwork": true,
+    "fs": "none",
+    "secrets": ["token", "password"],
+    "dataScopes": []
+  },
+  "settingsSchema": [
+    {
+      "key": "mode",
+      "label": "书库协议",
+      "description": "选择 OpenList/AList API 或标准 OPDS 1.2 目录。",
+      "kind": "select",
+      "default": "openlist",
+      "options": [
+        { "value": "openlist", "label": "OpenList / AList 网盘" },
+        { "value": "opds", "label": "OPDS 1.2 书库" }
+      ]
+    },
+    {
+      "key": "serverUrl",
+      "label": "服务地址",
+      "description": "例如 http://127.0.0.1:5244 或 https://www.gutenberg.org/ebooks/search.opds/",
+      "kind": "url",
+      "required": true,
+      "placeholder": "http://127.0.0.1:5244"
+    },
+    {
+      "key": "rootPath",
+      "label": "默认根目录",
+      "description": "仅 OpenList/AList 模式生效，默认从根目录开始浏览。",
+      "kind": "string",
+      "default": "/",
+      "placeholder": "/books"
+    },
+    {
+      "key": "token",
+      "label": "API Token（可选）",
+      "description": "OpenList/AList 私有目录所需的 Authorization Token。",
+      "kind": "secret",
+      "placeholder": ""
+    },
+    {
+      "key": "username",
+      "label": "用户名（可选）",
+      "description": "OPDS Basic 认证用户名（如 Calibre-Web / Komga / Standard Ebooks）。",
+      "kind": "string",
+      "placeholder": ""
+    },
+    {
+      "key": "password",
+      "label": "密码（可选）",
+      "description": "OPDS Basic 认证密码，仅加密保存在本机。",
+      "kind": "secret",
+      "placeholder": ""
+    }
+  ]
+}

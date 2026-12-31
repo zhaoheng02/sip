@@ -6,6 +6,7 @@
  */
 import { formatGlobalShortcutLabel } from "../utils/globalShortcuts";
 import { isNetBookSourcesEnabled, isQiaomuEbookEnabled } from "../utils/labs";
+import { openHistoryHub } from "../store/historyStore";
 import { Clipboard } from "nsh";
 import { sipApi } from "../api/client";
 import {
@@ -51,10 +52,12 @@ import { SIP_THEMES } from "../utils/tokens";
 import { openSubscriptionManager } from "./FeedGroups";
 import { openActivityCenter } from "../store/activity";
 import { openAiMemoryModal } from "../store/aiMemory";
+import { enabledCatalogPlugins, openPluginCatalog } from "../store/pluginStore";
 import { checkForUpdatesNow, restartToApplyUpdate, updaterState } from "../store/updater";
 import {
   ArrowLeftRight,
   BarChart3,
+  Blocks,
   BookMarked,
   BookOpen,
   Bookmark,
@@ -72,6 +75,7 @@ import {
   MessageCircle,
   Minimize2,
   Monitor,
+  History,
   Palette,
   PanelLeftClose,
   PanelRightOpen,
@@ -250,6 +254,30 @@ export function buildCommandCatalog(workspace: WorkspaceCommands): CommandAction
       run: () => openSubscriptionManager({ tab: "subscriptions", kind: "all" }),
     },
     {
+      id: "nav-plugins-market",
+      label: t("plugins.title"),
+      group: t("command.groupActions"),
+      keywords: "plugin marketplace notion obsidian openlist opds 插件 市场 导出 网盘",
+      icon: Blocks,
+      run: () => void selectChannel({ mode: "plugins", tab: "browse", label: t("plugins.title") }),
+    },
+    {
+      id: "nav-plugins-build",
+      label: t("plugins.settingsCard.openBuild"),
+      group: t("command.groupActions"),
+      keywords: "plugin agent ai skill build 开发 插件 生成",
+      icon: Blocks,
+      run: () => void selectChannel({ mode: "plugins", tab: "build", label: t("plugins.title") }),
+    },
+    ...enabledCatalogPlugins().map((p) => ({
+      id: `plugin-cat-${p.manifest.id}`,
+      label: `${p.manifest.name} · ${t("plugins.openCatalog")}`,
+      group: t("plugins.title"),
+      keywords: `${p.manifest.name} ${p.manifest.tags.join(" ")} plugin catalog`,
+      icon: Cloud,
+      run: () => openPluginCatalog(p),
+    })),
+    {
       id: "act-webdav-sync",
       label: t("command.syncBooks"),
       group: t("command.groupActions"),
@@ -395,6 +423,15 @@ export function buildCommandCatalog(workspace: WorkspaceCommands): CommandAction
           },
         ]
       : []),
+    {
+      id: "nav-history",
+      label: t("nav.visitHistory"),
+      group: t("command.groupNav"),
+      keywords: "history recent 历史 最近浏览 浏览记录",
+      shortcut: formatGlobalShortcutLabel("mod+y"),
+      icon: History,
+      run: () => void openHistoryHub(),
+    },
     {
       id: "nav-bookmarks",
       label: t("command.savedItems"),

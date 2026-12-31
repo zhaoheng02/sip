@@ -1,3 +1,7 @@
+//! [INPUT]: 公开单集、音频地址与 SubCast 时间轴。
+//! [OUTPUT]: 频道和精读详情，按音频摘要读取发言时码。
+//! [POS]: timed_pages 优先使用服务端时间稿。缺稿时直读单集。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
 //! 乔木精读 channels (lex.qiaomu.ai, nopriors.qiaomu.ai, …): curated shows with Chinese titles, Chinese summaries,
 //! a Chinese deep-read for each episode and, for many, the original transcript. Each site is static: the episode
 //! list is `/data/episodes.json`; an episode page carries the audio, the deep-read and the transcript.
@@ -555,12 +559,13 @@ pub async fn detail(link: &str) -> Result<Detail> {
     Ok(Detail { audio, deep_read, transcript })
 }
 
-/// Sentence timestamps the sites' speech recognition saved for an episode's audio (from 2026-11 on; older episodes
-/// have none). Keyed like podcast-ops/doubao_asr.py `timed_key`: the first 32 hex digits of SHA-256 of the URL.
+/// 识别稿和精读站有时码的原稿共用音频 URL 的 SHA-256 前 32 位。
 pub async fn timed_transcript(audio_url: &str) -> Option<Vec<Segment>> {
     use sha2::{Digest, Sha256};
     let key = &hex::encode(Sha256::digest(audio_url.trim().as_bytes()))[..32];
-    let v = net::get_json(&format!("https://subcast.qiaomu.ai/tools/timed/{key}.json")).await.ok()?;
+    let response = net::client().get(format!("https://subcast.qiaomu.ai/tools/timed/{key}.json"))
+        .timeout(Duration::from_secs(6)).send().await.ok()?.error_for_status().ok()?;
+    let v: serde_json::Value = response.json().await.ok()?;
     let segs: Vec<Segment> = v["segments"]
         .as_array()?
         .iter()
@@ -572,7 +577,7 @@ pub async fn timed_transcript(audio_url: &str) -> Option<Vec<Segment>> {
                 words: None,
             })
         })
-        .filter(|s| !s.text.is_empty() && s.end >= s.start)
+        .filter(|s| !s.text.is_empty() && s.start >= 0.0 && s.end > s.start)
         .collect();
     (segs.len() > 10).then_some(segs)
 }

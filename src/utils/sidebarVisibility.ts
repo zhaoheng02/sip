@@ -14,6 +14,7 @@ import type {
 
 export type SidebarModuleId =
   | "discover"
+  | "history"
   | "forYou"
   | "assistant"
   | "walk"
@@ -43,6 +44,7 @@ export const ALL_SIDEBAR_MODULES: readonly SidebarModuleId[] = [
   "forYou",
   "allSubs",
   "discover",
+  "history",
   "bookshelf",
   "clips",
   "saved",
@@ -59,6 +61,7 @@ export const ALL_SIDEBAR_MODULES: readonly SidebarModuleId[] = [
 
 export const SIDEBAR_MODULE_LABELS: Record<SidebarModuleId, string> = {
   discover: "探索发现",
+  history: "最近浏览",
   forYou: "今日细品",
   assistant: "学习助理",
   walk: "随机漫步",
@@ -81,6 +84,7 @@ export const SIDEBAR_MODULE_LABELS: Record<SidebarModuleId, string> = {
 
 export const DEFAULT_SIDEBAR_VISIBILITY_PATCH: Partial<SipSettings> = {
   showDiscover: true,
+  showHistory: false,
   showForYou: true,
   showAssistant: true,
   showWalk: true,
@@ -127,6 +131,8 @@ export function isSidebarModuleVisible(
   switch (id) {
     case "discover":
       return s.showDiscover !== false;
+    case "history":
+      return Boolean(s.showHistory);
     case "forYou":
       return s.showForYou !== false;
     case "assistant":
@@ -200,7 +206,8 @@ export function hasVisibleTopNav(s: SipSettings): boolean {
     isSidebarModuleVisible(s, "assistant") ||
     isSidebarModuleVisible(s, "forYou") ||
     isSidebarModuleVisible(s, "allSubs") ||
-    isSidebarModuleVisible(s, "discover")
+    isSidebarModuleVisible(s, "discover") ||
+    isSidebarModuleVisible(s, "history")
   );
 }
 
@@ -224,6 +231,8 @@ export function buildHideModulePatch(
   switch (id) {
     case "discover":
       return { patch: { showDiscover: false }, undoPatch: { showDiscover: s.showDiscover ?? true } };
+    case "history":
+      return { patch: { showHistory: false }, undoPatch: { showHistory: Boolean(s.showHistory) } };
     case "forYou":
       return { patch: { showForYou: false }, undoPatch: { showForYou: s.showForYou ?? true } };
     case "assistant":
@@ -302,6 +311,8 @@ export function isChannelHiddenBySidebar(
   switch (ch.mode) {
     case "discover":
       return !isSidebarModuleVisible(s, "discover");
+    case "history":
+      return !isSidebarModuleVisible(s, "history");
     case "recommend":
       return !isSidebarModuleVisible(s, "forYou");
     case "assistant":

@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 def seed_nsh_locks():
-    # 图标库接受 >=0.7。空工作区会选到与宿主并存、Registry 类型不同的 0.11。
+    # 图标库接受 >=0.7。空工作区会选到与宿主并存、Registry 类型不同的新版核心。
     # 从原生库锁文件开始解析，Cargo 会补齐 NSH 的其他依赖。已有同版锁保留。
     versions = re.compile(r'^name = "nsh-core"\r?\nversion = "([^"]+)"', re.MULTILINE)
     source = Path("ext/sip-native/Cargo.lock").read_text(encoding="utf-8")
@@ -44,8 +44,9 @@ def native_key():
     if candidate := os.environ.get("SIP_CANDIDATE"):
         config["version"] = candidate.split("+", 1)[0]
     source = subprocess.check_output([
-        "git", "ls-tree", "-r", "HEAD", "--", "ext/sip-native", "ext/subcast-core", "nsh.lock",
+        "git", "ls-tree", "-r", "HEAD", "--", "ext/sip-native", "ext/subcast-core", "ext/nsh-platform-macos", "nsh.lock",
         "rust-toolchain.toml", ".cargo", "scripts/pack-hackerbooks.py", "scripts/sample-books.json",
+        "scripts/cmake/ggml-portable-x86.cmake",
     ])
     digest = hashlib.sha256(source)
     digest.update(json.dumps(config, sort_keys=True).encode())

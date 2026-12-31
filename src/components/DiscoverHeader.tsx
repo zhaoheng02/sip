@@ -8,7 +8,7 @@ import { cleanup, computed, signal, Text, View, type InputRef } from "nsh";
 import { Input } from "nsh/base";
 import {
   subscribedShows, obsidianSources, openSettingsPage, openSingleUrlInReader,
-  personalFeeds, qiaomuSources, sidebarVisible, sipSettings,
+  personalFeeds, qiaomuSources, selectChannel, sidebarVisible, sipSettings,
 } from "../store/appStore";
 import type { SocialConfigStatus } from "../types";
 import { classifyClipboardUrl } from "../utils/format";
@@ -17,7 +17,7 @@ import { SIP_ACCENT } from "../utils/tokens";
 import { bilibiliAuth } from "./BilibiliLoginDialog";
 import { pinterestSessionActive } from "./PinterestAccount";
 import { DiscoverScopeBar, isDiscoverLink, scopePlaceholder, type DiscoverSearchScope } from "./DiscoverScopeBar";
-import { ArrowLeft, FolderOpen, Ico, Link2, PanelLeftOpen, Search, X } from "./Icons";
+import { ArrowLeft, Blocks, FolderOpen, Ico, Link2, PanelLeftOpen, Search, X } from "./Icons";
 import { showFolderDialog } from "./SettingsObsidianPanel";
 import { SipButton } from "./SipButton";
 import { isMacPlatform, SipTooltip } from "./SipTooltip";
@@ -130,6 +130,9 @@ export function DiscoverHeader(props: HeaderProps) {
             <SipButton testID="discover-tab-manage" label={()=>`${t("discover.tabSubscribed")} ${count()}`}
               variant={props.tab()==="manage"&&!searching()?"primary":"ghost"} size="sm"
               onPress={()=>select(props.tab()==="manage"&&!searching()?"overview":"manage")}/>
+            <SipButton testID="discover-open-plugins-btn" label={()=>t("plugins.title")} icon={Blocks}
+              variant="ghost" size="sm"
+              onPress={()=>void selectChannel({ mode: "plugins", tab: "browse", label: t("plugins.title") })}/>
             <SipButton testID="discover-folder" label={()=>t("discover.folder")} icon={FolderOpen}
               variant="secondary" size="sm" onPress={()=>showFolderDialog()}/>
           </View>

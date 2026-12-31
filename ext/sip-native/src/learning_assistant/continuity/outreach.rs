@@ -47,7 +47,7 @@ pub(in super::super) struct Plan {
     pub prompt: String,
 }
 
-pub(super) fn sensitive(text: &str) -> bool {
+pub(in super::super) fn sensitive(text: &str) -> bool {
     static HUSH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
         r"(?i)身份[证證]|住址|手机号|手机号码|银行卡|賬號|[账帳]号|病历|病歷|确诊|確診|抑郁|憂鬱|自杀|自殺|",

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReaderScale 和 Player 提供侧栏、阅读器与播放器。测试存储区分文章侧栏缺省和空数组。模拟手动检查或正在升级时的阅读视图。
- * [OUTPUT]: 验证文章侧栏的独立开关、对话回退与临时笔记。核对换栏后的页脚数字与切文归零。通过文章菜单核对中英文字体。区分更新建议与进行中的任务。验证长文换栏、专注模式、伴读和字幕命令、分组检索、跨设备标记已读后连续翻页、输入焦点、订阅行复用与窄窗列宽。
+ * [OUTPUT]: 验证更多菜单文字对齐、分组、舒适排版与文末回顾。验证文章侧栏的独立开关、对话回退与临时笔记。核对换栏后的页脚数字与切文归零。通过文章菜单核对中英文字体。区分更新建议与进行中的任务。验证长文换栏、专注模式、伴读和字幕命令、分组检索、跨设备标记已读后连续翻页、输入焦点、订阅行复用与窄窗列宽。
  * [POS]: 用可重复的渲染工作量检查退化。耗时留给单独的性能对照。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -477,4 +477,55 @@ test("文章 PDF · 通过更多菜单导出当前中英文字体",async()=>{
   await app.press("text:导出为 A4 PDF");
   await app.waitUntil(()=>Boolean(app.storage()["audit.pdf.fonts"]));
   expect(app.storage()["audit.pdf.fonts"]).toBe("Noto Sans SC/Charter");
+});
+
+test("文章更多按用途分组，舒适排版与导出文字对齐，回顾只在文末", async () => {
+  using app = await openReader({ "audit.size": "5", "audit.long": "1" });
+  await app.setViewport(980, 640);
+  await app.waitFor("id:article-document");
+  await app.press("id:article-more");
+  await app.waitFor("id:article-measure");
+  await app.wait(200);
+  expect(app.shows("id:article-recap")).toBe(false);
+  const measure = app.layout("text:舒适行宽与行距")!;
+  const copy = app.layout("text:复制为 Markdown")!;
+  const pdf = app.layout("text:导出为 A4 PDF")!;
+  const archive = app.layout("text:保存离线副本")!;
+  const remove = app.layout("id:article-menu-delete")!;
+  expect(measure.x).toBe(copy.x);
+  expect(measure.x).toBeGreaterThan(app.layout("id:article-measure")!.x + 20);
+  expect(copy.y).toBeGreaterThan(app.layout("id:article-toggle-read")!.y);
+  expect(pdf.y).toBeGreaterThan(copy.y);
+  expect(archive.y).toBeGreaterThan(app.layout("text:发送到 Kindle（EPUB）")!.y);
+  expect(remove.y).toBeGreaterThan(archive.y);
+  expect(remove.clipped).toBe(false);
+  try {
+    await app.screenshot(".nsh/article-more.png");
+  } catch (error) {
+    if (!String(error).includes("a screenshot needs a real platform")) throw error;
+  }
+  await app.press("id:article-measure");
+  expect(app.shows("id:popup-content")).toBe(false);
+  await app.press("id:article-more");
+  await app.waitFor("text:恢复自定义排版");
+  await app.press("id:article-measure");
+  await app.waitFor("id:article-document");
+  await app.scroll("id:article-scroll", 50000);
+  await app.wait(250);
+  await app.press("id:article-recap-end");
+  await app.waitFor("id:recap-copy");
+  await app.press("id:recap-close");
+  await app.waitUntil(() => !app.shows("id:reading-recap"));
+});
+
+test("文章 AI 伴读栏突破旧 520px 上限，拖拽后仍保留正文最小阅读宽度", async () => {
+  using app = await openReader({ "audit.size": "12" });
+  await app.setViewport(1680, 900);
+  await app.waitFor("id:article-document");
+  await app.press("id:article-inspector-open");
+  await app.waitFor("id:article-inspector");
+  await app.drag("id:splitter-inspector", { x: -340, y: 0 });
+  await app.waitUntil(() => app.layout("id:article-inspector")!.width > 600);
+  expect(app.layout("id:article-inspector")!.width).toBeGreaterThan(600);
+  expect(app.layout("id:article-column")!.width).toBeGreaterThanOrEqual(396);
 });

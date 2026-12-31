@@ -1,11 +1,12 @@
 /**
- * [INPUT]: shelfSession 分开记录两种书源的查询。书架面板提供当前命中与打开动作。
+ * [INPUT]: 切换来源时退出整理页。shelfSession 分开记录两种书源的查询。书架面板提供当前命中与打开动作。
  * [OUTPUT]: ShelfTabs 切换书源。createShelfFinder 暴露查找、取消、方向键与回车。ShelfSearch 呈现搜索框。
  * [POS]: 书架顶栏与小窗第二行复用同一控制器。输入法选词优先于书籍导航。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { computed, effect, keymap, signal, Text, View, type InputRef } from "nsh";
 import { Input } from "nsh/base";
+import {desk} from "../shelfHost"
 import { books, weReadBooks } from "../store/bookStore";
 import { t } from "../utils/i18n";
 import { Ico, Search, X } from "./Icons";
@@ -24,7 +25,7 @@ export function ShelfTabs(props: { cloud: () => boolean; source: () => ShelfSour
           const count = () => source === "local" ? books().length : weReadBooks().length;
           return (
             <View testID={`bookshelf-tab-${source}`} role="button"
-              onPress={() => shelfSource.set(source)}
+              onPress={() => {desk.show("home");shelfSource.set(source)}}
               accessibilityLabel={`${label()} ${count()}`} accessibilityState={{ selected: selected() }}
               style={{ cursor: "pointer", height: 29 }}
               class={`justify-center rounded-md px-2.5 ${selected() ? "bg-background shadow-xs" : "hover:bg-background/50 active:opacity-75"}`}>

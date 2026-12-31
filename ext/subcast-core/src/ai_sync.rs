@@ -1,6 +1,5 @@
 //! [INPUT]: depends on serde and serde_json only (no IO, no app state)
-//! [OUTPUT]: provides the AI-config sync object `AiConfig`, `SecretEntry`, `shared_settings`, `merge`,
-//!           `apply_settings`, `same_content`, `is_local_only_provider`, `is_synced_key_account`
+//! [OUTPUT]: provides the AI-config sync object `AiConfig`, `SecretEntry`, `shared_settings` (filtering local-only entries across `providers`, `ttsServices`, and `cloudAsr`), `merge`, `apply_settings`, `same_content`, `is_local_only_provider`, `is_synced_key_account`
 //! [POS]: the cross-device AI-config protocol (docs/SYNC.md "AI config"). The same file lives in two repos:
 //!        subcast `crates/subcast-core/src/ai_sync.rs` and subcast-mobile `src-tauri/src/ai_sync.rs`.
 //!        Keep them byte-identical. Each repo's sync.rs does the IO (storage, keychain, key ledger).
@@ -62,23 +61,28 @@ const SLOTS: &[(&str, &str)] = &[
     ("translateProvider", "translateModel"),
 ];
 
-/// A provider that only works on the device that set it up: a local CLI agent, or a server on loopback.
+/// A provider that only works on the device that set it up: a local CLI agent, a server on loopback,
+/// or a device-bound account session (e.g. ChatGPT sign-in).
 pub fn is_local_only_provider(id: &str, def: Option<&Value>) -> bool {
-    if id.starts_with("agent:") || id.starts_with("cli-") {
+    if id == "chatgpt" || id == "neutts" || id.starts_with("agent:") || id.starts_with("cli-") {
         return true;
     }
     let Some(obj) = def.and_then(Value::as_object) else { return false };
-    if obj.get("protocol").and_then(Value::as_str) == Some("cli") || obj.get("group").and_then(Value::as_str) == Some("local") {
+    if matches!(
+        obj.get("protocol").and_then(Value::as_str),
+        Some("cli" | "chatgpt" | "chatgpt-siwc" | "neutts" | "local" | "system")
+    ) || matches!(obj.get("group").and_then(Value::as_str), Some("local" | "account"))
+    {
         return true;
     }
     let url = obj.get("baseUrl").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
     ["://localhost", "://127.0.0.1", "://0.0.0.0", "://[::1]"].iter().any(|h| url.contains(h))
 }
 
-/// Keychain accounts that travel: provider keys, `asr.<id>`, `tts.<id>`. Never the sync credentials.
+/// Keychain accounts that travel: provider keys, `asr.<id>`, `tts.<id>`. Never the sync credentials or ChatGPT login sessions.
 pub fn is_synced_key_account(account: &str) -> bool {
     let a = account.trim();
-    !a.is_empty() && !a.starts_with("sync.") && a != "opencode-session"
+    !a.is_empty() && !a.starts_with("sync.") && a != "opencode-session" && a != "chatgpt" && !a.starts_with("chatgpt.")
 }
 
 fn local_slot(settings: &Map<String, Value>, slot: &str) -> bool {
@@ -93,7 +97,7 @@ pub fn shared_settings(settings: &Value) -> BTreeMap<String, Value> {
     let Some(obj) = settings.as_object() else { return out };
     for &key in SHARED_KEYS {
         let Some(v) = obj.get(key).filter(|v| !v.is_null()) else { continue };
-        if key == "providers" {
+        if matches!(key, "providers" | "ttsServices" | "cloudAsr") {
             let kept: Map<String, Value> = v
                 .as_object()
                 .map(|m| m.iter().filter(|(id, def)| !is_local_only_provider(id, Some(def))).map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -210,9 +214,9 @@ pub fn apply_settings(stored: &mut Map<String, Value>, shared: &BTreeMap<String,
         if !known.contains(&k.as_str()) || skip.contains(&k.as_str()) {
             continue;
         }
-        if k == "providers" {
+        if matches!(k.as_str(), "providers" | "ttsServices" | "cloudAsr") {
             let mut next: Map<String, Value> = stored
-                .get("providers")
+                .get(k.as_str())
                 .and_then(Value::as_object)
                 .map(|m| m.iter().filter(|(id, def)| is_local_only_provider(id, Some(def))).map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default();
@@ -251,14 +255,38 @@ mod tests {
     #[test]
     fn local_only_providers_and_their_slots_stay_home() {
         let s = json!({
-            "providers": { "agent:claude": {}, "ollama": { "baseUrl": "http://localhost:11434" }, "deepseek": { "model": "v4" } },
-            "chatProvider": "agent:claude", "chatModel": "x", "translateProvider": "deepseek", "asrEngine": "local",
+            "providers": {
+                "agent:claude": {},
+                "ollama": { "baseUrl": "http://localhost:11434" },
+                "chatgpt": { "protocol": "chatgpt-siwc", "model": "gpt-6.3-astra" },
+                "custom-cg": { "protocol": "chatgpt-siwc", "model": "gpt-x" },
+                "deepseek": { "model": "v4" }
+            },
+            "defaultProvider": "chatgpt", "defaultModel": "gpt-6.3-astra",
+            "chatProvider": "agent:claude", "chatModel": "x",
+            "translateProvider": "deepseek", "asrEngine": "local",
+            "ttsServices": {
+                "neutts": { "protocol": "neutts", "model": "mini1-tn1", "voice": "wei", "needsKey": false },
+                "custom": { "protocol": "openai", "baseUrl": "http://127.0.0.1:8880/v1", "needsKey": false },
+                "openai": { "protocol": "openai", "baseUrl": "https://api.openai.com/v1", "needsKey": true }
+            }
         });
         let out = shared_settings(&s);
         assert_eq!(out["providers"], json!({ "deepseek": { "model": "v4" } }));
+        assert_eq!(
+            out["ttsServices"],
+            json!({ "openai": { "protocol": "openai", "baseUrl": "https://api.openai.com/v1", "needsKey": true } })
+        );
+        assert!(!out.contains_key("defaultProvider") && !out.contains_key("defaultModel"));
         assert!(!out.contains_key("chatProvider") && !out.contains_key("chatModel"));
         assert_eq!(out["translateProvider"], "deepseek");
         assert!(!out.contains_key("asrEngine"), "engine choices are per device");
+        assert!(is_local_only_provider("chatgpt", None));
+        assert!(is_local_only_provider("custom-cg", Some(&json!({ "protocol": "chatgpt-siwc" }))));
+        assert!(is_local_only_provider("custom-acc", Some(&json!({ "group": "account" }))));
+        assert!(!is_synced_key_account("chatgpt"));
+        assert!(!is_synced_key_account("chatgpt.session"));
+        assert!(is_synced_key_account("deepseek"));
     }
 
     #[test]

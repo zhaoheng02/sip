@@ -1,10 +1,12 @@
 /**
- * [INPUT]: 原网页、可视区域、术语偏好与翻译缓存。
- * [OUTPUT]: 首屏和动态内容按需翻译，原位对照和恢复。
+ * [INPUT]: 原网页、可视区域、分行翻译、术语偏好与翻译缓存。
+ * [OUTPUT]: Shift 单段译文提供「记笔记」入口。首屏和动态内容按需翻译，原位对照和恢复。
  * [POS]: 整页与单段共用翻译控制器，按当前页面与请求代次提交结果。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { commitTranslation } from "./translationLine.ts";
+import { extractCleanSourceText, PAGE_BATCH_SIZE, translateParagraphs } from "./translationLayout.ts";
+export { extractCleanSourceText } from "./translationLayout.ts";
+import { commitTranslation, ensureBilingualStyles, TR_CLASS, ORIG_CLASS } from "./translationLine.ts";
 import { sendBgMessage } from "./storage.ts";
 import {
   getCachedTranslations,
@@ -84,12 +86,8 @@ const BLOCK_CHILD_TAGS = new Set([
 const PROTECTED_SELECTORS =
   ".monaco-editor,.CodeMirror,.cm-editor,.blob-code,.blob-code-inner,table.js-file-line-container,.highlight,.notranslate,[translate='no'],[role='textbox']";
 
-const STYLE_ID = "sip-ext-bilingual-style";
-const TR_CLASS = "sip-ext-tr";
-const ORIG_CLASS = "sip-ext-orig";
-
 export function fastTextHash(text: string): string {
-  const norm = (text ?? "").replace(/\s+/g, " ").trim();
+  const norm = (text ?? "").replace(/[^\S\n]+/g, " ").trim();
   let h = 2166136261;
   for (let i = 0; i < norm.length; i += 1) {
     h ^= norm.charCodeAt(i);
@@ -116,12 +114,6 @@ export function isCodeOrFormElement(el: Element): boolean {
     return true;
   }
   return false;
-}
-
-export function extractCleanSourceText(el: Element): string {
-  const clone = el.cloneNode(true) as Element;
-  clone.querySelectorAll?.(`.${TR_CLASS}, .sip-ext-gloss`).forEach((n) => n.remove());
-  return (clone.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -331,61 +323,8 @@ function resetTranslatedElement(el: HTMLElement): void {
   delete el.dataset.sipSingle;
 }
 
-function ensureBilingualStyles(): void {
-  if (document.getElementById(STYLE_ID)) return;
-  const style = document.createElement("style");
-  style.id = STYLE_ID;
-  style.textContent = `
-    .${TR_CLASS} {
-      display: block;
-      margin-top: 6px;
-      margin-bottom: 2px;
-      font-size: 0.94em;
-      line-height: 1.65;
-      letter-spacing: 0.01em;
-      font-family: "LXGW WenKai", "Noto Serif SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-      color: inherit;
-      opacity: 0.88;
-      transition: opacity 0.16s ease, filter 0.16s ease, background-color 0.16s ease;
-    }
-    .${TR_CLASS}[data-sip-style="subtle"] { opacity: 0.78; }
-    .${TR_CLASS}[data-sip-style="tint"] {
-      background: rgba(233, 111, 26, 0.075);
-      border-radius: 8px;
-      padding: 6px 10px;
-      opacity: 0.94;
-    }
-    @media (prefers-color-scheme: dark) {
-      .${TR_CLASS}[data-sip-style="tint"] { background: rgba(233, 111, 26, 0.14); }
-    }
-    .${TR_CLASS}[data-sip-style="underline"] {
-      text-decoration: underline;
-      text-decoration-style: dotted;
-      text-decoration-color: rgba(233, 111, 26, 0.45);
-      text-underline-offset: 4px;
-      opacity: 0.9;
-    }
-    .${TR_CLASS}[data-sip-style="blur"] {
-      filter: blur(5px);
-      opacity: 0.72;
-      cursor: pointer;
-    }
-    .${TR_CLASS}[data-sip-style="blur"]:hover { filter: none; opacity: 0.96; }
-    .${TR_CLASS}[data-sip-loading="1"] { opacity: 0.5; font-size: 0.82em; }
-    .${TR_CLASS}[data-sip-error="1"] { filter: none; color: inherit; opacity: 0.88; font-size: 0.82em; }
-    html[data-sip-display-mode="translation-only"] [data-sip-ready="1"]:not([data-sip-compare]) > .${ORIG_CLASS} {
-      display: none !important;
-    }
-    html[data-sip-display-mode="translation-only"] [data-sip-translated="1"] > .${TR_CLASS} {
-      margin-top: 0;
-      font-size: 1em;
-      opacity: 0.96;
-    }
-  `;
-  (document.head ?? document.documentElement).appendChild(style);
-}
-
 export class BilingualPageController {
+  onParagraphNote?: (line: HTMLElement, rect: DOMRect) => void;
   private active = false;
   private style: BilingualStyle = "subtle";
   private displayMode: BilingualDisplayMode = "bilingual";
@@ -592,6 +531,12 @@ export class BilingualPageController {
     return true;
   }
 
+  private translate(texts: string[], gen: number, url: string) {
+    return translateParagraphs(texts, {
+      target: this.targetLang, engine: this.engine, persona: this.persona, glossary: this.glossary,
+    }, () => gen === this.generation && location.href === url);
+  }
+
   async translateSingleElement(el: HTMLElement): Promise<boolean> {
     if (isInsideSkipped(el) || isCodeOrFormElement(el)) return false;
     ensureBilingualStyles();
@@ -619,19 +564,7 @@ export class BilingualPageController {
     el.appendChild(placeholder);
 
     try {
-      const res = await sendBgMessage<{
-        ok?: boolean;
-        translations?: string[];
-        error?: string;
-      }>({
-        type: "SIP_TRANSLATE_BATCH",
-        texts: [text],
-        target: this.targetLang,
-        engine: this.engine,
-        persona: this.persona,
-        glossary: this.glossary,
-        title: document.title,
-      });
+      const res = await this.translate([text], gen, startedUrl);
       // Reject stale replies after toggle, navigation, or recycled DOM node
       if (
         gen !== this.generation ||
@@ -639,6 +572,10 @@ export class BilingualPageController {
         !el.isConnected ||
         fastTextHash(extractCleanSourceText(el)) !== expectedHash
       ) {
+        return false;
+      }
+      if (!res?.ok && res?.errorCode === "consent_required") {
+        this.paintConsentPrompt(el, placeholder, text);
         return false;
       }
       const tr = res?.ok ? (res.translations?.[0] ?? "").trim() : "";
@@ -653,6 +590,29 @@ export class BilingualPageController {
     }
   }
 
+  private paintConsentPrompt(el: HTMLElement, node: HTMLElement, text: string): void {
+    if (node.parentElement !== el) return;
+    node.removeAttribute("data-sip-loading");
+    node.setAttribute("data-sip-error", "consent");
+    node.textContent = "";
+    const msg = document.createElement("span");
+    msg.textContent = "未连接 Sip：允许启用免费在线翻译（文本将发往外部服务）？";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "允许并翻译";
+    btn.style.cssText = "margin-left:8px;padding:2px 8px;border-radius:6px;border:1px solid currentColor;background:transparent;color:inherit;font:inherit;font-weight:600;cursor:pointer;";
+    btn.onclick = async (ev) => {
+      ev.stopPropagation();
+      btn.disabled = true;
+      btn.textContent = "启用中…";
+      await sendBgMessage({ type: "SIP_SAVE_SETTINGS", patch: { standaloneOnlineTranslateConsent: true } }).catch(() => {});
+      resetTranslatedElement(el);
+      void this.translateSingleElement(el);
+    };
+    node.append(msg, btn);
+    void text;
+  }
+
   private paint(el: HTMLElement, node: HTMLElement, text: string, value: string, error = ""): void {
     if (node.parentElement !== el || fastTextHash(extractCleanSourceText(el)) !== fastTextHash(text)) return;
     if (value.trim() && value.trim() !== text && this.displayMode === "translation-only") wrapOriginalChildren(el);
@@ -662,6 +622,18 @@ export class BilingualPageController {
       if (single) void this.translateSingleElement(el);
       else if (this.active) this.enqueue(el);
     }, error);
+    if (!this.onParagraphNote || el.dataset.sipSingle !== "1" || !value.trim() || !node.isConnected) return;
+    // 按钮文字用样式绘制，保持译文快照和可复制正文一致。
+    const button = document.createElement("button");
+    button.className = "sip-paragraph-note";
+    button.type = "button";
+    button.setAttribute("aria-label", "给整段记笔记");
+    button.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.isTrusted) this.onParagraphNote?.(node, button.getBoundingClientRect());
+    };
+    node.append(button);
   }
 
   private enqueue(el: HTMLElement): void {
@@ -701,7 +673,7 @@ export class BilingualPageController {
           window.innerHeight,
           (el) => el.getBoundingClientRect(),
         );
-        const batch = this.queue.splice(0, 8);
+        const batch = this.queue.splice(0, PAGE_BATCH_SIZE);
         if (batch.length === 0) continue;
 
         const texts = batch.map((el) => extractCleanSourceText(el));
@@ -737,20 +709,17 @@ export class BilingualPageController {
         if (missTexts.length === 0) continue;
 
         try {
-          const res = await sendBgMessage<{
-            ok?: boolean;
-            translations?: string[];
-            error?: string;
-          }>({
-            type: "SIP_TRANSLATE_BATCH",
-            texts: missTexts,
-            target: this.targetLang,
-            engine: this.engine,
-            persona: this.persona,
-            glossary: this.glossary,
-            title: document.title,
-          });
+          const res = await this.translate(missTexts, gen, startedUrl);
           if (!this.active || gen !== this.generation || location.href !== startedUrl) return;
+          if (!res?.ok && res?.errorCode === "consent_required") {
+            missIndices.forEach((origIdx, mIdx) => {
+              const el = batch[origIdx];
+              if (!el.isConnected) return;
+              const node = el.querySelector<HTMLElement>(`.${TR_CLASS}`);
+              if (node) this.paintConsentPrompt(el, node, missTexts[mIdx]);
+            });
+            continue;
+          }
           const translations = res?.translations ?? [];
           const toCache: Array<{ key: string; value: string }> = [];
           missIndices.forEach((origIdx, mIdx) => {

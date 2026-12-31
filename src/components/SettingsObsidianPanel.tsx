@@ -1,10 +1,10 @@
 /**
  * [INPUT]: 从 appStore 读取订阅。sipApi 提供本机目录建议、选取和导出。SipDialog 提供统一弹窗壳。
- * [OUTPUT]: SettingsObsidianSection 可限制展示的文件夹。另提供 LocalFolderDialog 与弹窗开关。
+ * [OUTPUT]: SettingsObsidianSection 通过 onExtensions 直达浏览器扩展。另提供 LocalFolderDialog 与弹窗开关。
  * [POS]: 发现、订阅设置和侧栏共用本地文件夹流程。确认添加后才读取正文。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Clipboard, openUrl, Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -12,8 +12,8 @@ import {
 } from "../store/appStore";
 import { looksLikeClipFolder } from "../utils/clipsHub";
 import type { ObsidianSource, SuggestedFolder } from "../types";
-import { Check, Copy, ExternalLink, FolderOpen, FolderPlus, Plus } from "./Icons";
-import { QIAOMU_CLIPPER_STORE_URL } from "./SettingsClipperCard";
+import { ChevronRight, FolderOpen, FolderPlus, Plus } from "./Icons";
+import { t } from "../utils/i18n";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
 
@@ -246,35 +246,11 @@ export function LocalFolderDialog() {
   );
 }
 
-export function SettingsObsidianSection(props:{compact?:boolean; sources?:()=>ObsidianSource[]}={}) {
+export function SettingsObsidianSection(props:{compact?:boolean; sources?:()=>ObsidianSource[]; onExtensions?:()=>void}={}) {
   const exporting = signal(false);
   const clipFolderPath = signal("");
   const clipIsDefault = signal(true);
   const savingClipFolder = signal(false);
-  const copyingConnectCode = signal(false);
-  const copiedConnectCode = signal(false);
-
-  async function copyClipperConnectCode() {
-    if (copyingConnectCode()) return;
-    copyingConnectCode.set(true);
-    try {
-      const st = await sipApi.getMcpStatus();
-      if (!st.running || !st.port || !st.token) {
-        notify("本地连接服务未就绪，请稍后重试", "error");
-        return;
-      }
-      const bridgeUrl = `http://127.0.0.1:${st.port}`;
-      const code = `sip://connect?url=${encodeURIComponent(bridgeUrl)}&token=${encodeURIComponent(st.token)}`;
-      await Clipboard.write({ text: code });
-      copiedConnectCode.set(true);
-      notify("已复制连接码，去 Chrome 乔木剪藏「设置 → Sip · 细品」粘贴即可");
-      setTimeout(() => copiedConnectCode.set(false), 2200);
-    } catch (e) {
-      notify(`复制连接码失败：${String(e)}`, "error");
-    } finally {
-      copyingConnectCode.set(false);
-    }
-  }
 
   if (!props.compact) {
     void sipApi.getClipFolder().then((res) => {
@@ -358,31 +334,10 @@ export function SettingsObsidianSection(props:{compact?:boolean; sources?:()=>Ob
             />
           </View>
         </View>
-        <View class="flex-row items-center gap-3 pb-2.5 border-b border-border">
-          <View class="flex-1 min-w-0 gap-1">
-            <Text class={title}>连接乔木剪藏 Chrome 扩展</Text>
-            <Text class={hint}>安装扩展后自动连接本机 Sip，手动配对可复制连接码。</Text>
-          </View>
-          <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-            <SipButton
-              testID="clipper-obsidian-store-btn"
-              label="去 Chrome 商店安装"
-              size="xs"
-              variant="ghost"
-              icon={ExternalLink}
-              onPress={() => void openUrl(QIAOMU_CLIPPER_STORE_URL)}
-            />
-            <SipButton
-              testID="clipper-copy-connect-code"
-              label={() => (copiedConnectCode() ? "已复制连接码" : "复制连接码")}
-              loadingLabel="读取中…"
-              loading={copyingConnectCode}
-              size="xs"
-              variant={() => (copiedConnectCode() ? "success" : "secondary")}
-              icon={copiedConnectCode() ? Check : Copy}
-              onPress={() => void copyClipperConnectCode()}
-            />
-          </View>
+        <View class="flex-row flex-wrap items-center gap-3 pb-2.5 border-b border-border">
+          <Text class={`flex-1 ${title}`}>{t("chromeExtension.folders")}</Text>
+          <SipButton testID="folders-browser-extensions" size="xs" variant="secondary" icon={ChevronRight}
+            label={() => t("settings.nav.integrations")} onPress={() => props.onExtensions?.()} />
         </View>
       </If>
       <View class="flex-row items-center gap-2">

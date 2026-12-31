@@ -1,5 +1,5 @@
 //! [INPUT]: Provider 指定服务地址、模型和思考模式。net 提供 HTTP 客户端。
-//! [OUTPUT]: chat_with_images 只给本轮问题附图。读取模型凭据，发送对话请求，解析流式增量与最终回复。
+//! [OUTPUT]: 内存缓存密钥消除每次 Keychain IPC。Anthropic 长正文首消息自动打 Prefix-Cache 断点。chat_with_images_ext 实时透传 thinking/reasoning 增量与 cacheHitPct。只给本轮问题附图。
 //! [POS]: 通用模型传输层。按官方域名与模型名限制 Index 翻译输出。截断时拒绝交付。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 //!
@@ -15,11 +15,15 @@ use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use parking_lot::RwLock;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 const KEYRING_SERVICE: &str = "ai.qiaomu.subcast";
 static NO_KEYCHAIN: AtomicBool = AtomicBool::new(false);
+static KEY_CACHE: once_cell::sync::Lazy<RwLock<HashMap<String, Option<String>>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
 static KEY_PERSIST_HOOK: OnceLock<Arc<dyn Fn(&str, &str) + Send + Sync>> = OnceLock::new();
 static KEY_READ_HOOK: OnceLock<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>> = OnceLock::new();
 
@@ -95,6 +99,142 @@ pub struct Message {
     pub content: String,
 }
 
+#[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ToolChatOutcome {
+    pub text: String,
+    pub tool_calls: Vec<NativeToolCall>,
+    pub used_native_tools: bool,
+}
+
+#[derive(Default)]
+struct OpenAiToolCallAcc {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+fn absorb_openai_tool_deltas(acc: &mut std::collections::BTreeMap<usize, OpenAiToolCallAcc>, tool_calls: &Value) {
+    let Some(arr) = tool_calls.as_array() else { return };
+    for (pos, tc) in arr.iter().enumerate() {
+        let idx = tc.get("index").and_then(Value::as_u64).map(|n| n as usize).unwrap_or(pos);
+        let entry = acc.entry(idx).or_default();
+        if let Some(id) = tc.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            entry.id = id.to_string();
+        }
+        if let Some(func) = tc.get("function") {
+            if let Some(name) = func.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                entry.name.push_str(name);
+            }
+            if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                entry.arguments.push_str(args);
+            } else if let Some(args_obj) = func.get("arguments").filter(|v| v.is_object()) {
+                entry.arguments = args_obj.to_string();
+            }
+        }
+    }
+}
+
+fn finalize_openai_tool_calls(acc: std::collections::BTreeMap<usize, OpenAiToolCallAcc>) -> Vec<NativeToolCall> {
+    acc.into_iter()
+        .filter_map(|(idx, entry)| {
+            let name = entry.name.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let args = if entry.arguments.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(entry.arguments.trim()).unwrap_or_else(|_| json!({}))
+            };
+            Some(NativeToolCall {
+                id: if entry.id.trim().is_empty() { format!("call_{idx}") } else { entry.id },
+                name,
+                arguments: args,
+            })
+        })
+        .collect()
+}
+
+fn absorb_anthropic_tool_event(
+    acc: &mut std::collections::BTreeMap<usize, OpenAiToolCallAcc>,
+    v: &Value,
+) {
+    match v["type"].as_str() {
+        Some("content_block_start") => {
+            let cb = &v["content_block"];
+            if cb["type"].as_str() == Some("tool_use") {
+                let idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let entry = acc.entry(idx).or_default();
+                if let Some(id) = cb["id"].as_str().filter(|s| !s.is_empty()) {
+                    entry.id = id.to_string();
+                }
+                if let Some(name) = cb["name"].as_str().filter(|s| !s.is_empty()) {
+                    entry.name = name.to_string();
+                }
+                if let Some(input) = cb.get("input").filter(|x| x.is_object() && !x.as_object().is_some_and(|m| m.is_empty())) {
+                    entry.arguments = input.to_string();
+                }
+            }
+        }
+        Some("content_block_delta") => {
+            let delta = &v["delta"];
+            if delta["type"].as_str() == Some("input_json_delta") {
+                let idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(partial) = delta["partial_json"].as_str() {
+                    acc.entry(idx).or_default().arguments.push_str(partial);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_anthropic_nonstream_tool_calls(v: &Value) -> Vec<NativeToolCall> {
+    let mut out = Vec::new();
+    let Some(arr) = v["content"].as_array() else { return out };
+    for (idx, block) in arr.iter().enumerate() {
+        if block["type"].as_str() != Some("tool_use") {
+            continue;
+        }
+        let name = block["name"].as_str().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let id = block["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("toolu_{idx}"));
+        let arguments = block.get("input").filter(|x| x.is_object()).cloned().unwrap_or_else(|| json!({}));
+        out.push(NativeToolCall { id, name, arguments });
+    }
+    out
+}
+
+fn is_tools_unsupported_error(status: u16, body_lower: &str) -> bool {
+    matches!(status, 400 | 422)
+        && (body_lower.contains("tool") || body_lower.contains("function"))
+        && (body_lower.contains("unsupported")
+            || body_lower.contains("not support")
+            || body_lower.contains("unknown")
+            || body_lower.contains("unrecognized")
+            || body_lower.contains("extra")
+            || body_lower.contains("invalid")
+            || body_lower.contains("not allowed"))
+}
+
 fn is_keychain_duplicate_msg(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     lower.contains("already exists") || lower.contains("-25299") || lower.contains("duplicate")
@@ -127,6 +267,10 @@ pub fn set_key(provider: &str, key: &str) -> Result<()> {
     if let Some(hook) = KEY_PERSIST_HOOK.get() {
         hook(provider, trimmed);
     }
+    KEY_CACHE.write().insert(
+        provider.to_string(),
+        (!trimmed.is_empty()).then(|| trimmed.to_string()),
+    );
     if skip_keychain() {
         return Ok(());
     }
@@ -211,11 +355,15 @@ pub fn get_key(provider: &str) -> Option<String> {
     if skip_keychain() {
         return None;
     }
-    keyring::Entry::new(KEYRING_SERVICE, provider)
-        .ok()?
-        .get_password()
+    if let Some(cached) = KEY_CACHE.read().get(provider) {
+        return cached.clone();
+    }
+    let loaded = keyring::Entry::new(KEYRING_SERVICE, provider)
         .ok()
-        .filter(|k| !k.trim().is_empty())
+        .and_then(|e| e.get_password().ok())
+        .filter(|k| !k.trim().is_empty());
+    KEY_CACHE.write().insert(provider.to_string(), loaded.clone());
+    loaded
 }
 
 pub fn key_source(provider: &str) -> Option<&'static str> {
@@ -249,6 +397,13 @@ fn opencode_session() -> &'static str {
 }
 
 fn needs_opencode_session(base_url: &str) -> bool { base_url.contains("opencode.ai") }
+
+fn is_perplexity_api(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.perplexity.ai")))
+        .unwrap_or(false)
+}
 
 fn openai_url(base: &str) -> String {
     let b = base.trim().trim_end_matches('/');
@@ -292,6 +447,29 @@ fn anthropic_system(model: &str, system: &str) -> Value {
     } else {
         json!(system)
     }
+}
+
+/// Anthropic `messages`: marks a stable long leading context message (`messages[0]`) with an ephemeral
+/// cache breakpoint when there is at least one follow-up turn so repeated side-panel Q&A hits KV-Cache.
+fn anthropic_messages(model: &str, messages: &[Message]) -> Vec<Value> {
+    let min_chars = cache_min_tokens(model).saturating_mul(2);
+    let cache_first = messages.len() >= 2
+        && messages[0].role == "user"
+        && messages[0].content.chars().count() >= min_chars;
+    messages
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            if idx == 0 && cache_first {
+                json!({
+                    "role": m.role,
+                    "content": [{ "type": "text", "text": m.content, "cache_control": { "type": "ephemeral" } }]
+                })
+            } else {
+                json!({ "role": m.role, "content": m.content })
+            }
+        })
+        .collect()
 }
 
 /// OpenAI and DeepSeek report usage in a stream only when asked; other gateways may reject the field.
@@ -642,10 +820,34 @@ pub async fn chat_with_images(
     json_mode: bool,
     thinking_mode: &str,
     cancel: &AtomicBool,
+    on_delta: impl FnMut(&str),
+) -> Result<String> {
+    chat_with_images_ext(p, images, system, messages, max_tokens, json_mode, thinking_mode, cancel, on_delta, |_| {}, |_, _| {}).await
+}
+
+pub async fn chat_with_images_ext(
+    p: &Provider,
+    images: &[String],
+    system: &str,
+    messages: &[Message],
+    max_tokens: u32,
+    json_mode: bool,
+    thinking_mode: &str,
+    cancel: &AtomicBool,
     mut on_delta: impl FnMut(&str),
+    mut on_think: impl FnMut(&str),
+    mut on_cache_stats: impl FnMut(u64, u64),
 ) -> Result<String> {
     if p.protocol == "chatgpt-siwc" || p.id == "chatgpt" {
-        let mut last_err = match chat_chatgpt_siwc(p, images, system, messages, thinking_mode, cancel, &mut on_delta).await {
+        let mut emitted = false;
+        let mut last_err = match chat_chatgpt_siwc(p, images, system, messages, thinking_mode, cancel, &mut |piece: &str| {
+            if !piece.is_empty() {
+                emitted = true;
+            }
+            on_delta(piece);
+        })
+        .await
+        {
             Ok(out) => return Ok(out),
             Err(err) => err,
         };
@@ -656,17 +858,24 @@ pub async fn chat_with_images(
                 || msg.contains("does not exist")
                 || msg.contains("not available")
         };
-        if is_unsupported(&last_err) {
+        if !emitted && is_unsupported(&last_err) {
             for &cand in crate::settings::CHATGPT_FALLBACK_MODELS {
                 if cand.eq_ignore_ascii_case(p.model.trim()) {
                     continue;
                 }
                 let mut fallback = p.clone();
                 fallback.model = cand.into();
-                match chat_chatgpt_siwc(&fallback, images, system, messages, thinking_mode, cancel, &mut on_delta).await {
+                match chat_chatgpt_siwc(&fallback, images, system, messages, thinking_mode, cancel, &mut |piece: &str| {
+                    if !piece.is_empty() {
+                        emitted = true;
+                    }
+                    on_delta(piece);
+                })
+                .await
+                {
                     Ok(out) => return Ok(out),
                     Err(err) => {
-                        let keep_trying = is_unsupported(&err);
+                        let keep_trying = !emitted && is_unsupported(&err);
                         last_err = err;
                         if !keep_trying {
                             break;
@@ -710,10 +919,7 @@ pub async fn chat_with_images(
         let res = loop {
             tries += 1;
             let req = if anthropic {
-                let msgs: Vec<Value> = messages
-                    .iter()
-                    .map(|m| json!({"role": m.role, "content": m.content}))
-                    .collect();
+                let msgs = anthropic_messages(&p.model, messages);
                 let mut body = json!({
                     "model": p.model,
                     "max_tokens": budget,
@@ -774,6 +980,9 @@ pub async fn chat_with_images(
                 let mut r = net::client().post(openai_url(&p.base_url)).json(&body);
                 if needs_opencode_session(&p.base_url) {
                     r = r.header("x-opencode-session", opencode_session());
+                }
+                if is_perplexity_api(&p.base_url) {
+                    r = r.header("X-Pplx-Integration", "sip");
                 }
                 if let Some(k) = key.as_ref().filter(|k| !k.is_empty()) {
                     r = r.bearer_auth(k);
@@ -884,8 +1093,9 @@ pub async fn chat_with_images(
                 };
                 usage.absorb(&v);
                 let piece = if anthropic {
-                    if v["delta"]["thinking"].is_string() {
+                    if let Some(th) = v["delta"]["thinking"].as_str().filter(|x| !x.is_empty()) {
                         thought = true;
+                        on_think(th);
                     }
                     if v["delta"]["stop_reason"].as_str() == Some("max_tokens") {
                         cut = true;
@@ -911,12 +1121,13 @@ pub async fn chat_with_images(
                         return Err(anyhow!("模型服务出错：{e}"));
                     }
                     let d = &v["choices"][0]["delta"];
-                    if d["reasoning_content"]
+                    if let Some(rc) = d["reasoning_content"]
                         .as_str()
-                        .is_some_and(|x| !x.is_empty())
-                        || d["reasoning"].as_str().is_some_and(|x| !x.is_empty())
+                        .or_else(|| d["reasoning"].as_str())
+                        .filter(|x| !x.is_empty())
                     {
                         thought = true;
+                        on_think(rc);
                     }
                     if matches!(v["choices"][0]["finish_reason"].as_str(), Some("length" | "max_tokens")) {
                         cut = true;
@@ -965,6 +1176,7 @@ pub async fn chat_with_images(
         if is_hosted_index_translate(p) {
             ensure_complete_translation(cut)?;
         }
+        let streamed_any = !full.trim().is_empty();
         let outcome = match stream_err {
             Some(err) => Err(err),
             None => finish(full, thought || think.saw, cut),
@@ -972,10 +1184,15 @@ pub async fn chat_with_images(
         if let Some(line) = usage.line(&p.model) {
             eprintln!("{line}");
         }
+        let prompt_total = usage.input + usage.cache_read + usage.cache_write;
+        if prompt_total > 0 {
+            on_cache_stats(usage.cache_read, prompt_total);
+        }
         match outcome {
             Ok(out) => return Ok(out),
             Err(err)
                 if attempt < 2
+                    && !streamed_any
                     && !cancel.load(Ordering::Relaxed)
                     && is_reasoning_exhausted_error(&err.to_string()) =>
             {
@@ -993,6 +1210,395 @@ pub async fn chat_with_images(
                 }
                 if !anthropic && thinking_mode != "high" && thinking_ctrl != ThinkingCtrl::Effort("low".into()) {
                     thinking_ctrl = ThinkingCtrl::Effort("low".into());
+                    continue;
+                }
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!()
+}
+
+/// Streams a chat completion with optional native function-calling tools (OpenAI `tools` / Anthropic `tool_use`).
+/// Automatically degrades cleanly to plain text mode when the provider rejects `tools`.
+pub async fn chat_with_tools(
+    p: &Provider,
+    system: &str,
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    max_tokens: u32,
+    thinking_mode: &str,
+    cancel: &AtomicBool,
+    mut on_delta: impl FnMut(&str),
+    mut on_think: impl FnMut(&str),
+) -> Result<ToolChatOutcome> {
+    if p.protocol == "chatgpt-siwc" || p.id == "chatgpt" || tools.is_empty() {
+        let text = chat_with_images_ext(
+            p,
+            &[],
+            system,
+            messages,
+            max_tokens,
+            false,
+            thinking_mode,
+            cancel,
+            on_delta,
+            on_think,
+            |_, _| {},
+        )
+        .await?;
+        return Ok(ToolChatOutcome {
+            text,
+            tool_calls: Vec::new(),
+            used_native_tools: false,
+        });
+    }
+
+    let key = get_key(&p.id);
+    let anthropic = p.protocol == "anthropic";
+    if anthropic && key.is_none() {
+        return Err(anyhow!("请先在设置里填写 API Key"));
+    }
+
+    let mut use_native_tools = true;
+    let mut completion_tokens = false;
+    let mut thinking_ctrl = if anthropic {
+        ThinkingCtrl::None
+    } else {
+        initial_thinking_ctrl(&p.base_url, &p.model, thinking_mode)
+    };
+    let norm_mode = thinking_mode.trim().to_ascii_lowercase();
+    let mut anthropic_thinking_budget: Option<u32> = if anthropic {
+        match norm_mode.as_str() {
+            "xhigh" | "max" => Some(32_768),
+            "high" | "on" | "enabled" => Some(16_384),
+            "medium" => Some(8_192),
+            "low" | "minimal" => Some(4_096),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let mut budget = initial_token_budget(p, &norm_mode, max_tokens);
+    let mut omit_max_tokens = false;
+    let mut stream_usage = !anthropic && wants_stream_usage(&p.base_url);
+
+    for attempt in 0..3 {
+        let mut tries = 0;
+        let res = loop {
+            tries += 1;
+            let req = if anthropic {
+                let msgs = anthropic_messages(&p.model, messages);
+                let mut body = json!({
+                    "model": p.model,
+                    "max_tokens": budget,
+                    "system": anthropic_system(&p.model, system),
+                    "messages": msgs,
+                    "stream": true
+                });
+                if use_native_tools {
+                    body["tools"] = Value::Array(
+                        tools
+                            .iter()
+                            .map(|t| {
+                                json!({
+                                    "name": t.name,
+                                    "description": t.description,
+                                    "input_schema": t.input_schema,
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                if let Some(tb) = anthropic_thinking_budget {
+                    body["thinking"] = json!({ "type": "enabled", "budget_tokens": tb });
+                }
+                net::client()
+                    .post(anthropic_url(&p.base_url))
+                    .header("x-api-key", key.clone().unwrap_or_default())
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&body)
+            } else {
+                let mut msgs = vec![json!({"role": "system", "content": system})];
+                msgs.extend(
+                    messages
+                        .iter()
+                        .map(|m| json!({"role": m.role, "content": m.content})),
+                );
+                let effective_model = crate::settings::normalize_model_id(&p.id, &p.base_url, &p.model);
+                let mut body = json!({ "model": effective_model, "messages": msgs, "stream": true });
+                if use_native_tools {
+                    body["tools"] = Value::Array(
+                        tools
+                            .iter()
+                            .map(|t| {
+                                json!({
+                                    "type": "function",
+                                    "function": {
+                                        "name": t.name,
+                                        "description": t.description,
+                                        "parameters": t.input_schema,
+                                    }
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                if stream_usage {
+                    body["stream_options"] = json!({ "include_usage": true });
+                }
+                if !omit_max_tokens {
+                    body[if completion_tokens {
+                        "max_completion_tokens"
+                    } else {
+                        "max_tokens"
+                    }] = json!(budget);
+                }
+                match &thinking_ctrl {
+                    ThinkingCtrl::None => {}
+                    ThinkingCtrl::ThinkingDisabled => {
+                        body["thinking"] = json!({"type": "disabled"});
+                    }
+                    ThinkingCtrl::ThinkingEnabled => {
+                        body["thinking"] = json!({"type": "enabled"});
+                    }
+                    ThinkingCtrl::EnableThinkingFalse => {
+                        body["enable_thinking"] = json!(false);
+                    }
+                    ThinkingCtrl::EnableThinkingTrue => {
+                        body["enable_thinking"] = json!(true);
+                    }
+                    ThinkingCtrl::Effort(lvl) => {
+                        body["reasoning_effort"] = json!(lvl);
+                    }
+                }
+                let mut r = net::client().post(openai_url(&p.base_url)).json(&body);
+                if needs_opencode_session(&p.base_url) {
+                    r = r.header("x-opencode-session", opencode_session());
+                }
+                if let Some(k) = key.as_ref().filter(|k| !k.is_empty()) {
+                    r = r.bearer_auth(k);
+                }
+                r
+            };
+            let res = req.send().await.map_err(|e| anyhow!("连不上模型服务：{e}"))?;
+            let status = res.status();
+            if status.is_success() {
+                break res;
+            }
+            let body = res.text().await.unwrap_or_default();
+            let l = body.to_lowercase();
+            if matches!(status.as_u16(), 400 | 422) && tries < 6 {
+                if use_native_tools && is_tools_unsupported_error(status.as_u16(), &l) {
+                    use_native_tools = false;
+                    continue;
+                }
+                if stream_usage && l.contains("stream_options") {
+                    stream_usage = false;
+                    continue;
+                }
+                if !anthropic && !completion_tokens && l.contains("max_completion_tokens") {
+                    completion_tokens = true;
+                    continue;
+                }
+                if anthropic
+                    && anthropic_thinking_budget.is_some()
+                    && (l.contains("thinking") || l.contains("budget_tokens") || l.contains("unsupported") || l.contains("invalid"))
+                {
+                    anthropic_thinking_budget = None;
+                    continue;
+                }
+                if !anthropic
+                    && thinking_ctrl != ThinkingCtrl::None
+                    && (l.contains("thinking")
+                        || l.contains("reasoning")
+                        || l.contains("unknown")
+                        || l.contains("unsupported")
+                        || l.contains("extra")
+                        || l.contains("invalid")
+                        || l.contains("unrecognized")
+                        || l.contains("supported values"))
+                {
+                    thinking_ctrl = if thinking_ctrl == ThinkingCtrl::Effort("none".into()) {
+                        ThinkingCtrl::Effort("low".into())
+                    } else {
+                        ThinkingCtrl::None
+                    };
+                    continue;
+                }
+                if (l.contains("max_tokens")
+                    || l.contains("max_completion_tokens")
+                    || l.contains("max_output")
+                    || l.contains("range")
+                    || l.contains("exceed")
+                    || l.contains("must be")
+                    || l.contains("at most")
+                    || l.contains("less than")
+                    || l.contains("maximum"))
+                    && step_down_budget(&mut budget, &mut omit_max_tokens, anthropic)
+                {
+                    continue;
+                }
+            }
+            return Err(api_error(status.as_u16(), &body));
+        };
+
+        let mut stream = res.bytes_stream();
+        let mut lines = LineBuf::default();
+        let mut full = String::new();
+        let mut think = ThinkFilter::default();
+        let mut tool_acc = std::collections::BTreeMap::<usize, OpenAiToolCallAcc>::new();
+        let (mut thought, mut cut, mut streamed) = (false, false, false);
+        let mut raw = String::new();
+        let mut stream_err: Option<anyhow::Error> = None;
+        let mut usage = Usage::default();
+        while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(anyhow!("已停止"));
+            }
+            lines.push(&chunk.map_err(|e| anyhow!("连接中断：{e}"))?);
+            while let Some(line) = lines.next_line() {
+                let line = line.trim().to_string();
+                let Some(data) = line.strip_prefix("data:") else {
+                    if !streamed && raw.len() < 4_000_000 {
+                        raw.push_str(&line);
+                        raw.push('\n');
+                    }
+                    continue;
+                };
+                streamed = true;
+                let data = data.trim();
+                if data == "[DONE]" {
+                    break;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(data) else {
+                    continue;
+                };
+                usage.absorb(&v);
+                let piece = if anthropic {
+                    absorb_anthropic_tool_event(&mut tool_acc, &v);
+                    if let Some(th) = v["delta"]["thinking"].as_str().filter(|x| !x.is_empty()) {
+                        thought = true;
+                        on_think(th);
+                    }
+                    if v["delta"]["stop_reason"].as_str() == Some("max_tokens") {
+                        cut = true;
+                    }
+                    match v["type"].as_str() {
+                        Some("content_block_delta") => v["delta"]["text"].as_str().map(String::from),
+                        Some("error") => {
+                            let em = v["error"]["message"].as_str().unwrap_or("未知错误");
+                            if is_reasoning_exhausted_error(em) && attempt < 2 && !cancel.load(Ordering::Relaxed) {
+                                stream_err = Some(anyhow!("模型服务出错：{}", em));
+                                break;
+                            }
+                            return Err(anyhow!("模型服务出错：{}", em));
+                        }
+                        _ => None,
+                    }
+                } else {
+                    if let Some(e) = v["error"]["message"].as_str() {
+                        if is_reasoning_exhausted_error(e) && attempt < 2 && !cancel.load(Ordering::Relaxed) {
+                            stream_err = Some(anyhow!("模型服务出错：{e}"));
+                            break;
+                        }
+                        return Err(anyhow!("模型服务出错：{e}"));
+                    }
+                    let d = &v["choices"][0]["delta"];
+                    if let Some(tcs) = d.get("tool_calls") {
+                        absorb_openai_tool_deltas(&mut tool_acc, tcs);
+                    }
+                    if let Some(rc) = d["reasoning_content"]
+                        .as_str()
+                        .or_else(|| d["reasoning"].as_str())
+                        .filter(|x| !x.is_empty())
+                    {
+                        thought = true;
+                        on_think(rc);
+                    }
+                    if matches!(v["choices"][0]["finish_reason"].as_str(), Some("length" | "max_tokens")) {
+                        cut = true;
+                    }
+                    text_of(&d["content"])
+                };
+                if let Some(piece) = piece.map(|x| think.feed(&x)).filter(|p| !p.is_empty()) {
+                    full.push_str(&piece);
+                    on_delta(&piece);
+                }
+            }
+            if stream_err.is_some() { break; }
+        }
+
+        let mut parsed_calls = finalize_openai_tool_calls(tool_acc);
+        if stream_err.is_none() && !streamed {
+            let rest = lines.rest();
+            let v: Value = serde_json::from_str(format!("{raw}{rest}").trim()).unwrap_or(Value::Null);
+            usage.absorb(&v);
+            if let Some(e) = v["error"]["message"].as_str() {
+                if is_reasoning_exhausted_error(e) && attempt < 2 && !cancel.load(Ordering::Relaxed) {
+                    stream_err = Some(anyhow!("模型服务出错：{e}"));
+                } else {
+                    return Err(anyhow!("模型服务出错：{e}"));
+                }
+            } else {
+                let msg = &v["choices"][0]["message"];
+                if anthropic {
+                    parsed_calls = parse_anthropic_nonstream_tool_calls(&v);
+                } else if let Some(tcs) = msg.get("tool_calls") {
+                    let mut tmp = std::collections::BTreeMap::new();
+                    absorb_openai_tool_deltas(&mut tmp, tcs);
+                    parsed_calls = finalize_openai_tool_calls(tmp);
+                }
+                if msg["reasoning_content"].is_string() || msg["reasoning"].is_string() {
+                    thought = true;
+                }
+                if matches!(v["choices"][0]["finish_reason"].as_str(), Some("length" | "max_tokens"))
+                    || v["stop_reason"].as_str() == Some("max_tokens")
+                {
+                    cut = true;
+                }
+                let text = text_of(&msg["content"])
+                    .or_else(|| text_of(&v["content"]))
+                    .unwrap_or_default();
+                let text = think.feed(&text);
+                if !text.is_empty() {
+                    on_delta(&text);
+                    full.push_str(&text);
+                }
+            }
+        }
+
+        if let Some(line) = usage.line(&p.model) {
+            eprintln!("{line}");
+        }
+        if stream_err.is_none() && !parsed_calls.is_empty() {
+            return Ok(ToolChatOutcome {
+                text: full.trim_start().to_string(),
+                tool_calls: parsed_calls,
+                used_native_tools: use_native_tools,
+            });
+        }
+        let outcome = match stream_err {
+            Some(err) => Err(err),
+            None => finish(full, thought || think.saw, cut),
+        };
+        match outcome {
+            Ok(text) => {
+                return Ok(ToolChatOutcome {
+                    text,
+                    tool_calls: Vec::new(),
+                    used_native_tools: use_native_tools,
+                });
+            }
+            Err(err)
+                if attempt < 2
+                    && !cancel.load(Ordering::Relaxed)
+                    && is_reasoning_exhausted_error(&err.to_string()) =>
+            {
+                let retry_budget = initial_token_budget(p, "high", 65_536);
+                if !omit_max_tokens && budget < retry_budget {
+                    budget = retry_budget;
                     continue;
                 }
                 return Err(err);
@@ -1103,6 +1709,32 @@ mod reply_tests {
 mod cache_tests {
     use super::*;
     #[test]
+    fn anthropic_leading_context_cache_breakpoint() {
+        let long_doc = "中".repeat(2500);
+        let msgs = vec![
+            Message { role: "user".into(), content: long_doc.clone() },
+            Message { role: "assistant".into(), content: "ok".into() },
+            Message { role: "user".into(), content: "为何".into() },
+        ];
+        let out = anthropic_messages("claude-sonnet-4-5", &msgs);
+        assert_eq!(out[0]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(out[1]["content"], "ok");
+        assert_eq!(out[2]["content"], "为何");
+    }
+
+    #[test]
+    fn key_cache_updates_on_set_key() {
+        set_no_keychain(true);
+        KEY_CACHE.write().insert("unit-cache-test".into(), Some("old".into()));
+        assert_eq!(get_key("unit-cache-test"), None); // skip_keychain returns None before cache
+        set_key("unit-cache-test", "fresh-token").unwrap();
+        assert_eq!(get_key("unit-cache-test").as_deref(), Some("fresh-token"));
+        set_key("unit-cache-test", "").unwrap();
+        assert_eq!(KEY_CACHE.read().get("unit-cache-test").cloned().flatten(), None);
+        set_no_keychain(false);
+    }
+
+    #[test]
     fn anthropic_stream_usage() {
         let mut u = Usage::default();
         u.absorb(&json!({"type":"message_start","message":{"usage":{"input_tokens":12,"cache_creation_input_tokens":0,"cache_read_input_tokens":2048,"output_tokens":1}}}));
@@ -1208,5 +1840,51 @@ mod think_off_tests {
         assert!(is_keychain_duplicate_msg("Platform secure storage failure: The specified item already exists in the keychain."));
         assert!(is_keychain_duplicate_msg("OSStatus error -25299"));
         assert!(!is_keychain_duplicate_msg("User interaction is not allowed"));
+    }
+
+    #[test]
+    fn openai_stream_and_nonstream_tool_calls_aggregate() {
+        let mut acc = std::collections::BTreeMap::new();
+        absorb_openai_tool_deltas(
+            &mut acc,
+            &json!([{ "index": 0, "id": "call_abc", "function": { "name": "sip_search_", "arguments": "{\"que" } }]),
+        );
+        absorb_openai_tool_deltas(
+            &mut acc,
+            &json!([{ "index": 0, "function": { "name": "knowledge", "arguments": "ry\":\"Rust\"}" } }]),
+        );
+        let calls = finalize_openai_tool_calls(acc);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_abc");
+        assert_eq!(calls[0].name, "sip_search_knowledge");
+        assert_eq!(calls[0].arguments, json!({ "query": "Rust" }));
+    }
+
+    #[test]
+    fn anthropic_stream_and_nonstream_tool_use_parse() {
+        let mut acc = std::collections::BTreeMap::new();
+        absorb_anthropic_tool_event(
+            &mut acc,
+            &json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "toolu_1", "name": "sip_subscribe", "input": {} } }),
+        );
+        absorb_anthropic_tool_event(
+            &mut acc,
+            &json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"input\":\"https://a.com/rss\"}" } }),
+        );
+        let streamed = finalize_openai_tool_calls(acc);
+        assert_eq!(streamed.len(), 1);
+        assert_eq!(streamed[0].id, "toolu_1");
+        assert_eq!(streamed[0].name, "sip_subscribe");
+        assert_eq!(streamed[0].arguments, json!({ "input": "https://a.com/rss" }));
+
+        let nonstream = parse_anthropic_nonstream_tool_calls(&json!({
+            "content": [
+                { "type": "text", "text": "checking" },
+                { "type": "tool_use", "id": "toolu_2", "name": "sip_find_tools", "input": { "query": "epub" } }
+            ]
+        }));
+        assert_eq!(nonstream.len(), 1);
+        assert_eq!(nonstream[0].name, "sip_find_tools");
+        assert_eq!(nonstream[0].arguments, json!({ "query": "epub" }));
     }
 }

@@ -1,5 +1,5 @@
-//! [INPUT]: 系统音色、本机语音模型和远程语音引擎。
-//! [OUTPUT]: list_system_voices 返回系统音色。synthesize 返回音频路径和时长。
+//! [INPUT]: Mac M5 专用子进程、系统音色、本机语音模型和远程语音引擎。
+//! [OUTPUT]: Pokka Mini Q8 与 NeuTTS 使用独立缓存版本，在阻塞线程生成 WAV。 key_source 只返回朗读密钥用途。list_system_voices 返回系统音色。synthesize 返回音频路径和时长。
 //! [POS]: 朗读、试听和旁白共用缓存。Windows 通过 SAPI 按文本语言选音色。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 //! Multi-engine text-to-speech synthesis with on-disk caching (`<data>/tts-cache/`).
@@ -8,7 +8,7 @@
 //! (Doubao, Xiaomi MiMo, Alibaba Qwen-TTS, OpenAI / SiliconFlow / OpenAI-compatible, MiniMax,
 //! ElevenLabs). Audio files are written to disk and returned by path + duration so both
 //! ReadAloud and future Chinese dubbing can play them via `convertFileSrc` without base64 bridging.
-use crate::{cloud, edge_tts, llm, local_tts, net};
+use crate::{cloud, edge_tts, llm, local_tts, net, tts_prosody};
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,8 @@ pub struct TtsRequest {
     pub rate: Option<f64>,
     #[serde(default)]
     pub needs_key: Option<bool>,
+    #[serde(skip)]
+    pub deepseek_key_source: Option<&'static str>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -57,6 +59,42 @@ pub struct SystemVoice {
     pub lang: String,
 }
 
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsWindowRequest {
+    pub engine: String,
+    pub protocol: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub voice: String,
+    #[serde(default)]
+    pub resource: Option<String>,
+    pub texts: Vec<String>,
+    #[serde(default)]
+    pub rate: Option<f64>,
+    #[serde(default)]
+    pub needs_key: Option<bool>,
+    #[serde(skip)]
+    pub deepseek_key_source: Option<&'static str>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsWindowResult {
+    pub path: String,
+    pub seconds: f64,
+    pub spans: Vec<tts_prosody::SegmentSpan>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TtsWindowMeta {
+    seconds: f64,
+    spans: Vec<tts_prosody::SegmentSpan>,
+}
+
 pub fn cache_dir(data: &Path) -> PathBuf { data.join("tts-cache") }
 
 pub fn clear_cache(data: &Path) -> Result<()> {
@@ -65,14 +103,50 @@ pub fn clear_cache(data: &Path) -> Result<()> {
     Ok(())
 }
 
+fn local_cache_key(data: &Path, protocol: &str, model: Option<&str>, key: String) -> String {
+    if protocol == "local" && model == Some("pokka") && local_tts::local_import::is_mini_q8(data) {
+        format!("q8-{key}")
+    } else {
+        key
+    }
+}
+
 fn cache_key(req: &TtsRequest, text: &str, rate: f64) -> String {
     let mut h = Sha256::new();
     let base = req.base_url.as_deref().unwrap_or("").trim();
     let model = req.model.as_deref().unwrap_or("").trim();
     let res = req.resource.as_deref().unwrap_or("").trim();
     let voice = req.voice.trim();
-    let raw = format!("v1|{}|{}|{}|{}|{}|{}|{:.2}|{}", req.engine, req.protocol, base, model, res, voice, rate, text);
+    let ver = if req.protocol == "local" && matches!(req.model.as_deref(), Some("pokka" | "pokka-full")) {
+        "v4"
+    } else {
+        "v3"
+    };
+    let raw = format!("{ver}|{}|{}|{}|{}|{}|{}|{:.2}|{}", req.engine, req.protocol, base, model, res, voice, rate, text);
     h.update(raw.as_bytes());
+    hex::encode(&h.finalize()[..12])
+}
+
+fn window_cache_key(req: &TtsWindowRequest, texts: &[String], rate: f64) -> String {
+    let mut h = Sha256::new();
+    let base = req.base_url.as_deref().unwrap_or("").trim();
+    let model = req.model.as_deref().unwrap_or("").trim();
+    let res = req.resource.as_deref().unwrap_or("").trim();
+    let voice = req.voice.trim();
+    let win_ver = if req.protocol == "local" && matches!(req.model.as_deref(), Some("pokka" | "pokka-full")) {
+        "win-v4"
+    } else {
+        "win-v3"
+    };
+    let header = format!(
+        "{win_ver}|{}|{}|{}|{}|{}|{}|{:.2}|{}",
+        req.engine, req.protocol, base, model, res, voice, rate, texts.len()
+    );
+    h.update(header.as_bytes());
+    for t in texts {
+        h.update(b"\0");
+        h.update(t.as_bytes());
+    }
     hex::encode(&h.finalize()[..12])
 }
 
@@ -174,11 +248,13 @@ fn detect_ext(bytes: &[u8], fallback: &'static str) -> &'static str {
     if bytes.starts_with(b"RIFF") { "wav" } else { fallback }
 }
 
-/// Resolves an API key for a TTS service, falling back to the matching AI/ASR keychain entry.
-fn resolve_key(engine: &str, protocol: &str) -> Option<String> {
+// 设置与合成走同一条查找路径。设置只取用途。
+fn resolve_key_entry(engine: &str, protocol: &str, shared: bool, lookup: impl Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
     let primary = format!("tts.{engine}");
-    if let Some(k) = llm::get_key(&primary).filter(|k| !k.trim().is_empty()) {
-        return Some(k.trim().to_string());
+    if !shared {
+        if let Some(k) = lookup(&primary).filter(|k| !k.trim().is_empty()) {
+            return Some(("tts", k.trim().to_string()));
+        }
     }
     let fallbacks: &[&str] = match (engine, protocol) {
         ("doubao", _) | (_, "doubao") => &["asr.doubao"],
@@ -191,11 +267,56 @@ fn resolve_key(engine: &str, protocol: &str) -> Option<String> {
         _ => &[],
     };
     for acct in fallbacks {
-        if let Some(k) = llm::get_key(acct).filter(|k| !k.trim().is_empty()) {
-            return Some(k.trim().to_string());
+        if let Some(k) = lookup(acct).filter(|k| !k.trim().is_empty()) {
+            return Some((if acct.starts_with("asr.") { "asr" } else { "model" }, k.trim().to_string()));
         }
     }
     None
+}
+
+// 只向官方朗读服务复用同源凭据。自建朗读端点只取专用密钥。
+fn official_deepseek(base: &str) -> bool {
+    let base = base.trim().trim_end_matches('/');
+    base.is_empty() || base == "https://api.deepseek.com" || base.starts_with("https://api.deepseek.com/")
+}
+
+fn eligible_key(s: &Value, account: &str) -> bool {
+    let section = match account {
+        "deepseek" => "providers",
+        "asr.deepseek" => "cloudAsr",
+        _ => return true,
+    };
+    official_deepseek(s[section]["deepseek"]["baseUrl"].as_str().unwrap_or(""))
+        && official_deepseek(s["ttsServices"]["deepseek"]["baseUrl"].as_str().unwrap_or(""))
+}
+
+pub fn key_source(s: &Value, engine: &str, protocol: &str, shared: bool) -> Option<&'static str> {
+    resolve_key_entry(engine, protocol, shared, |account| {
+        if eligible_key(s, account) { llm::get_key(account) } else { None }
+    }).map(|(source, _)| source)
+}
+
+fn resolve_key(engine: &str, protocol: &str) -> Option<String> {
+    resolve_key_entry(engine, protocol, false, llm::get_key).map(|(_, key)| key)
+}
+
+#[test]
+fn deepseek_key_priority() {
+    let mut config = json!({"providers":{"deepseek":{"baseUrl":"https://api.deepseek.com.example/v1"}}});
+    assert!(!eligible_key(&config, "deepseek"));
+    assert!(eligible_key(&config, "asr.deepseek"));
+    config["ttsServices"]["deepseek"]["baseUrl"] = json!("https://relay.example");
+    assert!(!eligible_key(&config, "asr.deepseek"));
+    assert!(eligible_key(&config, "tts.deepseek"));
+    let pick = |available: &[&str]| {
+        resolve_key_entry("deepseek", "deepseek", false, |id| available.contains(&id).then(|| id.to_owned()))
+    };
+    assert_eq!(pick(&[]), None);
+    assert_eq!(resolve_key_entry("deepseek", "deepseek", true, |id| Some(id.into())),
+        Some(("model", "deepseek".into())));
+    assert_eq!(pick(&["asr.deepseek"]), Some(("asr", "asr.deepseek".into())));
+    assert_eq!(pick(&["asr.deepseek", "deepseek"]), Some(("model", "deepseek".into())));
+    assert_eq!(pick(&["asr.deepseek", "deepseek", "tts.deepseek"]), Some(("tts", "tts.deepseek".into())));
 }
 
 fn require_key(req: &TtsRequest) -> Result<String> {
@@ -276,10 +397,19 @@ async fn edge_with_silent_fallback(
     match edge_tts::synthesize(voice, text, rate).await {
         Ok(bytes) if bytes.len() >= 64 => Ok((bytes, "mp3", false)),
         Err(edge_err) => {
-            // Silent fallback 1: already-installed local sherpa-onnx model (never triggers a download)
+            // Silent fallback 1: already-installed local TTS model (never triggers a download)
             let local_status = local_tts::status(data);
             if let Some(model) = local_status.models.iter().find(|m| m.installed) {
-                let fallback_voice = if voice.to_ascii_lowercase().contains("yun") { "zm_001" } else { "zf_001" };
+                let is_male = voice.to_ascii_lowercase().contains("yun");
+                let fallback_voice = if model.id == "mili" {
+                    if is_male { "luchuan" } else { "suqing" }
+                } else if model.id == "pokka" {
+                    "auto"
+                } else if is_male {
+                    "zm_009"
+                } else {
+                    "zf_001"
+                };
                 if let Ok(bytes) = local_tts::synthesize(data, &model.id, fallback_voice, text, rate).await {
                     if bytes.len() >= 64 {
                         return Ok((bytes, "wav", true));
@@ -305,15 +435,106 @@ async fn edge_with_silent_fallback(
     }
 }
 
+pub async fn neu_wav(data: &Path, voice: &str, text: &str) -> Result<Vec<u8>> {
+    if text.chars().any(|c| matches!(c, 'ぁ'..='ヿ' | '가'..='힣')) {
+        return system_tts("", text, 1.0).await;
+    }
+    let args = (data.to_owned(), voice.to_owned(), text.to_owned());
+    tokio::task::spawn_blocking(move || crate::neutts::synthesize(&args.0, &args.1, &args.2)).await?
+}
+
+fn reset_offline_engine(protocol: &str, model: Option<&str>) {
+    match protocol {
+        "neutts" => crate::neutts::reset_engine(),
+        "local" => match model.unwrap_or("") {
+            "mili" => crate::mili_tts::clear_cache(),
+            "pokka" => crate::local_tts::reset_pokka_engine(),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+async fn synthesize_offline_raw(data: &Path, req: &TtsRequest, text: &str, rate: f64) -> Result<Vec<u8>> {
+    match req.protocol.as_str() {
+        #[cfg(target_os = "macos")]
+        "m5" => crate::m5::synthesize(data, &req.voice, text).await,
+        "neutts" => neu_wav(data, &req.voice, text).await,
+        "system" => system_tts(&req.voice, text, rate).await,
+        "local" => {
+            let (samples, sr) = local_tts::synthesize_raw_pcm(
+                data,
+                req.model.as_deref().unwrap_or("melo"),
+                &req.voice,
+                text,
+                rate,
+            )
+            .await?;
+            Ok(tts_prosody::encode_wav_pcm16(&samples, sr))
+        }
+        other => Err(anyhow!("不支持的离线朗读引擎：{other}")),
+    }
+}
+
+fn synthesize_offline_with_bisect<'a>(
+    data: &'a Path,
+    req: &'a TtsRequest,
+    text: &'a str,
+    rate: f64,
+    depth: u8,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + 'a>> {
+    Box::pin(async move {
+        match synthesize_offline_raw(data, req, text, rate).await {
+            Ok(wav) => Ok(wav),
+            Err(err) => {
+                if depth == 0 {
+                    return Err(err);
+                }
+                let Some((left, right)) = tts_prosody::split_for_retry(text) else {
+                    return Err(err);
+                };
+                let left_wav = synthesize_offline_with_bisect(data, req, &left, rate, depth - 1).await?;
+                let right_wav = synthesize_offline_with_bisect(data, req, &right, rate, depth - 1).await?;
+                let (stitched, _, _) = tts_prosody::stitch_window_wav(&[
+                    (left_wav, left.as_str()),
+                    (right_wav, right.as_str()),
+                ])?;
+                Ok(stitched)
+            }
+        }
+    })
+}
+
+/// 同声救活管线：白名单净化 -> 纯符号静音转场 -> 同声合成 -> 自动二分降载 -> 引擎自愈重载。
+async fn synthesize_offline_resilient(data: &Path, req: &TtsRequest, raw_text: &str, rate: f64) -> Result<Vec<u8>> {
+    let clean = tts_prosody::sanitize_for_tts(raw_text);
+    if !tts_prosody::has_speakable_chars(&clean) {
+        return Ok(tts_prosody::silence_wav(420, 24_000));
+    }
+    match synthesize_offline_with_bisect(data, req, &clean, rate, 2).await {
+        Ok(wav) => Ok(wav),
+        Err(_) => {
+            reset_offline_engine(&req.protocol, req.model.as_deref());
+            synthesize_offline_raw(data, req, &clean, rate).await
+        }
+    }
+}
+
 pub async fn synthesize(data: &Path, mut req: TtsRequest) -> Result<TtsResult> {
     let text = req.text.trim().to_string();
     if text.is_empty() { return Err(anyhow!("没有可朗读的文字")); }
+    if req.engine == "neutts" || req.protocol == "neutts" {
+        req.protocol = "neutts".into();
+        req.model = Some("mini1-tn1".into());
+        req.rate = Some(1.0);
+        if !crate::neutts::available(data) { return Err(anyhow!("请先安装 NeuTTS Mini 1")); }
+    }
     if req.protocol == "edge" {
         req.voice = resolve_edge_voice_for_text(&req.voice, &text);
     }
     let rate = req.rate.unwrap_or(1.0).clamp(0.5, 2.0);
     let dir = cache_dir(data);
-    let key = cache_key(&req, &text, rate);
+    let key = local_cache_key(data, &req.protocol, req.model.as_deref(), cache_key(&req, &text, rate));
     if let Some(cached) = find_cached(&dir, &key) {
         let ext = cached.extension().and_then(|e| e.to_str()).unwrap_or("mp3");
         let bytes = std::fs::read(&cached).unwrap_or_default();
@@ -326,17 +547,53 @@ pub async fn synthesize(data: &Path, mut req: TtsRequest) -> Result<TtsResult> {
         "edge" => {
             let (b, e, fb) = edge_with_silent_fallback(data, &req.voice, &text, rate).await?;
             used_fallback = fb;
-            (b, e)
+            (tts_prosody::process_single_wav(&b, &text), e)
         }
-        "system" => (system_tts(&req.voice, &text, rate).await?, "wav"),
-        "local" => (local_tts::synthesize(data, req.model.as_deref().unwrap_or("melo"), &req.voice, &text, rate).await?, "wav"),
-        "doubao" => (doubao_tts(&req, &text, rate).await?, "wav"),
-        "mimo" => (mimo_tts(&req, &text, rate).await?, "wav"),
-        "openai" => openai_tts(&req, &text, rate).await?,
-        "qwen" => qwen_tts(&req, &text).await?,
-        "minimax" => (minimax_tts(&req, &text, rate).await?, "mp3"),
-        "elevenlabs" => (elevenlabs_tts(&req, &text, rate).await?, "mp3"),
-        "deepseek" => (deepseek_tts(&req, &text).await?, "wav"),
+        #[cfg(target_os = "macos")]
+        "m5" => {
+            let raw = synthesize_offline_resilient(data, &req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "wav")
+        }
+        "neutts" => {
+            let raw = synthesize_offline_resilient(data, &req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "wav")
+        }
+        "system" => {
+            let raw = synthesize_offline_resilient(data, &req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "wav")
+        }
+        "local" => {
+            let raw = synthesize_offline_resilient(data, &req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "wav")
+        }
+        "doubao" => {
+            let raw = doubao_tts(&req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "wav")
+        }
+        "mimo" => {
+            let raw = mimo_tts(&req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "wav")
+        }
+        "openai" => {
+            let (raw, e) = openai_tts(&req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), e)
+        }
+        "qwen" => {
+            let (raw, e) = qwen_tts(&req, &text).await?;
+            (tts_prosody::process_single_wav(&raw, &text), e)
+        }
+        "minimax" => {
+            let raw = minimax_tts(&req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "mp3")
+        }
+        "elevenlabs" => {
+            let raw = elevenlabs_tts(&req, &text, rate).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "mp3")
+        }
+        "deepseek" => {
+            let raw = deepseek_tts(&req, &text).await?;
+            (tts_prosody::process_single_wav(&raw, &text), "wav")
+        }
         other => return Err(anyhow!("不支持的朗读引擎：{other}")),
     };
     if bytes.len() < 64 { return Err(anyhow!("朗读服务没有返回有效音频")); }
@@ -353,6 +610,145 @@ pub async fn synthesize(data: &Path, mut req: TtsRequest) -> Result<TtsResult> {
     tokio::task::spawn_blocking(move || trim_cache(&dir_bg));
 
     Ok(TtsResult { path: final_path.to_string_lossy().into_owned(), seconds })
+}
+
+/// Synthesizes consecutive sentences sequentially across any offline model (`local` pokka/mili/melo/kokoro,
+/// `m5`, `neutts`, `system`), applies unified PCM prosody shaping, and stitches them into one continuous WAV.
+pub async fn synthesize_window(data: &Path, mut req: TtsWindowRequest) -> Result<TtsWindowResult> {
+    let cleaned_texts: Vec<String> = req
+        .texts
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if cleaned_texts.is_empty() {
+        return Err(anyhow!("没有可朗读的文字"));
+    }
+    if cleaned_texts.len() > 12 {
+        return Err(anyhow!("单次拼接句子数量过多（最多 12 句）"));
+    }
+    if req.engine == "neutts" || req.protocol == "neutts" {
+        req.protocol = "neutts".into();
+        req.model = Some("mini1-tn1".into());
+        req.rate = Some(1.0);
+        if !crate::neutts::available(data) {
+            return Err(anyhow!("请先安装 NeuTTS Mini 1"));
+        }
+    }
+    let rate = req.rate.unwrap_or(1.0).clamp(0.5, 2.0);
+    let dir = cache_dir(data);
+    let key = local_cache_key(data, &req.protocol, req.model.as_deref(), window_cache_key(&req, &cleaned_texts, rate));
+    let wav_path = dir.join(format!("w-{key}.wav"));
+    let meta_path = dir.join(format!("w-{key}.json"));
+
+    if wav_path.is_file() && meta_path.is_file() {
+        if let (Ok(meta_bytes), Ok(wav_meta)) = (std::fs::read(&meta_path), std::fs::metadata(&wav_path)) {
+            if wav_meta.len() > 64 {
+                if let Ok(meta) = serde_json::from_slice::<TtsWindowMeta>(&meta_bytes) {
+                    if meta.spans.len() == cleaned_texts.len() {
+                        if let Ok(f) = std::fs::File::options().append(true).open(&wav_path) {
+                            let _ = f.set_modified(SystemTime::now());
+                        }
+                        return Ok(TtsWindowResult {
+                            path: wav_path.to_string_lossy().into_owned(),
+                            seconds: meta.seconds,
+                            spans: meta.spans,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let is_offline = matches!(req.protocol.as_str(), "local" | "m5" | "neutts" | "system");
+    let segments: Vec<(Vec<f32>, u32, String)> = if is_offline {
+        let mut out = Vec::with_capacity(cleaned_texts.len());
+        for text in &cleaned_texts {
+            let clean = tts_prosody::sanitize_for_tts(text);
+            if !tts_prosody::has_speakable_chars(&clean) {
+                out.push((vec![0.0f32; 24_000 * 420 / 1000], 24_000, text.clone()));
+                continue;
+            }
+            let single_req = TtsRequest {
+                engine: req.engine.clone(),
+                protocol: req.protocol.clone(),
+                base_url: req.base_url.clone(),
+                model: req.model.clone(),
+                voice: req.voice.clone(),
+                resource: req.resource.clone(),
+                text: text.clone(),
+                rate: Some(rate),
+                needs_key: req.needs_key,
+                deepseek_key_source: req.deepseek_key_source,
+            };
+            let raw = synthesize_offline_resilient(data, &single_req, &clean, rate).await?;
+            let (samples, sr) = tts_prosody::decode_wav_mono_f32(&raw)?;
+            out.push((samples, sr, clean));
+        }
+        out
+    } else {
+        // Cloud engines synthesize up to 4 segments concurrently in original order to eliminate per-sentence stalls.
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, text) in cleaned_texts.iter().cloned().enumerate() {
+            let data_owned = data.to_path_buf();
+            let single_req = TtsRequest {
+                engine: req.engine.clone(),
+                protocol: req.protocol.clone(),
+                base_url: req.base_url.clone(),
+                model: req.model.clone(),
+                voice: req.voice.clone(),
+                resource: req.resource.clone(),
+                text: text.clone(),
+                rate: Some(rate),
+                needs_key: req.needs_key,
+                deepseek_key_source: req.deepseek_key_source,
+            };
+            let permit_sem = sem.clone();
+            set.spawn(async move {
+                let _permit = permit_sem.acquire().await.map_err(|_| anyhow!("并发朗读队列中断"))?;
+                let clean = tts_prosody::sanitize_for_tts(&text);
+                if !tts_prosody::has_speakable_chars(&clean) {
+                    return Ok::<_, anyhow::Error>((idx, vec![0.0f32; 24_000 * 420 / 1000], 24_000u32, text));
+                }
+                let single_res = synthesize(&data_owned, single_req).await?;
+                let bytes = tokio::fs::read(&single_res.path).await?;
+                let (samples, sr) = tts_prosody::decode_wav_mono_f32(&bytes)?;
+                Ok((idx, samples, sr, text))
+            });
+        }
+        let mut ordered: Vec<Option<(Vec<f32>, u32, String)>> = vec![None; cleaned_texts.len()];
+        while let Some(joined) = set.join_next().await {
+            let (idx, samples, sr, text) = joined.map_err(|e| anyhow!("并发朗读任务异常：{e}"))??;
+            ordered[idx] = Some((samples, sr, text));
+        }
+        ordered
+            .into_iter()
+            .map(|entry| entry.ok_or_else(|| anyhow!("朗读片段结果缺失")))
+            .collect::<Result<Vec<_>>>()?
+    };
+
+    let (wav_bytes, seconds, spans) = tts_prosody::stitch_window_pcm(&segments)?;
+    tokio::fs::create_dir_all(&dir).await?;
+    let nonce = uuid::Uuid::new_v4().simple();
+    let wav_tmp = dir.join(format!("w-{key}.{nonce}.part"));
+    let meta_tmp = dir.join(format!("w-{key}.{nonce}.json.part"));
+    let meta_json = serde_json::to_vec(&TtsWindowMeta {
+        seconds,
+        spans: spans.clone(),
+    })?;
+    tokio::fs::write(&wav_tmp, &wav_bytes).await?;
+    tokio::fs::write(&meta_tmp, &meta_json).await?;
+    let _ = tokio::fs::rename(&wav_tmp, &wav_path).await;
+    let _ = tokio::fs::rename(&meta_tmp, &meta_path).await;
+    let dir_bg = dir.clone();
+    tokio::task::spawn_blocking(move || trim_cache(&dir_bg));
+
+    Ok(TtsWindowResult {
+        path: wav_path.to_string_lossy().into_owned(),
+        seconds,
+        spans,
+    })
 }
 
 // ---- Engine implementations ----------------------------------------------------------------------
@@ -544,7 +940,7 @@ async fn elevenlabs_tts(req: &TtsRequest, text: &str, rate: f64) -> Result<Vec<u
     let key = require_key(req)?;
     let base = req.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
         .unwrap_or("https://api.elevenlabs.io/v1").trim_end_matches('/');
-    let voice = if req.voice.trim().is_empty() { "JBFqnCBsd6RMkjVDRZzb" } else { req.voice.trim() };
+    let voice = if req.voice.trim().is_empty() { "6WwXjDDEMyNmFG95zycZ" } else { req.voice.trim() };
     let model = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("eleven_multilingual_v2");
     let url = format!("{base}/text-to-speech/{}", urlencoding::encode(voice));
     let resp = net::client().post(&url)
@@ -568,17 +964,25 @@ async fn elevenlabs_tts(req: &TtsRequest, text: &str, rate: f64) -> Result<Vec<u
 /// DeepSeek text to speech (https://api-docs.deepseek.com/guides/tts): WAV streamed in the body. It has no speed
 /// setting, so the app asks for 1× and speeds playback up instead.
 async fn deepseek_tts(req: &TtsRequest, text: &str) -> Result<Vec<u8>> {
-    let key = require_key(req)?;
     let base = req.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
         .unwrap_or("https://api.deepseek.com").trim_end_matches('/');
-    let url = if base.ends_with("/tools/tts") { base.to_string() } else { format!("{base}/v1/tools/tts") };
+    let account = match req.deepseek_key_source {
+        Some("tts") => "tts.deepseek",
+        Some("model") if official_deepseek(base) => "deepseek",
+        Some("asr") if official_deepseek(base) => "asr.deepseek",
+        _ => return Err(anyhow!("请在朗读设置中配置 DeepSeek 密钥")),
+    };
+    let key = llm::get_key(account).ok_or_else(|| anyhow!("DeepSeek 朗读密钥不可用"))?;
+    let url = if base.ends_with("/tools/tts") { base.to_string() }
+        else if base.ends_with("/v1") { format!("{base}/tools/tts") }
+        else { format!("{base}/v1/tools/tts") };
     let raw_voice = req.voice.trim();
     let voice = match raw_voice.to_ascii_lowercase().as_str() {
         "stella" => "stella",
         "tide" => "tide",
         _ => "stella",
     };
-    let resp = net::client().post(&url)
+    let resp = net::client().post(url)
         .bearer_auth(&key)
         .json(&json!({ "text": text, "voice_id": voice, "format": "wav", "filter_markdown": true }))
         .timeout(Duration::from_secs(120))
@@ -803,6 +1207,103 @@ mod tests {
     use super::*;
 
     #[test]
+    fn imported_pokka_uses_a_separate_audio_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let key = |protocol, model| local_cache_key(data, protocol, Some(model), "sample".into());
+        assert_eq!(key("local", "pokka"), "sample");
+        let dir = local_tts::models_dir(data).join("pokka");
+        std::fs::create_dir_all(&dir).unwrap();
+        let m: Value = serde_json::from_str(include_str!("pokka_mini_q8.json")).unwrap();
+        std::fs::write(dir.join(".complete"), m["revision"].as_str().unwrap()).unwrap();
+        assert_eq!(key("local", "pokka"), "q8-sample");
+        assert_eq!(key("local", "mili"), "sample");
+        assert_eq!(key("openai", "pokka"), "sample");
+    }
+
+    #[test]
+    fn all_engines_use_prosody_shaped_v3_cache_key() {
+        let base_req = |protocol: &str| TtsRequest {
+            engine: protocol.into(),
+            protocol: protocol.into(),
+            base_url: None,
+            model: Some("melo".into()),
+            voice: "zf_001".into(),
+            resource: None,
+            text: "测试".into(),
+            rate: Some(1.0),
+            needs_key: Some(false),
+            deepseek_key_source: None,
+        };
+        let mut h_old = Sha256::new();
+        h_old.update("v1|local|local||melo||zf_001|1.00|测试".as_bytes());
+        let old_key = hex::encode(&h_old.finalize()[..12]);
+        for engine in ["local", "system", "m5", "neutts", "doubao", "deepseek", "mimo", "openai", "edge"] {
+            let mut h_v1 = Sha256::new();
+            h_v1.update(format!("v1|{engine}|{engine}||melo||zf_001|1.00|测试").as_bytes());
+            let v1_key = hex::encode(&h_v1.finalize()[..12]);
+            assert_ne!(cache_key(&base_req(engine), "测试", 1.0), v1_key);
+        }
+        assert_ne!(cache_key(&base_req("local"), "测试", 1.0), old_key);
+    }
+
+    #[test]
+    fn cloud_prosody_trims_long_period_tail_silence() {
+        let sr = 24_000usize;
+        let mut samples = vec![0.0f32; sr * 300 / 1000];
+        for i in 0..(sr * 300 / 1000) {
+            samples.push(0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin());
+        }
+        samples.extend(vec![0.0f32; sr * 600 / 1000]);
+        let raw_wav = cloud::wav_bytes(&samples, sr as u32);
+        let shaped = tts_prosody::process_single_wav(&raw_wav, "第一句结束。");
+        let dur_ms = audio_duration(&shaped, "wav") * 1000.0;
+        assert!(
+            (430.0..=475.0).contains(&dur_ms),
+            "expected trimmed cloud utterance ~450ms (20ms lead + 300ms + 65ms trail + 65ms period pause), got {dur_ms:.1}ms"
+        );
+    }
+
+    #[test]
+    fn window_cache_key_changes_with_sentence_boundaries() {
+        let req = TtsWindowRequest {
+            engine: "local".into(),
+            protocol: "local".into(),
+            base_url: None,
+            model: Some("kokoro".into()),
+            voice: "zf_001".into(),
+            resource: None,
+            texts: vec![],
+            rate: Some(1.0),
+            needs_key: Some(false),
+            deepseek_key_source: None,
+        };
+        let k1 = window_cache_key(&req, &["甲乙".into(), "丙".into()], 1.0);
+        let k2 = window_cache_key(&req, &["甲".into(), "乙丙".into()], 1.0);
+        assert_ne!(k1, k2);
+    }
+
+    #[tokio::test]
+    async fn cloud_window_handles_concurrent_symbol_segments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let req = TtsWindowRequest {
+            engine: "mimo".into(),
+            protocol: "mimo".into(),
+            base_url: None,
+            model: Some("mimo-v2.5-tts".into()),
+            voice: "mimo_default".into(),
+            resource: None,
+            texts: vec!["※".into(), "***".into()],
+            rate: Some(1.0),
+            needs_key: Some(true),
+            deepseek_key_source: None,
+        };
+        let win = synthesize_window(tmp.path(), req).await.unwrap();
+        assert_eq!(win.spans.len(), 2);
+        assert!(win.seconds > 0.5);
+    }
+
+    #[test]
     fn wav_duration_matches_samples() {
         let samples = vec![0.0f32; 24_000 * 3 / 2]; // 1.5 s at 24 kHz
         let wav = cloud::wav_bytes(&samples, 24_000);
@@ -822,6 +1323,7 @@ mod tests {
             text: "你好".into(),
             rate: Some(1.0),
             needs_key: Some(false),
+            deepseek_key_source: None,
         };
         let k1 = cache_key(&base, "你好", 1.0);
         let k2 = cache_key(&base, "你好", 1.25);

@@ -103,6 +103,7 @@ fn seed_highlights(db: &RssDb, count: usize) -> Result<()> {
             position_order: i as f64,
             external_id: String::new(),
             color_updated_at: 0,
+            range_updated_at: 0,
         })?;
     }
     Ok(())
@@ -227,6 +228,34 @@ fn sqlite_explain_query_plan_guards() -> Result<()> {
                 "SELECT docid FROM article_search_keys WHERE item_id = 'perf-art-1'",
             )?,
             "COVERING INDEX",
+        ),
+        (
+            "unread_counts_by_source",
+            explain_plan(
+                rss.conn(),
+                "SELECT a.source_id, COUNT(*), MAX(a.published_ts), SUM(r.article_id IS NULL)
+                 FROM articles a LEFT JOIN read_state r ON r.article_id = a.id
+                 WHERE a.origin IN ('personal', 'social') GROUP BY a.source_id",
+            )?,
+            "COVERING INDEX idx_articles_origin_source_ts_id",
+        ),
+        (
+            "genuine_reads_by_time",
+            explain_plan(rss.conn(), "SELECT 1 FROM read_state WHERE read_at = 1 LIMIT 4")?,
+            "idx_read_state_at",
+        ),
+        (
+            "behavior_by_item",
+            explain_plan(
+                rss.conn(),
+                "SELECT 1 FROM behavior_events WHERE item_id = 'a' AND event_type IN ('read', 'open')",
+            )?,
+            "idx_behavior_item",
+        ),
+        (
+            "study_pulse_by_item",
+            explain_plan(rss.conn(), "SELECT 1 FROM study_pulse WHERE item_id = 'a' AND seconds >= 12.0")?,
+            "idx_study_pulse_item",
         ),
     ];
 

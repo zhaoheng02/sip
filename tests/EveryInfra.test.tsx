@@ -20,11 +20,15 @@ test("EveryInfra 检索前缀与订阅链接识别准确", () => {
   expect(parseScopePrefix("tg: openai")).toEqual({ scope: "telegram", rest: "openai" });
   expect(parseScopePrefix("threads: zuck")).toEqual({ scope: "threads", rest: "zuck" });
   expect(parseScopePrefix("medium: karpathy")).toEqual({ scope: "medium", rest: "karpathy" });
+  expect(parseScopePrefix("pod: lex")).toEqual({ scope: "podcast", rest: "lex" });
+  expect(parseScopePrefix("podcast: lex")).toEqual({ scope: "podcast", rest: "lex" });
+  expect(parseScopePrefix("播客: 词元")).toEqual({ scope: "podcast", rest: "词元" });
 
   expect(scopeSupportsContent("web")).toBe(true);
   expect(scopeSupportsContent("news")).toBe(true);
   expect(scopeSupportsContent("scholar")).toBe(true);
   expect(scopeSupportsContent("telegram")).toBe(true);
+  expect(scopeSupportsContent("podcast")).toBe(false);
   expect(scopeSupportsContent("x", false)).toBe(false);
   expect(scopeSupportsContent("x", true)).toBe(true);
   expect(parseScopePrefix("xhs: 咖啡")).toBe(null);
@@ -43,9 +47,19 @@ test("EveryInfra 检索前缀与订阅链接识别准确", () => {
   for (const hidden of ["web", "news", "scholar", "telegram", "threads", "substack", "medium", "xiaohongshu"]) {
     expect(allWithoutEi.some((o) => o.id === hidden)).toBe(false);
   }
-  for (const free of ["youtube", "bilibili", "reddit", "github", "hn", "bluesky", "blogs", "wechat"]) {
+  for (const free of ["youtube", "podcast", "bilibili", "reddit", "github", "hn", "bluesky", "blogs", "wechat"]) {
     expect(allWithoutEi.some((o) => o.id === free)).toBe(true);
   }
+
+  const scopesNoSocial = buildOrderedScopes({
+    socialConfig: { everyinfraConfigured: false } as any,
+    youtubeSignedIn: false,
+    bilibiliSignedIn: false,
+    showSocial: false,
+  });
+  const allNoSocial = [...scopesNoSocial.primary, ...scopesNoSocial.secondary];
+  expect(allNoSocial.some((o) => o.id === "podcast")).toBe(true);
+  expect(allNoSocial.some((o) => o.id === "youtube")).toBe(true);
 
   const scopesWithEi = buildOrderedScopes({
     socialConfig: { everyinfraConfigured: true } as any,

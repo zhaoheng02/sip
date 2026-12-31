@@ -1,13 +1,14 @@
 /**
  * [INPUT]: updaterPhase 切换操作区。updaterState 只向进度条和状态文字提供下载进度。desktopFiles 提供本机路径或文件操作文案。SettingsJump 接收设置卡片位置。SIP_ACCENT 提供品牌橙。depends on ArtControls, nsh primitives (effect, Image, openUrl, signal, Text, View), Input from "nsh/base", store/updater (global auto-updater singleton with background download, installOnQuit, skip-version, and speed/ETA telemetry), utils/updater (formatUpdateBytes, formatLastChecked), SettingsPrimitives (SettingsSwitchRow), bundled QR assets (about-wechat-qr.jpg, about-reward-qr.png), sipApi, appStore, Icons
- * [OUTPUT]: 书源开关遮蔽输入。开启时校验口令，关闭时清空输入。下载按钮首帧显示忙碌态。分类查看和清理磁盘缓存。列出阅读与播放快捷键。关于页提供使用指南入口与全局后台增量自动更新（支持自动静默下载与退出时安装、实时速度/ETA进度条、离开页面不中断、可取消、跳过此版本、智能错误诊断与断点续传重试、GitHub 手动下载兜底）。exports SettingsGeneralSection and SettingsAboutSection
+ * [OUTPUT]: Windows 可切换后台更新，仅显示正式版。关于页只显示实际读到的版本。书源开关遮蔽输入。开启时校验口令，关闭时清空输入。下载按钮首帧显示忙碌态。分类查看和清理磁盘缓存。列出阅读与播放快捷键。关于页提供使用指南入口与全局后台增量自动更新（支持自动静默下载与退出时安装、实时速度/ETA进度条、离开页面不中断、可取消、跳过此版本、智能错误诊断与断点续传重试、GitHub 手动下载兜底）。exports SettingsGeneralSection and SettingsAboutSection
  * [POS]: Network/General and About/Update sections inside standalone SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { t } from "../utils/i18n";
 import { desktopFiles } from "../utils/desktopFiles";
 import { settingAnchor } from "./SettingsJump";
 import { SIP_ACCENT } from "../utils/tokens";
-import { effect, Image, openUrl, signal, Text, View } from "nsh";
+import { Clipboard, effect, Image, openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import rewardQr from "../../assets/about-reward-qr.png";
 import wechatQr from "../../assets/about-wechat-qr.jpg";
@@ -43,7 +44,9 @@ import {
 import { CHANGELOG_ITEMS } from "../utils/whatsNew";
 import { formatLastChecked, formatUpdateBytes } from "../utils/updater";
 import { SettingsSwitchRow } from "./SettingsPrimitives";
-import type { NetworkCheckItem } from "../types";
+import { SettingsBackupCard } from "./SettingsBackupCard";
+import { SettingsMediaToolchainCard } from "./SettingsMediaToolchainCard";
+import type { DiagnosticBundlePayload, NetworkCheckItem, WatchdogStatusPayload } from "../types";
 import {
   BookOpen,
   Check,
@@ -217,6 +220,10 @@ export function SettingsGeneralSection() {
         return "yt-dlp 下载源";
       case "ytdlp":
         return "本机 yt-dlp 组件";
+      case "jsRuntime":
+        return t("mediaToolchain.diagJsRuntime");
+      case "potProvider":
+        return t("mediaToolchain.diagPotProvider");
       default:
         return id;
     }
@@ -304,6 +311,9 @@ export function SettingsGeneralSection() {
           </View>
         </If>
       </View>
+
+      {/* Video Extractor Toolchain (yt-dlp / QuickJS / bgutil-pot) */}
+      <SettingsMediaToolchainCard />
 
       {/* Optional YouTube Account (for datacenter proxy bot-check fallback) */}
       <View testID="settings-target-youtube" ref={settingAnchor("youtube")} class="rounded-2xl border border-border bg-card p-5 gap-3">
@@ -442,6 +452,7 @@ export function SettingsGeneralSection() {
       </View>
 
       <ReadingCache/>
+      <SettingsBackupCard />
       <View testID="settings-target-storage" ref={settingAnchor("storage")} class="rounded-2xl border border-border bg-card p-5 gap-2.5">
         <View class="flex-row items-center gap-2">
           <Ico icon={FolderOpen} size={15} class={SIP_ACCENT.icon} />
@@ -493,7 +504,36 @@ export function SettingsAboutSection() {
   const netPasscodeOpen = signal(false);
   const netPasscodeInput = signal("");
   const netPasscodeError = signal("");
+  const watchdogStatus = signal<WatchdogStatusPayload | null>(null);
+  const exportingBundle = signal(false);
+  const bundleDone = signal(false);
+  const bundleResult = signal<DiagnosticBundlePayload | null>(null);
+  const bundleError = signal("");
   const shell = updaterShellInfo();
+
+  void sipApi.getWatchdogStatus().then((st) => watchdogStatus.set(st)).catch(() => {});
+
+  async function handleExportDiagnosticBundle() {
+    if (exportingBundle()) return;
+    exportingBundle.set(true);
+    bundleError.set("");
+    try {
+      const res = await sipApi.exportDiagnosticBundle();
+      bundleResult.set(res);
+      bundleDone.set(true);
+      setTimeout(() => bundleDone.set(false), 2600);
+      void Clipboard.write({ text: res.summaryText }).catch(() => {});
+      void sipApi.revealPath(res.path).catch(() => {});
+      notify(`已导出诊断包并复制摘要：${res.fileName}`);
+      void sipApi.getWatchdogStatus().then((st) => watchdogStatus.set(st)).catch(() => {});
+    } catch (e) {
+      const msg = String(e).replace(/^Error:\s*/i, "");
+      bundleError.set(`导出失败：${msg}`);
+      notify(`导出诊断包失败：${msg}`, "error");
+    } finally {
+      exportingBundle.set(false);
+    }
+  }
 
   function submitNetPasscode() {
     if (enableNetBookSourcesWithPasscode(netPasscodeInput())) {
@@ -507,6 +547,7 @@ export function SettingsAboutSection() {
   }
   const windows = isWindowsDesktop();
   const pkg = updaterRunningPkg();
+  const appVersion = pkg?.version || shell.version;
 
   const checking = () => updaterPhase() === "checking";
 
@@ -582,8 +623,8 @@ export function SettingsAboutSection() {
                 class="rounded-full bg-muted px-2.5 py-0.5 hover:bg-accent active:opacity-75"
               >
                 <Text class="text-[11px] font-mono text-sip-accent">
-                  v{pkg?.version || shell.version || "0.2.0"}
-                  {pkg ? ` · 增量包 #${pkg.build}` : ` · NSH ${shell.nshVersion}`}
+                  {appVersion ? `v${appVersion}` : "Sip"}
+                  {pkg ? ` · 增量包 #${pkg.build}` : shell.nshVersion ? ` · NSH ${shell.nshVersion}` : ""}
                 </Text>
               </View>
             </View>
@@ -634,33 +675,31 @@ export function SettingsAboutSection() {
           </Text>
         </View>
 
-        <If when={!windows} else={
-          <Text class="text-[11px] text-muted-foreground">Windows 版可手动检查正式版。下载 ZIP 后解压即可使用。</Text>
-        }>
         <View class="rounded-xl border border-border bg-sidebar/60 overflow-hidden">
           <SettingsSwitchRow
             testID="about-auto-download-switch"
-            title="自动后台下载并在退出时安装更新"
-            desc="启动时和每 6 小时检查一次。手动检查也会自动下载，退出 Sip 后安装。"
+            title={t("winUpdate.auto")}
+            desc={windows ? t("winUpdate.detail") : "启动时和每 6 小时检查一次。手动检查也会自动下载，退出 Sip 后安装。"}
             checked={autoDownloadUpdates}
             onToggle={() => setAutoDownloadUpdates(!autoDownloadUpdates())}
           />
-          <SettingsSwitchRow
-            testID="about-beta-channel-switch"
-            borderedTop
-            title="加入抢先体验频道（Beta）"
-            desc="抢先体验测试版（仍经签名校验），随时可切回正式版。"
-            checked={betaChannelEnabled}
-            onToggle={() => setBetaChannelEnabled(!betaChannelEnabled())}
-          />
+          <If when={!windows}>
+            <SettingsSwitchRow
+              testID="about-beta-channel-switch"
+              borderedTop
+              title="加入抢先体验频道（Beta）"
+              desc="抢先体验测试版（仍经签名校验），随时可切回正式版。"
+              checked={betaChannelEnabled}
+              onToggle={() => setBetaChannelEnabled(!betaChannelEnabled())}
+            />
+          </If>
         </View>
 
-        </If>
         {/* Update Status Banner: Up to Date */}
         <If when={updaterPhase() === "up_to_date"}>
-          <View class="flex-row items-center gap-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 px-3.5 py-2.5">
-            <Ico icon={Check} size={13} class="text-emerald-700 dark:text-emerald-400" />
-            <Text class="text-[12px] text-emerald-800 dark:text-emerald-300 flex-1">
+          <View class="flex-row items-center gap-2 rounded-xl bg-sidebar/60 border border-border px-3.5 py-2.5">
+            <Ico icon={Check} size={13} class="text-sip-accent" />
+            <Text class="text-[12px] text-foreground flex-1">
               {updaterState().upToDateMessage}
             </Text>
           </View>
@@ -694,14 +733,14 @@ export function SettingsAboutSection() {
                           const sizeTag = u.size ? ` · ${formatUpdateBytes(u.size)}` : "";
                           return `轻量热更新 #${u.build}${sizeTag}`;
                         }
-                        return windows ? "Windows x64 · ZIP" : "macOS 应用更新";
+                        return windows ? "Windows x64" : "macOS 应用更新";
                       })()}
                     </Text>
                   </View>
                   <If when={updaterPhase() === "scheduled"}>
-                    <View class="flex-row items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5">
-                      <Ico icon={Check} size={10} class="text-emerald-600 dark:text-emerald-400" />
-                      <Text class="text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400">
+                    <View class="flex-row items-center gap-1 rounded-full bg-sip-dot/10 px-2 py-0.5">
+                      <Ico icon={Check} size={10} class="text-sip-accent" />
+                      <Text class="text-[10.5px] font-medium text-sip-accent">
                         退出时自动安装
                       </Text>
                     </View>
@@ -711,17 +750,17 @@ export function SettingsAboutSection() {
                 <If
                   when={(() => {
                     const u = availableUpdate();
-                    return !windows && Boolean(u && u.kind === "app" && !u.canInstall);
+                    return Boolean(u && u.kind === "app" && !u.canInstall);
                   })()}
                 >
                   <Text class="text-[11.5px] text-muted-foreground">
-                    请先将 Sip 拖入「应用程序」文件夹，再执行应用内更新。
+                    {windows ? t("winUpdate.folder") : "请先将 Sip 拖入「应用程序」文件夹，再执行应用内更新。"}
                   </Text>
                 </If>
               </View>
 
               <View class="flex-row items-center gap-2 shrink-0">
-                <If when={!windows && updaterPhase() === "available"}>
+                <If when={updaterPhase() === "available"}>
                   <SipButton
                     testID="about-skip-update-btn"
                     size="sm"
@@ -797,7 +836,10 @@ export function SettingsAboutSection() {
               </View>
             </If>
 
-            <If when={!windows}>
+            <If when={(() => {
+              const update = availableUpdate();
+              return update?.kind !== "app" || update.canInstall;
+            })()}>
             <View class="flex-row items-center justify-between pt-0.5">
               <Text class="text-[11px] text-muted-foreground">
                 支持签名校验与断点续传，离开此页仍会后台下载。
@@ -874,6 +916,65 @@ export function SettingsAboutSection() {
                 </View>
               )}
             </Each>
+          </View>
+        </If>
+      </View>
+
+      {/* One-Click Diagnostic Bundle Card */}
+      <View
+        testID="about-diagnostics-card"
+        class="rounded-2xl border border-border bg-card p-5 gap-3"
+      >
+        <View class="flex-row items-center justify-between gap-3">
+          <View class="flex-1 min-w-0 gap-1">
+            <Text class="text-[14px] font-semibold text-foreground">问题排查与诊断</Text>
+            <Text class="text-[12px] text-muted-foreground leading-[18px]">
+              遇到卡顿、CPU 占用高或异常时，一键打包脱敏诊断信息（不含书名、正文、提问记录和密钥）。
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-2 shrink-0">
+            <SipButton
+              size="sm"
+              variant="secondary"
+              label="健康自检"
+              onPress={() => navigateSettings("integrations")}
+            />
+            <SipButton
+              testID="about-export-diagnostic-bundle"
+              size="sm"
+              variant="primary"
+              label="导出诊断包"
+              loadingLabel="打包中…"
+              doneLabel="已导出"
+              loading={exportingBundle}
+              done={bundleDone}
+              onPress={() => void handleExportDiagnosticBundle()}
+            />
+          </View>
+        </View>
+        <If when={(watchdogStatus()?.stalls.length ?? 0) > 0}>
+          <View class="rounded-xl bg-amber-500/10 px-3 py-2">
+            <Text class="text-[11.5px] text-amber-800 dark:text-amber-300">
+              {() => `自动记录到最近 ${watchdogStatus()?.stalls.length ?? 0} 次卡顿或高占用快照，导出时会自动附带。`}
+            </Text>
+          </View>
+        </If>
+        <If when={Boolean(bundleError())}>
+          <Text class="text-[11.5px] text-red-600 dark:text-red-400">{bundleError()}</Text>
+        </If>
+        <If when={Boolean(bundleResult())}>
+          <View class="rounded-xl bg-muted/60 px-3 py-2 gap-1">
+            <Text class="text-[11.5px] text-foreground">
+              {() => {
+                const r = bundleResult();
+                if (!r) return "";
+                const kb = Math.max(1, Math.round(r.sizeBytes / 1024));
+                return `已生成 ${r.fileName}（${kb} KB · ${r.stallCount} 份快照），摘要已复制到剪贴板。`;
+              }}
+            </Text>
+            <Text class="font-mono text-[10.5px] text-muted-foreground">
+              {() => bundleResult()?.path ?? ""}
+            </Text>
           </View>
         </If>
       </View>

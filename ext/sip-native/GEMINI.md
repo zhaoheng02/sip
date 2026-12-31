@@ -1,42 +1,56 @@
 # ext/sip-native/
 > L2 | Parent: ../../AGENTS.md
 
+src/sync_v2/ - 分离书目、订阅、阅读、正文、设置和密钥迁移。
+src/sync_v2.rs: 校验设备清单和副本摘要。读取失败保留上次进度。书籍授权覆盖 book_lists。微信记录和关联仅存本机。sip-sync-v2 对等双向同步引擎（每设备独占 `_sip/v2/devices/<id>/` + 内容寻址 blobs、无损两级分组、双轨播客/视频字幕与译文、剪藏正文、非本机 AI 配置与 `age` 独立口令加密密钥迁移）。
+src/macos_app_icon.m: 主队列绘制带透明边距的 Dock 图标。
+src/macos_safari.m: 检查当前应用包的内置扩展。通过 SafariServices 查询状态或打开设置。
+src/safari_extension.rs: 仅允许桌面查询状态和打开扩展设置。
+src/app_icons.rs: 首次启动划定新挑战起点。按来源、颜色、单集和本地日期结算图标。
 Member list
+src/shelf_lists.rs: 以逐条版本保存书单和想读。仅同步可共享字段。
+src/shelf_folders.rs: 枚举可导入文件。略过隐藏项和符号链接。
 src/ai_card_state.rs: 保存学习卡片状态和与原文的绑定。按内容版本批量读取。
 src/origin_guard.rs: 本机回环 HTTP 统一 Host / Origin / Sec-Fetch-Site 守卫（配套 `origin_guard_cases.json` 共享用例），防 DNS 重绑定、跨端口 CORS 与扩展越权访问 `/mcp`。
+src/mcp_client/: 远程 MCP 客户端（Streamable HTTP + SSE + 标准 OAuth 2.1 RFC 9728/8414/7591/PKCE），配置与密钥隔离存储于 `mcp-clients.json` 与 `keys.local.json`，供学习助理按需自动调用并支持停用零开销。
 src/rearview.rs: 封闭词表、分钟级 UTC、单调降级回执（`✓`/`!`/`?`）与零上传通道的本地匿名足迹账本（接入 Sip Doctor 与 `/diagnostics/rearview*`）。
 src/perf_baseline.rs: 仅测试构建加载的 SQLite `EXPLAIN QUERY PLAN` 索引护栏与 p50/p95 合成延迟基线。
 src/book_kindle_smtp.rs: 原生 TLS/STARTTLS Kindle 邮箱推送与 EPUB 章节/UTF-8 发前体检（防 Amazon E999 退信）。
-src/weread_upload.rs: 原生微信读书网页扫码登录（支持 OTP）与腾讯云 COS 直传个人电子书（与官方划线同步解耦）。
-src/book_plugins.rs: 中立通用 OPDS 1.2 目录客户端与 sip-book-plugin/v1 外部命令行书库插件框架（SHA-256 校验、零 shell 拼接、隔离下载目录）。
+src/weread_upload.rs: 缓存未命中时先解锁再读取凭据。原生微信读书网页扫码登录（支持 OTP）与腾讯云 COS 直传个人电子书（与官方划线同步解耦）。
+src/plugins/: 依照市场图标名与风格表校验清单。目录和安装记录传递 icon。
+src/public_opds.rs: 为 book_plugins 提供默认目录、同源凭据、文件筛选与本机映射。仅为 Unglue.it 的 EPUB 目录延长读取时限。为 CLI 与 MCP 汇总公共版本。
+src/book_plugins.rs: 保留停用和删除。下载后记录本机书号。OPDS 请求携带版本与联系地址。中立通用 OPDS 1.2 目录客户端与 sip-book-plugin/v1 外部命令行书库插件框架（SHA-256 校验、零 shell 拼接、隔离下载目录）。
 src/book_ocr.rs: 按书籍编号读取 PDF。macOS 识别指定页并预取下一页。
 src/macos_vision_ocr.m: 从 PDF 首页生成 JPEG。PDFKit 绘制书页。Vision 返回文字和行框。
 src/macos_media_session.m: 把朗读状态送到系统媒体控制器。
 src/everyinfra.rs: 使用独立 45 秒客户端、断连重试与直连兜底查询内容和订阅，并返回中文错误原因。缓存结果十分钟。
-Cargo.toml: 三端通过 unicode-normalization 归一化助理检索文本。助理和阅读器共用 markdown-rs 1.0。三平台共用 unicode-segmentation 1.14 切分原句。macOS 用 objc2-app-kit 读取 NSEvent。macOS 用 read-fonts 解析打印字体。lopdf 与 unicode-normalization 修正系统字体检索。Hyper 提供本机 HTTP/1 服务。html-escape 解码已知 HTML 排版实体。Windows Shell 提供文件定位和回收站。libloading 加载本机引擎。tempfile 隔离临时目录。链接仓库内嵌的 `ext/subcast-core` 核心库，彻底摆脱外部兄弟目录依赖。 Native nshm crate manifest linking nsh-core 0.9.0, bundled subcast-core, SQLite, HTTP, XML, notify FSEvents watcher, and Tokio runtime.
-build.rs: macOS 链接 Vision、PDFKit 和 MediaPlayer。优先读取发布目标版本。仅在未指定时跟踪 nsh.json 中的版本。仅在 macOS 编译麦克风授权、Cookie、PDF、WebKit 视频和原生分镜桥。跟踪画布与角色头文件变化。链接 WebKit、AVFoundation、CoreText 等系统框架。
+Cargo.toml: 三端通过 unicode-normalization 归一化助理检索文本。助理和阅读器共用 markdown-rs 1.0。三平台共用 unicode-segmentation 1.14 切分原句。macOS 用 objc2-app-kit 读取 NSEvent。macOS 用 read-fonts 解析打印字体。lopdf 与 unicode-normalization 修正系统字体检索。Hyper 提供本机 HTTP/1 服务。html-escape 解码已知 HTML 排版实体。Windows Shell 提供文件定位和回收站。libloading 加载本机引擎。tempfile 隔离临时目录。链接仓库内嵌的 `ext/subcast-core` 核心库，彻底摆脱外部兄弟目录依赖。 Native nshm crate manifest linking nsh-core 0.11.1, bundled subcast-core, SQLite, HTTP, XML, notify FSEvents watcher, and Tokio runtime.
+build.rs: 链接 SafariServices。编译 Dock 图标桥接。会话检索链接 NaturalLanguage。macOS 链接 Vision、PDFKit 和 MediaPlayer。优先读取发布目标版本。仅在未指定时跟踪 nsh.json 中的版本。仅在 macOS 编译麦克风授权、Cookie、PDF、WebKit 视频和原生分镜桥。跟踪画布与角色头文件变化。链接 WebKit、AVFoundation、CoreText 等系统框架。
 assets/hackerbooks.bin: 由打包脚本生成，不提交。默认保留全量 15,362 本书目、榜单与话题索引；单本详情与封面首次浏览按需缓存。
 assets/starter-books/covers/catalog.json: 记录六张封面的来源、许可与哈希。
 src/hackerbooks.rs: 离线读取精简目录与榜单；单本详情（`fetch_detail`）与封面（`fetch_cover`）首次浏览按需拉取并永久缓存本地磁盘。
-assets/independent-blogs.json.gz: Gzip-compressed offline catalog of 2,010 independent blogs, newsletters, and engineering blogs (Chinese + Global, merged from chinese-independent-blogs, TelaRead Discover, HN Popular Blogs 2025, BestBlogs, engineering-blogs, awesome-tech-rss, awesome-rss-feeds) with RSS URLs, descriptions, and tags.
-assets/bestblogs-wechat.json: 375 BestBlogs free WeChat Official Account RSS feeds with curated 1-sentence Chinese introductions.
+assets/independent-blogs.json.gz: 压缩博客、通讯与工程团队目录。保留稳定编号、RSS、站点、主题和简介。BestBlogs 补录批次记录上游提交。
+assets/bestblogs-wechat.json: 公众号名称、公开 RSS 和中文简介。按原顺序追加，保留按位置生成的编号。skipLegacyMigration 禁止按标题迁移旧地址。
 assets/qiaomu-source-descriptions.json: 201 Qiaomu Featured source descriptions (132 WeChat, 35 Podcasts, 19 Newsletters, 15 Blogs & News) embedded for instant offline lookup.
 src/font_assets.rs: 内嵌压缩默认霞鹜文楷（`wenkai.ttf.gz`），并提供四套可选内置字体的按需镜像下载、SHA-256 校验与本地缓存，供原生界面与阅读器共用单副本。
 src/font_catalog.rs: 固定三款 ButTaiwan 字体的版本、大小和 SHA-256。单款预览只存一份已验字节。添加成功释放预览。
 src/book_fonts.rs: 本机文件与开源字体按内容入库。保留旧名。同名不同内容编号区分。按受管路径读取和移除。
-src/lib.rs: 注册伴读取图模块。注册 Pinterest 来源解析。/social/pinterest-boards 只向桌面返回候选画板。SipEngine.request 单独分发语音输入。通用路由不暴露麦克风输入。注册正文媒体解析与回归。注册选文偏好和隔离反馈测试。shortcutPointer 只向 NSH 返回屏幕坐标。注册 book_fonts 和 font_catalog。注册书籍入库模块。为诊断、MCP 与 CLI 提供 APP_VERSION。注册 rss_xml 和 rss_bookmarks。注册 rss_unsubscribe。声明 activity_history、card_ai、system_fonts、study、http_client、shadow_rpc、pdf_export 与 hn/hn_discussion/weibo/xiaohongshu/zhihu 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
+src/cli/: 共享命令处理、输出、检索与 stdio MCP。macOS 默认编入。其他平台仅独立 CLI 通过 cli 特性启用。
+src/lib.rs: 注册 shelf_lists 与 shelf_folders。注册设备分片同步。注册书页模块。注册独立的听读协议和设备适配器。在注册窗口前处理 --asr-worker 和 --sip-cli。Safari 与图标接口只向桌面开放。注册伴读取图模块。注册 Pinterest 来源解析。/social/pinterest-boards 只向桌面返回候选画板。SipEngine.request 单独分发语音输入。通用路由不暴露麦克风输入。注册正文媒体解析与回归。注册选文偏好和隔离反馈测试。shortcutPointer 只向 NSH 返回屏幕坐标。注册 book_fonts 和 font_catalog。注册书籍入库模块。为诊断、MCP 与 CLI 提供 APP_VERSION。注册 rss_xml 和 rss_bookmarks。注册 rss_unsubscribe。声明 activity_history、card_ai、system_fonts、study、http_client、shadow_rpc、pdf_export 与 hn/hn_discussion/weibo/xiaohongshu/zhihu 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
 src/activity_history.rs: 清空任务只移除 PDF、下载和普通任务记录。使用本机文件管理器显示产出目录。SQLite 持久化后台任务和 AI 产出。`/activity/*` 提供历史、清理、回填和目录定位。按清理水位扫描 `generated-videos/` 与 `generated-images/`。跳过带 `.pending` 的视频目录。
 src/ai_notes.rs: /ai/refine-note 提炼三类伴读的勾选消息。完整保留原文引用。空消息或超出输入限制时拒绝请求。移除推理块，返回笔记标题与 Markdown。
 src/ai_memory.rs: 引导式 AI 阅读记忆生成器（`/ai/memory-generate`），采样本机订阅源、书架藏书、视听节目与近期金句足迹，结合用户勾选的话题/降权/风格偏好与旧版 `MEMORY.md`，由已配置模型生成兼容推荐引擎的规范中文 `MEMORY.md`。
-src/bilibili.rs: 播放和指定画质下载共用地址解析。原生 B 站视听引擎（WBI 签名与纯 Rust MD5、WebKit `SESSDATA` 登录态校验、我的关注列表分页导入、UP 主与单视频 WBI 搜索、UP 主投稿 Feed 订阅/刷新、单视频导入、本地代理 MP4 播放流、B 站官方/AI 字幕拉取与 DASH 音频下载供 ASR 转写）。
+src/bilibili/playback.rs: 按原画质和文件路径续签播放地址，合并并发请求并限制重试频率。
+src/bilibili.rs: 播放、字幕和转写共用分 P 编号。播放和指定画质下载共用地址解析。原生 B 站视听引擎（WBI 签名与纯 Rust MD5、WebKit `SESSDATA` 登录态校验、我的关注列表分页导入、UP 主与单视频 WBI 搜索、UP 主投稿 Feed 订阅/刷新、单视频导入、本地代理 MP4 播放流、B 站官方/AI 字幕拉取与 DASH 音频下载供 ASR 转写）。
 src/local_media.rs: 本地音视频受管资产引擎（APFS clone/原子复制托管与仅引用模式、SHA-256 快速内容指纹去重、后台 ffmpeg 时长与缩略图探测、`hlsproxy::local_file` Range 回环播放、原生系统多选文件选择器、重新定位与 Finder 定位、托管磁盘统计）。
 src/generic_media.rs: 通用 yt-dlp 长尾站点视听策略（SSRF/参数注入防护、`--ignore-config --no-playlist` 安全探测、按站点隔离的 0600 临时 Cookie jar、三层自动流路由：Progressive MP4/音频直通 → HLS 动态安全白名单代理 → 720p 限流缓存下载，及 ASR 音频提取）。
 src/ted.rs: 从媒体资料目录解析 FFmpeg。Windows 以 WebView2 同步片单。原生 TED 视听与双语字幕引擎（`ted.com/talks` 最新演讲订阅与登录后一次性自动同步、`ted.com/talks/<slug>` 与 `/topics` 解析、明文 GraphQL `viewer` 真实登录态复核、独立原生 OAuth 窗口配合 Google/Apple/邮箱登录、主题浏览与关键词搜索、离屏 WKWebView 我的片单 JSON.stringify 只读导入、HLS/MP4 代理播放流、官方英中双语时间轴对齐直取与本地音频提取）。
 src/youtube.rs: 原生 YouTube 账号与搜索扩展（复用 WebKit Cookie 会话与离屏兜底实现「我的 YouTube 订阅频道」一键导入，以及频道/单条视频双模式搜索直达 MediaWorkspace）。RSS 不可用时用频道页 / InnerTube 兜底未订阅频道预览（`preview_channel_fallback`），并解析新版 `lockupViewModel` 视频卡片。
 src/system_fonts.rs: 使用 `cosmic_text::fontdb` 扫描本机已安装字体，解析中/英家族名、按用户自装与 CJK 支持度分级缓存，并提供受白名单约束的本地路径查询供 WKWebView 安全加载。
-src/http_client.rs: 5 秒 TTL 动态系统代理感知 HTTP 客户端中心（对接 `subcast_core::net::effective_proxy`，`socks5`→`socks5h` 远端 DNS、`NoProxy` 与失效缓存刷新），供 RSS、社交、WebDAV、书籍刮削与卡片绘制共用。
-src/voice_rpc.rs: 桌面专用 /voice/ 按令牌隔离录音与取消。自定义地址变化后换用新的服务标识。先关麦再识别。只将非静音送入指定引擎，结果只返回文字。
-src/macos_microphone.m: 首次请求麦克风授权。在主队列观察前台与焦点状态，录音线程只读状态。
+src/http_client.rs: 5 秒 TTL 动态系统代理感知 HTTP 客户端中心（对接 `subcast_core::net::effective_proxy`，`socks5`→`socks5h` 远端 DNS、`NoProxy`、直连回退 `direct_client()`、代理/重试/中文错误分类工具与失效缓存刷新），供 RSS、社交、WebDAV、书籍刮削与卡片绘制共用。
+src/voice_rpc.rs: 首次授权后等待稳定前台。超时和取消不开麦。桌面专用 /voice/ 按令牌隔离录音与取消。自定义地址变化后换用新的服务标识。先关麦再识别。只将非静音送入指定引擎，结果只返回文字。
+src/macos_embedding.m: 串行读取系统句向量。没有模型时返回零。
+src/macos_microphone.m: 向调用方区分首次弹窗和已有权限。首次请求麦克风授权。在主队列观察前台与焦点状态，录音线程只读状态。
 src/shadow_rpc.rs: 暴露 `/media/shadow/{status,start,level,clear,hear,stop,open-mic-settings}` 接口，桥接 `subcast_core::shadow` 本地与云端（DeepSeek/豆包/OpenAI）跟读打分。
 src/macos_pdf.m: 在隔离环境等待打印字体就绪。macOS Objective-C 离屏 `WKWebView` + `NSPrintOperation` A4 PDF 渲染桥接（禁用页面脚本、44pt 页边距、主队列安全释放与 30s 超时保护）。
 src/briefing_video.rs: 预热日报素材。按日期启动制片、查询版本和导出封面。将本次风格与复用请求交给 briefing_video_reuse。
@@ -89,7 +103,7 @@ src/video_webkit.rs: 两端预检都加载图名与标题叠字复核。为 macO
 src/video_frame_pipe.rs: 后台按序写入 FFmpeg。跨窗口逐字节比对首尾帧与整秒帧。核对总帧数。
 src/macos_video_render.m: WKWebView 等待换镜图片解码。按进帧判断停滞，逐帧限制重载次数。编码排队时保留窗口。后台提交 RGBA 帧与重采样标记。
 src/video_delivery.rs: `inspect` 解码成片，抽查镜头中点和音轨峰值。`deliver` 将单片 DESIGN.md、script.md、封面、字幕、旁白、分镜、来源、文案和检查结果写入 `kit/`。
-src/desktop_release.rs: 核对 GitHub 最近正式版的 Windows 文件名、地址、上传状态和大小。
+src/desktop_release.rs: 检查独立可写程序目录与资料路径（允许 NeuTTS 运行库、NSH 更新残留、常见卸载器与系统元文件，兼容未建档资料目录）并返回诊断原因。核对 GitHub 最近正式版的 Windows 文件名、地址、上传状态和大小。
 src/desktop_process.rs: 在 Windows 关闭后台工具的控制台弹窗。保留同步和异步管道。
 src/desktop_files.rs: 兼容旧版带前导斜线的 Windows 盘符。设置和保存共用同一个系统下载目录。按盘符列出 Windows 可移动磁盘。下载共用安全文件名和防覆盖复制。转换 file URL 与原生路径。定位文件和目录。校验订阅文件边界后调用系统回收站。经文章删除路由核对源文件和列表记录。
 src/pdf_cff.rs: 在 macOS 打印副本中统一 CFF 字形编号与 CID。多码共用字形时优先保留原文编码。
@@ -101,17 +115,17 @@ src/windows_webview.rs: 在专用 STA 加载隔离或指定配置的页面。禁
 src/windows_pdf.rs: 检查内嵌字体状态。用隔离的 WebView2 在 STA 打印 A4。校验完整性后写入下载目录。
 src/pdf_layout_model.rs: 按需下载与 SHA-256 校验 67MB `PP-DocLayoutV3-FP16-ONNX` 本地深度版面模型（`/pdf/layout-model/{status,ensure}`）。
 src/browser_reading.rs: 核对批量保存的回执、来源和本地文件。通过回环核对短摘录、代码缩进和首发时间。验证重存剪藏补齐视频并保留批注。用网址索引预选路径，再核对大小写与查询串。剪藏绑定同页全部未关联网页划线。事务内按原译文换译。保留定位、标签与批注。用原文前后文区分重复引文。测试从真实 Chromium 扩展剪藏。验证助理抽题、指定练习和回跳。
-src/learning_assistant.rs: 主动短聊附上标题、原句和站内入口。九位助理共用对话原则与按需学习回顾。按原句反馈返回另一篇未读文章。追问保留原文入口与答题时的前后文。选读卡保留原因编号和原词。汇合助理状态、用户偏好、剪藏和文章原句对照及问答。按真实阅读行为给出主动建议。
+src/learning_assistant.rs: 接入荐书复核。默认主助理为小歪。小歪沿用猫助理设置。全文协作逐段读取确认的原文。声明私密会话编号。按会话生成摘要与记忆回执。当前会话独立读写消息和摘录。主动短聊附上标题、原句和站内入口。九位助理共用对话原则与按需学习回顾。按原句反馈返回另一篇未读文章。追问保留原文入口与答题时的前后文。选读卡保留原因编号和原词。汇合助理状态、用户偏好、剪藏和文章原句对照及问答。按真实阅读行为给出主动建议。
 src/learning_assistant/: [助理模块](src/learning_assistant/AGENTS.md)按阅读时间、记忆和反馈选择下一步。正文、推荐卡和工具共用多语站内预览。入库前分离本轮追问预测。对读分开核实两段引文。按学习轮次复用已保存的短答。重试可更换模型和流编号。
-src/router.rs: 分发书库插件、传书、术语、批注与读书笔记导出。Pinterest 搜索和关注列表由本机读取。文章问答转发本轮创作意图。/social/pinterest-session 仅返回会话标记与窗口状态。网页全文返回正文、视频与封面。分发同主题续读、助理问答、划线原文定位、指定练习、抽题与复习动作。桌面休眠时只取主动打开请求。转发独立社交登录窗的会话编号。交由推荐模块写入偏好并刷新画像。/wechat/circuit-status 只读进程内冷却秒数。 /export/pdf 传递本次导出字体。简报首屏支持 deferTranslation。/fonts/catalog/{preview,add} 分开预览与入库。/agents/detect 支持后台发现。通过回环连接实测 MCP。发现目录沿用首屏接口。可选 offset 读取后续页。回收成功后才移除本地文章记录。分发单集下载选项与导出。/saved/counts 分库取数。/rss/bookmark 共用预览保存入口。将 issueDate 交给当期换篇。将 afterId 交给最新列表查询。将节目筛选字段交给 episode_query。校验音视频分组 ID，空分组返回空页。`/agents/pool/shutdown` 在退出时清理本机 Agent，保留翻译任务状态。后台预取关闭 markRead。按文章 ID 标已读。入库后再统计未读数。`/rss/article` 移除短摘要个人 RSS 的同步整源重拉阻塞以保障本地亚毫秒直出；`/rss/articles` 支持 `offset`+`hasMore` 分页；`/rss/personal/refresh` 与 `/social/refresh` 直接返回 `personalFeeds`。暴露 `/fonts/system`、`/fonts/builtin/{status,ensure}` 与 `/books/font/{import,delete}` 字体端点；将高并发只读查询切至 `state.rss_read()` 只读池。将 /media/study 交给 study 模块。注册 `/media/shadow/*` 跟读打分与 `/export/pdf` 原生 A4 PDF 导出端点。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序（含 `/rss/folders/reorder` 与 `/rss/subscriptions/order`）与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点、`/rss/personal/restore` 订阅撤销恢复与 `/rss/sources/batch-read` 批量标已读、`/social/jike-following`、`/social/jike-video`、`/social/weibo-following`、`/social/weibo-video`、`/social/weibo-hydrate`（及 `/rss/article` 微博截断长文自动按需水合）、`/social/zhihu-following`、`/social/xhs-hydrate`（及 `/rss/article` 小红书存根按需水合）与 `/hn/*`（榜单、讨论缓存、AI 总结、评论翻译）端点。提供 `/ai/stream`（支持 `offset` 增量 delta）队列状态、`/ai/cancel` 任务取消与 `/agents/models`、`/agents/pool/{status,reset}` 路由。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, HN, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
-src/state.rs: 临时预览按编号与链接补齐订阅媒体。下载任务附带精确字节、速度与起始时间。持有当前媒体库的标题快照。打开单集库后注册快照触发器；`#[cfg(test)]` 下 `sip_data_dir()` 自动隔离至进程独立临时目录并跳过旧库迁移/文件监听/MCP 端口占用，杜绝单测污染真实用户库。Process-global Tokio runtime, SipRssDb WAL 读写分离连接池（`rss_db` + 3 只读连接 `rss_read()`）, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), bounded 512-entry in-memory preview article cache & unified `resolve_article`/`resolve_article_or_cache` resolver, live LLM delta（`read_stream_from`）& queue status stream hub (`LlmStreamSink` / `streams` / `stream_statuses`), translation abort registry, and background task progress registry.
+src/router.rs: 探测和导入本机朗读模型。按编号下载、取消或删除朗读模型。分发 NeuTTS 下载、进度、取消和导入。分发同步检查。模型目录传递草稿协议。分发 Windows 程序目录检查。分发实时转写查询。分发书单读写与目录预览。密钥迁移分为预览、备份、列表与恢复。/assistant/xiaowai-watch 读取线索。/assistant/xiaowai-team 运行或取消协作。分发本机断点和继续阅读列表。分发书目状态、手动更新、查询和别名。按单集和摘要确认待接续问答。/assistant/search-sessions 返回带原消息编号的问答。/assistant/session 新建或恢复助理对话。分发书库插件、传书、术语、批注与读书笔记导出。Pinterest 搜索和关注列表由本机读取。文章问答转发本轮创作意图。/social/pinterest-session 仅返回会话标记与窗口状态。网页全文返回正文、视频与封面。分发同主题续读、助理问答、划线原文定位与复习动作。桌面休眠时只取主动打开请求。转发独立社交登录窗的会话编号。交由推荐模块写入偏好并刷新画像。/wechat/circuit-status 只读进程内冷却秒数。 /export/pdf 传递本次导出字体。简报首屏支持 deferTranslation。/fonts/catalog/{preview,add} 分开预览与入库。/agents/detect 支持后台发现。通过回环连接实测 MCP。发现目录沿用首屏接口。可选 offset 读取后续页。回收成功后才移除本地文章记录。分发单集下载选项与导出。/saved/counts 分库取数。/rss/bookmark 共用预览保存入口。将 issueDate 交给当期换篇。将 afterId 交给最新列表查询。将节目筛选字段交给 episode_query。校验音视频分组 ID，空分组返回空页。`/agents/pool/shutdown` 在退出时清理本机 Agent，保留翻译任务状态。后台预取关闭 markRead。按文章 ID 标已读。入库后再统计未读数。`/rss/article` 移除短摘要个人 RSS 的同步整源重拉阻塞以保障本地亚毫秒直出；`/rss/articles` 支持 `offset`+`hasMore` 分页；`/rss/personal/refresh` 与 `/social/refresh` 直接返回 `personalFeeds`。暴露 `/fonts/system`、`/fonts/builtin/{status,ensure}` 与 `/books/font/{import,delete}` 字体端点；将高并发只读查询切至 `state.rss_read()` 只读池。将 /media/study 交给 study 模块。注册 `/media/shadow/*` 跟读打分与 `/export/pdf` 原生 A4 PDF 导出端点。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序（含 `/rss/folders/reorder` 与 `/rss/subscriptions/order`）与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点、`/rss/personal/restore` 订阅撤销恢复与 `/rss/sources/batch-read` 批量标已读、`/social/jike-following`、`/social/jike-video`、`/social/weibo-following`、`/social/weibo-video`、`/social/weibo-hydrate`（及 `/rss/article` 微博截断长文自动按需水合）、`/social/zhihu-following`、`/social/xhs-hydrate`（及 `/rss/article` 小红书存根按需水合）与 `/hn/*`（榜单、讨论缓存、AI 总结、评论翻译）端点。提供 `/ai/stream`（支持 `offset` 增量 delta）队列状态、`/ai/cancel` 任务取消与 `/agents/models`、`/agents/pool/{status,reset}` 路由。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, HN, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
+src/state.rs: 读取优先使用空闲连接。按单集缓存实时字幕。按时间排序去重。临时预览按编号与链接补齐订阅媒体。下载任务附带精确字节、速度与起始时间。持有当前媒体库的标题快照。打开单集库后注册快照触发器；`#[cfg(test)]` 下 `sip_data_dir()` 自动隔离至进程独立临时目录并跳过旧库迁移/文件监听/MCP 端口占用，杜绝单测污染真实用户库。Process-global Tokio runtime, SipRssDb WAL 读写分离连接池（`rss_db` + 3 只读连接 `rss_read()`）, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), bounded 512-entry in-memory preview article cache & unified `resolve_article`/`resolve_article_or_cache` resolver, live LLM delta（`read_stream_from`）& queue status stream hub (`LlmStreamSink` / `streams` / `stream_statuses`), translation abort registry, and background task progress registry.
 src/rss_unsubscribe.rs: 单条、批量和同步退订共用事务。保留用户收藏、批注或讨论过的原文。
 src/rss_fts.rs: 打开写库时用事务升级文档号。按文档号维护文章和划线的 trigram 索引。更新非检索字段时跳过分词。
 src/knowledge_search_tests.rs: 验证标点与英文大小写。为记忆闪电提供合成节目。验证正文、译文、字幕、作者和旧标题召回。校验跨连接失效。用两万条合成内容测量检索耗时。
 src/rss_scale_tests.rs: 交替对比 13 篇简报已读查询。验证中英混排、检索字面量、写入列、跨页同步、旧索引升级、替换、软删除和稀疏筛选。一万篇合成文章的计时测试需手动运行。
 src/rss_briefing.rs: 分页前去掉预览和已退订来源。排除旧收藏事件。按统一发布时间在两种时间索引范围取候选。反馈缺来源时按文章补齐 ID。按 ID 批量提取导读原料。原版未变时才提交补译。按简报 ID 一次查写 read_state。校验缓存后原子提交换篇与偏好。
 src/rss_bookmarks.rs: 收藏变更后刷新推荐画像。在同一事务保存预览原文与收藏。为预览回填标记。只统计存在原文的收藏。
-src/rss_db.rs: 用独立时间戳记录划线改色。保存原线型和批注。单篇旧订阅从正文补视频，不改历史记录。全文仅按编号和链接补齐订阅媒体。为有效划线建立网址索引。按文章编号取回来源和标题。同毫秒反馈按行号倒排。迁移合并公众号重复文章和用户记录。摘要刷新保留全文。旧设置默认开启音频随听字幕。按收藏时间和行号续页。正式订阅接管同编号预览。将简报批处理交给 rss_briefing。文章与划线保留英文大小写折叠并转义通配符。内容重复时只写抓取时间。最新列表按时间索引和末行 ID 续查。按文章 ID 批量已读。退订交给 rss_unsubscribe。订阅流隐藏已退订的源。配置 SQLite `cache_size`/`mmap_size`/`temp_store=MEMORY` 与 `open_readonly` 只读工厂，启动幂等迁移旧 `rss.t5t6.com` 微信公众号订阅至 BestBlogs 源并清空旧错误，委托 rss_fts 升级全文索引。单源按 ID 聚合、有效划线先筛选后分页、`list_articles_paged` 偏移分页及 `FTS5 + 零分配 INSTR/LIKE 正文与作者短词/混合词融合召回`、批量高亮聚合查询、`upsert_articles` 微博/X Article 已水合长文防降级保护，并持久化 `english_font_family` / `english_font_size_offset`、分组顺序、订阅桶手动排序（`subscription_order`）、侧栏排序与展开记忆（`sidebar_sort_mode`/`sidebar_expanded_folders`）、各频道倍速和精读语速、外文默认双语模式/排印顺序/样式配置，以及 `hn_origin`/`hn_source_mode` 与 `hn_discussions` 讨论缓存表，并聚合 `PersonalFeed` 入库时间与内容活跃度及支持事务级批量退订/恢复/标已读。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
+src/rss_db.rs: 按书号读取全部有效划线。只补齐同编号精选条目的空音频。用独立时间戳记录划线改色。保存原线型和批注。单篇旧订阅从正文补视频，不改历史记录。全文仅按编号和链接补齐订阅媒体。为有效划线建立网址索引。按文章编号取回来源和标题。同毫秒反馈按行号倒排。迁移合并公众号重复文章和用户记录。摘要刷新保留全文。旧设置默认开启音频随听字幕。按收藏时间和行号续页。正式订阅接管同编号预览。将简报批处理交给 rss_briefing。文章与划线保留英文大小写折叠并转义通配符。内容重复时只写抓取时间。最新列表按时间索引和末行 ID 续查。按文章 ID 批量已读。退订交给 rss_unsubscribe。订阅流隐藏已退订的源。配置 SQLite `cache_size`/`mmap_size`/`temp_store=MEMORY` 与 `open_readonly` 只读工厂，启动幂等迁移旧 `rss.t5t6.com` 微信公众号订阅至 BestBlogs 源并清空旧错误，委托 rss_fts 升级全文索引。单源按 ID 聚合、有效划线先筛选后分页、`list_articles_paged` 偏移分页及 `FTS5 + 零分配 INSTR/LIKE 正文与作者短词/混合词融合召回`、批量高亮聚合查询、`upsert_articles` 微博/X Article 已水合长文防降级保护，并持久化 `english_font_family` / `english_font_size_offset`、分组顺序、订阅桶手动排序（`subscription_order`）、侧栏排序与展开记忆（`sidebar_sort_mode`/`sidebar_expanded_folders`）、各频道倍速和精读语速、外文默认双语模式/排印顺序/样式配置，以及 `hn_origin`/`hn_source_mode` 与 `hn_discussions` 讨论缓存表，并聚合 `PersonalFeed` 入库时间与内容活跃度及支持事务级批量退订/恢复/标已读。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
 src/obsidian_db.rs: 重扫保留网页划线的译文与定位。缺少译文的旧文件不清空译文。同一文稿重复剪藏保留本地修改和已有关联。保存本地文件夹、划线和笔记。重命名只更新数据库。取消订阅保留笔记。
 src/obsidian_source/: [划线管理块](src/obsidian_source/AGENTS.md) 写入可读原句、批注和译文。新库根据断行位置和重复句序号重建定位。
 src/obsidian_source.rs: 进程内串行写回划线与剪藏媒体。重存剪藏仅补缺失的媒体字段。读取剪藏的封面和视频。摘要去除图片标记。读取 Obsidian 目录建议，提供 macOS (`osascript`) 与 Windows (`rfd` 独立 STA 线程 `IFileOpenDialog`) 原生文件夹选择器及跨平台路径归一化（去除 Windows `\\?\` 逐字前缀）。确认后索引 Markdown 与划线。监听文件变化，按偏好写回。
@@ -119,10 +133,10 @@ src/query_dsl.rs: 仅在时长筛选中估算阅读时间。解析文章搜索�
 src/article_vision.rs: 从主帖、引用帖、正文和剪藏附件提取图片。按序号限量转为 JPEG。测试覆盖图片传输与拒图回退。
 src/article_media.rs: 仅从缺少媒体的订阅详情补齐原视频。按正文位置与媒体类型选择可用视频。相对路径从来源展开。按宽度或密度选择清晰图，保留小图标。
 src/article_media_tests.rs: 用合成订阅和正文核验直链视频、封面、清晰图与重复剪藏。
-src/readability.rs: scoped_markdown 只清理已选正文。裸 pre 也保留代码格式。纯视频页保留标题与播放入口。正文精简前提取清晰图和视频。预览与剪藏保留封面和视频。动态正文支持 WKWebView 和 WebView2。剪藏 Markdown 头部可写入封面和视频路径。统一三层网页正文提取引擎（Layer 0 微信/GitHub/Substack/arXiv 站点特化提取器 → Layer 1 纯 Rust HTML5 DOM `dom_smoothie` 评分与懒图/相对链接归一化 → Layer 2 macOS 离屏 `WKWebView` 注入离线打包 `Defuddle` 兜底），供 RSS/HN 原文正文、社交链接剪藏与 X 书签外链归档共用。
+src/readability.rs: 全文协作复用网页请求标识与弱正文判定。scoped_markdown 只清理已选正文。裸 pre 也保留代码格式。纯视频页保留标题与播放入口。正文精简前提取清晰图和视频。预览与剪藏保留封面和视频。动态正文支持 WKWebView 和 WebView2。剪藏 Markdown 头部可写入封面和视频路径。统一三层网页正文提取引擎（Layer 0 微信/GitHub/Substack/arXiv 站点特化提取器 → Layer 1 纯 Rust HTML5 DOM `dom_smoothie` 评分与懒图/相对链接归一化 → Layer 2 macOS 离屏 `WKWebView` 注入离线打包 `Defuddle` 兜底），供 RSS/HN 原文正文、社交链接剪藏与 X 书签外链归档共用。
 src/web_clipper_images.rs: 仅测试回放时关闭附件下载。单图链接优先存原图，失败改存缩图。按地址复用结果。断网重建索引验证本地路径。
 src/clip_replay.rs: 用独立书库逐篇回读剪藏结果。禁止空正文发起请求。
-src/web_clipper.rs: 整页剪藏可补全订阅正文。测试串行验证同文合并与回执出队。prepare_clip_html 区分既有 Markdown、已选 HTML 与整页 HTML。普通网页视频保留直链与封面。扩展既可传原始 HTML，也可传 videoUrl 与 cover。普通剪藏与主动打开分流。继续阅读和指定练习只保留最后一次点击。练习仅传划线编号，不要求先剪藏。重复保存不追加同一批注。提取 X 帖子和封面。视频写入剪藏附件，单个上限 80 MiB。本地优先网页剪藏器（`/clip/url-to-folder`、`/clip/folder/{get,set}`），抓取外部链接为 Obsidian Web Clipper 格式图文 Markdown（含 YAML frontmatter 与本地化下载图片至 `assets/<slug>/`），自动挂载为本地文件夹源并即时索引。
+src/web_clipper.rs: 整页剪藏可补全订阅正文。测试串行验证同文合并与回执出队。prepare_clip_html 区分既有 Markdown、已选 HTML 与整页 HTML。普通网页视频保留直链与封面。扩展既可传原始 HTML，也可传 videoUrl 与 cover。普通剪藏与主动打开分流。继续阅读和指定练习只保留最后一次点击。重复保存不追加同一批注。提取 X 帖子和封面。视频写入剪藏附件，单个上限 80 MiB。本地优先网页剪藏器（`/clip/url-to-folder`、`/clip/folder/{get,set}`），抓取外部链接为 Obsidian Web Clipper 格式图文 Markdown（含 YAML frontmatter 与本地化下载图片至 `assets/<slug>/`），自动挂载为本地文件夹源并即时索引。
 assets/sip-defuddle.js.gz: Gzip 预压缩的离线 Obsidian Web Clipper `Defuddle` 浏览器引擎（由 `book-engine/build-defuddle.mjs` 生成）。
 src/weread_sync.rs: 查找本机 Python 和平台可执行文件。同步书架、进度和笔记。唯一书名匹配到本地书。按章节获取热门划线。
 src/web_archive.rs: Pure-Rust Monolith-inspired single-file offline HTML archiver with bounded Base64 image inlining served via `/archive/{id}`.
@@ -130,21 +144,21 @@ src/media_titles.rs: 频道退订后从快照读取标题供收藏检索。关�
 src/knowledge_search.rs: 借用原始字幕字节筛选原文命中。合并跨库候选。正文和字幕保留命中句，跳过时间戳。单独导入的节目按作者区分。
 src/ambient_brain.rs: 为浏览器按选文匹配本地条目。为简报和检索共用纯文本清理。关联候选先按进度和时间选取，再读取译名与导读。复用全局检索入口和分词。Local privacy-first bilingual CJK/EN cross-modal hybrid search across highlights, full-history articles, books, Obsidian notes, and ALL SubCast media episodes (including `tr_cache`/`title-zh` Chinese translated titles and transcript/guide/deep-read bodies, with exact + multi-token + bigram IDF cosine + RRF fusion) and Ambient Connections recommender while reading.
 assets/assets-manifest.json: 核心打包资产（词典、电子书引擎、离线脚本）的 SHA-256 与字节大小校验清单，构建期校验并内嵌进 `diagnostics.rs`。
-src/capabilities.rs: 单一能力注册表（统一维护 9 项读写能力元数据、权限级别、输入 Schema 与调度执行），同时服务 `mcp_server`、`router` 与前端自检。
-src/diagnostics.rs: MCP 报告区分鉴权、读取和 JSON 解析失败。结构化错误码枚举（`SipErrorCode`）与零泄露本地健康自检引擎（`/diagnostics/run`，核验数据库、内嵌资产清单、MCP、同步、AI 引擎与动态代理并输出脱敏 Markdown 报告）。
+src/capabilities.rs: 声明公共书库和指定来源下载。HTTP 与 stdio 共用工具注册表。按权限提供参数、工具注解与调度。供路由和前端自检读取。
+src/diagnostics.rs: MCP 报告区分鉴权、读取和 JSON 解析失败。Linux 端额外探测 GStreamer H.264/AAC/HLS 插件与 VA-API 插件。区分元件和文件探测。输出发行版安装指引（`MEDIA_CODEC_MISSING`）。结构化错误码枚举（`SipErrorCode`）与零泄露本地健康自检引擎（`/diagnostics/run`，核验数据库、内嵌资产清单、MCP、同步、AI 引擎与动态代理并输出脱敏 Markdown 报告）。
 src/browser_api/: 本机模型清单与语音任务由 voice.rs 提供。[协议 4](src/browser_api/AGENTS.md) 提供网页翻译、生词与书库操作。按编号打开剪藏或原句练习。
 src/mcp_http_tests.rs: 校验 scopedClipV1 握手。隔离验证协议复用和扩展请求。覆盖换译权限、首译、过期回执与重复提交。核对练习能力与无效编号。
-src/mcp_http.rs: 剪藏正文转换交给 web_clipper。本机语音只允许写令牌。解析请求并转发浏览器操作。划线换译与打开练习只允许写令牌。只汇总外部 POST 次数。计数不写磁盘。自检通过本机端口完成握手和分块工具查询。为 MCP、剪藏和书签解码长连接与分块请求。逐次校验权限。正文上限 8 MiB。按发送与接收顺序关闭套接字。
+src/mcp_http.rs: 剪藏正文转换交给 web_clipper。本机语音只允许写令牌。解析请求并转发浏览器操作。划线换译只允许写令牌。只汇总外部 POST 次数。计数不写磁盘。自检通过本机端口完成握手和分块工具查询。为 MCP、剪藏和书签解码长连接与分块请求。逐次校验权限。正文上限 8 MiB。按发送与接收顺序关闭套接字。
 src/mcp_server.rs: 日用版优先监听 41937。NSH 测试宿主与独立测试环境使用动态端口。向浏览器提供本机连接。提供本次启动的外部请求摘要。只在本机监听。交给 mcp_http 读取请求。保留本机令牌、工具声明和 JSON-RPC 分派。Embedded local MCP 2025-03-26 JSON-RPC 2.0 Streamable HTTP server (`127.0.0.1:41937/mcp`) backed by `capabilities.rs`, persistent read/write Bearer token separation (`mcp-tokens.json`), and `/api/x-bookmarks/*` Clipper gateway.
 src/rss_xml.rs: 复用 subcast-core 的尾部网页识别。按解压后字节设限。读满 50 篇后校验直接子项和 XML，再提前结束网络读取。仅在 XML 报错后修复裸 &、排版实体、控制字符和尾部脚本。保留 CDATA 与合法引用。不展开自定义实体。
-src/rss_api.rs: RSS 和 Atom 在截取摘要前解码 HTML 实体。专用视频优先于附件和正文直链。视频封面与音频独立保存。RSS 与 Atom 统一公众号链接。预览、订阅、刷新和简报通过 read_feed_response 共用 10 MiB 上限。刷新失败保留原文并记录错误。XML 首次解析失败才向 rss_xml 请求重试。RSS 预览按原文编号回填站内收藏。正文补全保留原有媒体。路由决定是否写入已读。Qiaomu RSS public API client (https://rss.qiaomu.ai), priority-ordered full-text RSS 2.0/Atom 1.0 XML parser (content before summary + multi-node CDATA/XHTML), non-mutating RSS feed preview, and OPML 2.0 import/export.
-src/discovery.rs: 筛选后按偏移返回当前页和匹配总数。博客只复制当前页。Offline/online discovery catalog unifying Qiaomu featured feeds (with `lookup_qiaomu_source_description` over 201 curated intros), BestBlogs-backed WeChat RSS (375 accounts with curated intros and `lookup_bestblogs_wechat_for_legacy_t5t6` migration resolver), 2,010 independent blogs/newsletters/engineering blogs (Chinese + Global) with descriptions, and 184 SubCast video/podcast picks.
+src/rss_api.rs: 全部刷新按域名限流并行，未变化的订阅跳过解析。读取精选单集的 audio.url 和旧版直链。RSS 和 Atom 在截取摘要前解码 HTML 实体。专用视频优先于附件和正文直链。视频封面与音频独立保存。RSS 与 Atom 统一公众号链接。预览、订阅、刷新和简报通过 read_feed_response 共用 10 MiB 上限。刷新失败保留原文并记录错误。XML 首次解析失败才向 rss_xml 请求重试。RSS 预览按原文编号回填站内收藏。正文补全保留原有媒体。路由决定是否写入已读。Qiaomu RSS public API client (https://rss.qiaomu.ai), priority-ordered full-text RSS 2.0/Atom 1.0 XML parser (content before summary + multi-node CDATA/XHTML), non-mutating RSS feed preview, and OPML 2.0 import/export.
+src/discovery.rs: 聚合乔木精选、公众号、博客与音视频。按匹配偏移分页。按原账号编号和旧目录查找迁移地址。搜索与预览不创建订阅。
 src/english_study.rs: 英语学习后端引擎（`/study/scan-words` 100% 离线 SQLite 词典 8 级考试标签+词频+FSRS 生词本回显扫描、`/study/known-words/*` 已认识词表维护、`/study/analyze-sentence` 长难句主干/意群/从句/阅读难点结构化剖析、`/study/word-tips` 去幻觉 AI 词根/辨析/CEFR 记忆技巧）。
 src/knowledge.rs: 按网址核实后返回本页最新 80 条划线。按原句、前后文和来源关联网页划线。汇总文章、书籍和媒体划线。内嵌预编译 SQLite 只读词典索引 `assets/dict/en.sqlite.gz`（零 JSON 启动解析、mmap 亚毫秒查词）。生词与原句出处一起保存。
 src/card_ai.rs: 小红书知识卡片统一 AI 提炼引擎（`cardsProvider`/`cardsModel` 场景路由、固定系统提示词复用 Claude 温进程、本机 CLI Agent 180s 协作式超时取消、容错流式 JSON 解析与历史机械切片缓存自动识别自愈）。
 src/cards.rs: 允许从音色面板打开 macOS 朗读设置。复用系统下载目录。清理保留文件名。防止覆盖同名导出。将文章、社交动态、预览剪藏、电子书和播客分页绘制为小红书 3:4 知识卡片（委托 `card_ai` 执行 AI 提炼并杜绝机械回退切片污染持久化缓存，支持结构化社交引用/外链/多图提取与防盗链 Referer 下载）。复用 card_art 字体与绘图函数。
-src/models_catalog.rs: Remote LLM catalog fetcher (`/settings/fetch-models`) querying Google Gemini native `/v1beta/models` (with `models/` normalization, pagination, filtering & Gemini 4 newest-first ranking), OpenRouter, OpenAI-compatible gateways, Anthropic, and Ollama `/api/tags`.
-src/recommend_pool.rs: External discovery candidate pool (unsubscribed Featured/WeChat/2,010 Independent Blogs & Newsletters, 184 SubCast Video/Podcast picks, and embedded Hacker Books rankings) backing infinite "换一批" rotation.
+src/models_catalog.rs: 按草稿协议拼接模型地址。跨站请求要求新密钥。Remote LLM catalog fetcher (`/settings/fetch-models`) querying Google Gemini native `/v1beta/models` (with `models/` normalization, pagination, filtering & Gemini 4 newest-first ranking), OpenRouter, OpenAI-compatible gateways, Anthropic, and Ollama `/api/tags`.
+src/recommend_pool.rs: 从未订阅的精选源、公众号、博客、音视频与 Hacker Books 排行中选出换一批的候选项。
 src/briefing_translation.rs: 核对期次、分组和选文。先读本机译文和文章。按原文去重，分批补译，按原版校验结果回填。
 src/briefing_catalog.rs: 为 48 个公开 HTTPS 来源标注中英主题。每日轮换三席。跳过已降权来源。
 src/briefing_pool.rs: 复用 RSS 容量上限。每个来源按日期取近两周内的四篇。缓存保留往期原文入口。手动联网测试核验目录。
@@ -154,15 +168,23 @@ src/reading_cache.rs: 按账号和书籍隔离资料、目录与热门划线。�
 src/transcript_history.rs: 保存字幕来源选择、时间映射和手动偏移。 字幕覆盖前保存每集上一版。事务交换字幕、译文、导读与精读。随单集删除快照。
 src/transcription.rs: 浏览器按本轮编号停止和查询。约束单集任务并发。按阶段上报进度与剩余时间。转发停止和分段暂停。
 src/episode_query.rs: 未播完单集同时用于推荐和节目列表。分页前筛选音视频收藏。按保存时间和编号续查。统计有效单集。批量回填预览收藏。按末集 ID 续查。按频道、分组、平台、标题和播放状态筛选后再分页。频道别名不覆盖单集标题。
-src/media.rs: 文章伴读将图片留在本轮请求。模型拒图时提示仅用文字。浏览器本机任务关闭共享字幕和自动精校。保存设置后释放旧推荐画像。Windows 后台扫描只查工具路径。读取详情和预览时核对单集收藏。写操作交给 ops。保留 CLI 列表入口。返回字幕版本和离线路径，并在单集迁移后经 `resolve_episode_id` 自动跟随规范 ID 防止孤儿写入。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。精读长文按 articleProvider 路由并归一化 Gemini 设置，支持本地 Agent 模型拉取、真实对话级连通性测试（`test_llm_provider`）、`resolve_scenario_provider` 未就绪服务商自动降级默认引擎、`translate_titles` 支持 `titleTranslateMode`/`titleProvider` 可配置 AI 批量标题翻译与谷歌回退、池状态/重置与任务取消；`ask_article` 自动注入 `hn_discussions` 社区讨论与精选评论上下文；`resolve_video_stream` 支持 `native-hls`/`proxy-hls`/`mp4` 分级解析。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled). 未订阅 YouTube 频道预览在 RSS 不可用时回退到 `youtube::preview_channel_fallback`。
+src/media.rs: 桌面和扩展共用一个朗读下载任务。桌面可导入和删除本机模型。按运行库与数据包状态提供 NeuTTS 导入、预设和试听。 按单集和版本读取转写中的字幕。任务退出后释放片段。支持 M5 时加入本机预设。向设置页提供密钥用途与模型官方地址。按原稿读取移动提纲、待查看问答。文章伴读将图片留在本轮请求。模型拒图时提示仅用文字。浏览器本机任务关闭共享字幕和自动精校。保存设置后释放旧推荐画像。Windows 后台扫描只查工具路径。读取详情和预览时核对单集收藏。写操作交给 ops。保留 CLI 列表入口。返回字幕版本和离线路径，并在单集迁移后经 `resolve_episode_id` 自动跟随规范 ID 防止孤儿写入。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。精读长文按 articleProvider 路由并归一化 Gemini 设置，支持本地 Agent 模型拉取、真实对话级连通性测试（`test_llm_provider`）、`resolve_scenario_provider` 未就绪服务商自动降级默认引擎、`translate_titles` 支持 `titleTranslateMode`/`titleProvider` 可配置 AI 批量标题翻译与谷歌回退、池状态/重置与任务取消；`ask_article` 自动注入 `hn_discussions` 社区讨论与精选评论上下文；`resolve_video_stream` 支持 `native-hls`/`proxy-hls`/`mp4` 分级解析。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled). 未订阅 YouTube 频道预览在 RSS 不可用时回退到 `youtube::preview_channel_fallback`。
 src/book_db.rs: 按书籍编号保存术语表、笔迹和文本框。清空封面时更新同步时间。恢复缺失文件时保留书籍 ID、进度和批注。自定义目录支持本地 file URL 和用户目录缩写。新增 `english_font_family` / `english_font_size_offset`、WebDAV 同步字段、同步墓碑表、释放本地缓存与 `legado_*` 网络书源元数据/章节/Cookie/净化规则表。Local SQLite persistence (`sip-books.db`) for Bookshelf items (including rich metadata & attached audio paths), reading progress/timer, named bookmarks, per-book AI chat sessions & drafts, 20 custom quick prompts, appearance/watch-folder preferences KV, and 6 bundled public-domain starter EPUB seeding with deletion guard.
-src/webdav_client.rs: 统一同步传输层（SyncTransport），封装纯 Rust RFC 4918 WebDAV 客户端（含并发限流与坚果云 429 退避）、零配置本机云盘文件夹驱动（LocalSyncClient 原子写入）与 macOS / Windows 跨平台云盘目录自动探测（iCloud/坚果云本地盘/OneDrive/Dropbox/Google Drive）。
-src/app_sync.rs: 按划线改色时间合并颜色。同步音频随听字幕开关。同步退订以本机源 ID 记录远端删除时间。全站多端数据同步引擎（`_sip/sync/*.json`），基于 `SyncTransport` 实现订阅源与分组、播客/视频节目（`subcast-core`）、文章已读/收藏/元数据、跨模态金句划线、生词本 FSRS + 已认识词、AI 阅读记忆（`MEMORY.md`）与白名单安全设置（`settings.json`）的语义级无冲突合并、墓碑防复活与每域 ETag 快路径。
-src/book_webdav.rs: 独立合并书内划线颜色和批注。全站与书籍云同步统一编排引擎（同时支持本机云盘文件夹与 WebDAV 且数据格式 100% 互通），按 `AppSyncScopes` 调度书籍原件/进度/书签/划线/伴读与 `app_sync` 六大域同步，并以 `index.json` 的 `app_revision` 保持闲置态 1 次 `HEAD` 请求零传输快路径；状态查询默认关闭本机云盘目录探测（仅在用户打开云同步设置页时按需探测），避免启动阶段触发 macOS TCC 权限弹窗。
+src/webdav_client.rs: 限制测试回执大小。书籍使用流式传输。设备目录拒绝符号链接。听读目录逐级拒绝链接。限制下载长度。统一同步传输层（SyncTransport），封装纯 Rust RFC 4918 WebDAV 客户端（含并发限流与坚果云 429 退避）、零配置本机云盘文件夹驱动（LocalSyncClient 原子写入）与 macOS / Windows 跨平台云盘目录自动探测（iCloud/坚果云本地盘/OneDrive/Dropbox/Google Drive）。
+src/prompt_sync.rs: 按指令编号合并版本和删除记录。使用独立的排序版本。
+src/prompt_exchange.rs: 仅在授权后交换设备副本。回读成功再更新快捷提示词。
+src/prompt_defaults.json: 界面和同步共用的内置指令及初始顺序。
+src/app_sync.rs: 字幕、剪藏和模型配置单独授权。单独授权快捷提示词。书页同步默认关闭。听读与问答各自默认关闭。按划线改色时间合并颜色。同步音频随听字幕开关。同步退订以本机源 ID 记录远端删除时间。全站多端数据同步引擎（`_sip/sync/*.json`），基于 `SyncTransport` 实现订阅源与分组、播客/视频节目（`subcast-core`）、文章已读/收藏/元数据、跨模态金句划线、生词本 FSRS + 已认识词、AI 阅读记忆（`MEMORY.md`）与白名单安全设置（`settings.json`）的语义级无冲突合并、墓碑防复活与每域 ETag 快路径。
+src/backup.rs: 本机轻量自动备份与一键恢复引擎（`VACUUM INTO` 三库热备 + `assistant/` 文本归档，排除大文件与 `keys.local.json`），支持 `PRAGMA quick_check`、异常归零拦截、最多 10 份保护轮转、启动前原子恢复（保留 `sync_v2_device_id`、推进 HLC、重置游标并暂停云同步 `auto_sync`）、升级前/同步前快照与坏库隔离自救。
+src/webdav_check.rs: 在独立文件验证两台设备的进度往返。
+src/book_webdav.rs: 上次失败时重查设备。合并前核对网络等待期间的本机修改。发现已有同步目录。切换目标时重置设备摘要与新增授权。换目录时撤销快捷提示词授权。开启后独立检查移动端副本。书页按设备交换。换目录撤销授权。听读启用时跳过旧版单索引快查。独立合并书内划线颜色和批注。全站与书籍云同步统一编排引擎（同时支持本机云盘文件夹与 WebDAV 且数据格式 100% 互通），按 `AppSyncScopes` 调度书籍原件/进度/书签/划线/伴读与 `app_sync` 六大域同步，并以 `index.json` 的 `app_revision` 保持闲置态 1 次 `HEAD` 请求零传输快路径；状态查询默认关闭本机云盘目录探测（仅在用户打开云同步设置页时按需探测），避免启动阶段触发 macOS TCC 权限弹窗。
+src/listening.rs: 桌面与移动共用 v2 听读协议。按音频摘要和时长匹配。限制快照解压长度。
+src/podcast_exchange.rs: 与书页共用设备编号。原生收发设备断点、双语字幕、精读和可选问答。复用媒体库时钟和云盘传输。
+src/podcast_exchange_tests.rs: 隔离书房验证接续、防重放、链接和单集跨仓往返。
 src/recommendation_tests.rs: 检查短暂打开不改变权重。用隔离数据库对照订阅与跨媒体推荐。验证主题偏好、连载期号、短摘要转载和本地选文比例。
-src/test_state.rs: 合成配置不读取日常钥匙串。隔离标题快照。在独立目录初始化运行时、书籍库、订阅库和媒体库。仅供测试。
+src/test_state.rs: 隔离实时转写缓存。合成配置不读取日常钥匙串。隔离标题快照。在独立目录初始化运行时、书籍库、订阅库和媒体库。仅供测试。
 src/media_request_tests.rs: 对跨月交谈和主动消息提供可控回执。捕获九位助理实际发出的请求。核对角色、上下文与推荐边界。本机模型记录播客请求。核对模型覆盖、个人偏好和长文片段还原。
-src/webdav_tests.rs: 共用进程同步锁的测试按顺序执行。本机 Mock WebDAV 与本地云盘双端集成测试，覆盖书籍无冲突合并、按需下载、网盘新书发现、墓碑删除、1 请求 ETag 快路径以及全站六大域双端同步合并与冲突保留。
+src/webdav_tests.rs: 验证书内划线上传。书目恢复后重试同版清单。验证同步中修改与划线定位信息。检查已接收与待确认回执。接收移动书单和想读，排除微信关联。验证移动设备分组、原件下载、字幕和独立密钥备份。验证换目录时撤销书页和快捷提示词授权。验证私人听读授权、重放与目录切换。共用进程同步锁的测试按顺序执行。本机 Mock WebDAV 与本地云盘双端集成测试，覆盖书籍无冲突合并、按需下载、网盘新书发现、墓碑删除、1 请求 ETag 快路径以及全站六大域双端同步合并与冲突保留。
 src/book_meta.rs: 查找作者和封面。按目录及子文件夹递归检查新书（跳过隐藏目录与包目录），以文件指纹和内容去重。
 src/book_extract.rs: 解析 EPUB、CBZ 的元数据并导出封面入口。
 src/book_covers.rs: 过滤空白图。用 PDFKit 绘制封面。分批修复书架中的旧图。
@@ -171,14 +193,15 @@ src/book_read_along.rs: Local audiobook attachment (`mp3`/`m4b`/`m4a`/`wav`/`ogg
 src/kindle_sync.rs: 与配对共用挂载卷列表。Bidirectional Kindle/KOReader synchronization engine parsing KOReader `.sdr/metadata.*.lua` and bilingual Kindle `My Clippings.txt` via SSH, USB, or local file with highlight deduplication and KOReader progress pushback.
 assets/sip-joka.js.gz: Gzip 预压缩的内嵌 Joka 渲染器和授权声明。由 book-engine/build-joka.mjs 生成。
 assets/book-engine/book-engine.css: 与 book-engine/src 同步。按 PDF.js 的字宽和旋转角定位选区。PDF 按滚动条内剩余空间居中。
-assets/book-engine/book-engine.js: 离线阅读脚本以标准 SIMD 解码 JPEG 2000。内置 JPEG 2000、JBIG2 和 CCITT 的备用解码器。PDF.js TextLayer 保留换行。鼠标事件区分双击与拖选。正文到达后才执行分页。TXT、Markdown、HTML 用受限 HTML 章节。分页渲染前复位旧页滚动条。
+assets/book-engine/book-engine.js: 选文、灯箱与按住空格时不翻屏。离线阅读脚本以标准 SIMD 解码 JPEG 2000。内置 JPEG 2000、JBIG2 和 CCITT 的备用解码器。PDF.js TextLayer 保留换行。鼠标事件区分双击与拖选。正文到达后才执行分页。TXT、Markdown、HTML 用受限 HTML 章节。分页渲染前复位旧页滚动条。
 assets/book-engine/book-engine.js.gz: 供书籍服务器传输。解压后必须与脚本逐字节一致。
-src/book_server.rs: 小红书两类图床共用来源标头。/legado-manifest 与 /legado-chapter 提供在线书源清单与按需章节流（/book 对 legado 返回 409），自定义代理仅接收启用书源的原站请求。/ocr 返回本机书页文字。/fonts/catalog/ 校验令牌，只读预览缓存。/joka/ 为海报提供本机页面、预压缩脚本和共享标志。/fonts/ 与 /fonts/system/ 提供默认文楷、按需缓存内置字体及本机白名单字体直出。/hackerbooks/{id} 按需拉取并永久缓存封面缩略图。/yt-embed 提供含 `strict-origin-when-cross-origin` 与 `YT.Player` 双向桥接的 YouTube 内嵌播放器宿主页。Zero-CORS Tokio HTTP/1.1 loopback asset server (`127.0.0.1:0` + random session token) serving gzip-precompressed Foliate/PDF.js/TextBook engine, fonts, cover images, HTTP Range-streamed book & audiobook files, allowlisted `/img-proxy` and Safari-header/HLS `.m3u8` URI-rewriting/streaming `Range`/`206` `/media-proxy/*` (weibo/x/wechat/bluesky/jike/xiaohongshu/bilibili/threads/pixiv/zhihu/reddit/github/v2ex), and root-allowlisted `/vault-asset` 提供本地图片和视频。视频支持 HEAD 与 Range 分段读取。
+src/book_server.rs: B 站播放地址失效后重试原请求。小红书两类图床共用来源标头。/legado-manifest 与 /legado-chapter 提供在线书源清单与按需章节流（/book 对 legado 返回 409），自定义代理仅接收启用书源的原站请求。/ocr 返回本机书页文字。/fonts/catalog/ 校验令牌，只读预览缓存。/joka/ 为海报提供本机页面、预压缩脚本和共享标志。/fonts/ 与 /fonts/system/ 提供默认文楷、按需缓存内置字体及本机白名单字体直出。/hackerbooks/{id} 按需拉取并永久缓存封面缩略图。/yt-embed 提供含 `strict-origin-when-cross-origin` 与 `YT.Player` 双向桥接的 YouTube 内嵌播放器宿主页。Zero-CORS Tokio HTTP/1.1 loopback asset server (`127.0.0.1:0` + random session token) serving gzip-precompressed Foliate/PDF.js/TextBook engine, fonts, cover images, HTTP Range-streamed book & audiobook files, allowlisted `/img-proxy` and Safari-header/HLS `.m3u8` URI-rewriting/streaming `Range`/`206` `/media-proxy/*` (weibo/x/wechat/bluesky/jike/xiaohongshu/bilibili/threads/pixiv/zhihu/reddit/github/v2ex), and root-allowlisted `/vault-asset` 提供本地图片和视频。视频支持 HEAD 与 Range 分段读取。
 src/book_source/: 对每次请求固定已核实的公网地址。仅向同源请求发送登录凭据。Legado 3.0（XIU2/Yuedu 兼容）本地自治书源解析引擎（规则引擎、`boa_engine` JS 沙箱、SSRF 防护/限流/GB18030、净化与 EPUB 3 固化、`/books/sources/*` RPC）。不预置第三方小说站规则。
 src/book_ai.rs: 支持多书问答、选区附图、批注候选与笔记导出。返回实际提供译文的引擎。offlineOnly 查词只读本地词典，未收录时直接返回空释义。translateOnly 区分短选文翻译与查词；Google 翻译采用「动态代理直连重试 → SubCast/Relay 双轨兜底 → 内嵌离线词典兜底」三级容灾，AI 划词翻译遵循 `bilingualProvider` 场景路由。Book AI Companion streaming Q&A, local smart note-title extraction, Google Translate + AI context-aware lookup/translation, AnkiConnect (`127.0.0.1:8765`) live sync, and Obsidian-compatible `type: reading-note` Markdown exporter.
 src/book_import.rs: macOS 缺少封面时读取 PDF 首页。将 DOCX、ODT、RTF 的正文转换为 HTML 副本。统一路径和字节入库。临时文件强制复制。按内容恢复遗失的副本。
 src/book_import_tests.rs: 比对离线脚本、压缩副本与样式摘要。WebView2 回读五种文本正文。验证居中、边缘及滚动范围。隔离验证跨平台地址、格式、回读、重导与书签。
-src/book_discovery.rs: 通过 book_import 保存下载。Three-source book discovery client for personal Hacker Books lists, Project Gutenberg OPDS search & EPUB import, and Qiaomu Ebook Library (`ebook-mcp.qiaomu.ai`) with 0600 refresh token & SHA-256 verification.
+src/book_search.rs: 验证官方 CSV 后替换 SQLite 索引。书目编号作为 FTS5 行号。按书名和作者查别名。用户主动补搜时调用伴读模型。缓存有效别名。
+src/book_discovery.rs: 古腾堡搜索按已核验的标记跳过有声书。无离线书目时只查一页。下载串行读取详情与 EPUB。通过 book_import 保存下载。Three-source book discovery client for personal Hacker Books lists, Project Gutenberg OPDS search & EPUB import, and Qiaomu Ebook Library (`ebook-mcp.qiaomu.ai`) with 0600 refresh token & SHA-256 verification.
 src/book_tools.rs: 拒绝保存纯白封面。将本地书籍导入交给 book_import。按固件标记识别 Kindle。朗读使用当前系统音色，兼容旧 macos 引擎名。Local book/cover importers, native read-only `rusqlite` Calibre `metadata.db` searcher/importer, wireless Kindle delivery (KOReader & Native with USB pairing & offline EPUB→AZW3 conversion), and macOS native `say` + unified TTS synthesis.
 src/reading_profile.rs: 仅打开不表示喜欢。合并阅读记忆、当前收藏、划线和近期操作。匹配主题时保留可核对的推荐理由。
 src/recommend_terms.rs: 共享主标题提取、中英分词、跨语言概念与余弦相似度。区分原词匹配与概念扩展。
@@ -190,11 +213,11 @@ src/stream_ranker.rs: 使用本机阅读画像。综合 BM25、余弦相似度�
 src/stream_ranker_tests.rs: 隔离验证订阅排序中的曝光、来源、多语主题与共识。
 
 src/weread_policy.rs: 按书记录暂停或隐藏。恢复时保留旧笔记。
-src/walk_translation.rs: 按本书术语表翻译段落。向简报共享缓存键。漫步、标题、文章和 HN 评论共用翻译缓存。按 bilingualProvider 与 bilingualModel 选择模型。按句切分超长段落，缺片时保留空位。免费引擎补译失败项。
+src/walk_translation.rs: 按本书术语表翻译段落。向简报共享缓存键。漫步、标题、文章、PDF 双语重排和 HN 评论共用翻译缓存。按 bilingualProvider 与 bilingualModel 选择模型。支持 cacheOnly 只查缓存、engineMode="fast" 免费初译（不覆盖 AI 缓存）、逐段 tiers 与 aiReady 探测，以及 request_groups 有限并发分批。
 src/card_art.rs: 为视频字幕核实字族与行宽。共用字体、颜色、文字度量、绘图与 PNG 编码。
 src/quote_poster.rs: 桌面文件层保存 PNG 和 HTML。同名文件依次编号。为无浏览器测试提供原生图片渲染。独立保存接口按用户选择写入图片。
 
-src/cohere.rs: 语音输入通过临时 WAV 调用本机子进程。结果不写入字幕库。复用音频缓存。按语音段暂停和继续。支持 Apple 芯片 Mac 与 Windows x64 按需下载并 SHA-256 校验运行库（Windows 拉取官方 cpu-vulkan 归档并在失败时回退 CPU）及权重。获取音频，启动识别（并行失败自动退回单进程）并写入字幕。
+src/cohere.rs: 按录音时间上报转写片段。语音输入通过临时 WAV 调用本机子进程。结果不写入字幕库。复用音频缓存。按语音段暂停和继续。支持 Apple 芯片 Mac 与 Windows x64 按需下载并 SHA-256 校验运行库（Windows 拉取官方 cpu-vulkan 归档并在失败时回退 CPU）及权重。获取音频，启动识别（并行失败自动退回单进程）并写入字幕。
 
 src/cohere_worker.rs: 直接从本地引擎目录加载签名的 transcribe.cpp 动态库（macOS arm64 / Windows x64，零临时写盘；Windows 通过 `SetDllDirectoryW` 注册 DLL 目录并按 UTF-8 传路径）。切分语音（高密度语种自动收紧至 16–22s），遇到分段超长/截断/重复（17/18/19）按静音谷递归二分恢复并跳过过短片段（21），把词时间换算到整期时间轴。
 
@@ -232,9 +255,9 @@ src/x_sync_sources.rs: 零外部 CLI 依赖的 X 书签同步引擎（Sip 原生
 - 两条路径共用成片验收。任务交付后移除 `.pending`，历史扫描才收录 `video.mp4`。
 
 src/image_gen.rs: 原图方案直接绘制，跳过信息图改写。接收绘图提示，调用云端接口或独立 Codex 生图进程。问答进程保持只读。支持取消。由 desktop_files 将成图路径转换为 file URL。
-src/mcp_omni.rs: 调研兼容旧 query，拒绝空来源。播客过滤视频频道。为 CLI 聚合多渠道检索与两阶段调研。
+src/mcp_omni.rs: 调研兼容旧 query，拒绝空来源。播客过滤视频频道。为 CLI 聚合多渠道检索与两阶段调研。HTTP 与 stdio 共用分页范围和字符切片。
 src/epub_digest.rs: 将章节和封面组装成含 NCX 目录的 EPUB 3 文件。
-src/mcp_handlers.rs: 文章问答可读图，不自动绘图。匹配节目和书名时忽略空格与标点。与阅读器共用预览收藏和标记回填。按工具名称分派 MCP 请求。复用本机数据接口。
+src/mcp_handlers.rs: 公共检索与 CLI 共用版本编号。文章问答可读图，不自动绘图。匹配节目和书名时忽略空格与标点。与阅读器共用预览收藏和标记回填。按工具名称分派 MCP 请求。复用本机数据接口。
 src/show_history.rs: 按平台分页读取节目历史并后台回填。
 src/media_save.rs: 校验媒体地址。负责复制、下载、取消和任务终态。
 src/media_transfer.rs: 传输文件和 HLS 流。失败时清理临时文件。同名文件分开提交。
@@ -243,8 +266,9 @@ src/download_progress.rs: 计量字节、速度、字幕句数与阶段。由任
 src/download_font.rs: 根据行序绘制单语或双语预览。校验内置字族。预览与 FFmpeg 烧录共用同一行宽、换行和透明背景。
 src/download_pairs.rs: 清理字幕换行标记。匹配同段双语标点。仅在逐词校验通过时使用词头时间。未翻译的段落保留原文。
 src/download_captions.rs: 预览与导出共用逐句校时。取当前句、邻句、长句、首尾和四分点。按下载行序输出可开关字幕或烧录字幕。
-src/media_save_tests.rs: Windows 用合成短片回读双语轨和烧录画面。验证播放时间选句、缺译统计和字幕回读。覆盖错误页拒收、进度、取消与同名文件保护。
-src/library_transfer.rs: 识别稍后读导出格式并导入书库。
+src/media_save_tests.rs: 验证文件地址解码、原图复制与无损下载。Windows 用合成短片回读双语轨和烧录画面。验证播放时间选句、缺译统计和字幕回读。覆盖错误页拒收、进度、取消与同名文件保护。
+src/library_transfer.rs: 识别稍后读导出格式并导入书库。完整备份含全部正文与划线，可导回。
 src/briefing_audio_export.rs: 按栏目插入停顿。合并旁白并导出早报音频。
 
+src/page_points.rs - 按已合并的副本摘要确认阅读位置。书页按文档摘要合并。每台设备只发送自己的原句与位置。
 [PROTOCOL]: Update this header on change, then check AGENTS.md

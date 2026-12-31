@@ -6,7 +6,7 @@
  */
 import { t } from "./i18n";
 
-export type LoginPlatform = "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit";
+export type LoginPlatform = "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "reddit";
 
 export const BROWSER_URL: Record<LoginPlatform, string> = {
   x: "https://x.com/i/flow/login",
@@ -14,7 +14,6 @@ export const BROWSER_URL: Record<LoginPlatform, string> = {
   jike: "https://web.okjike.com",
   zhihu: "https://www.zhihu.com/signin",
   xiaohongshu: "https://www.xiaohongshu.com/explore",
-  wechat: "https://mp.weixin.qq.com/",
   reddit: "https://www.reddit.com/login/",
 };
 
@@ -59,14 +58,6 @@ export const MANUAL_SPEC: Record<LoginPlatform, ManualSpec> = {
     placeholder: "粘贴小红书 Cookie（含 web_session=...）",
     successMsg: "已保存小红书登录凭证，笔记直连已就绪",
   },
-  wechat: {
-    label: "微信公众平台",
-    get guide() { return t("manualSignIn.guide"); },
-    get placeholder() { return t("manualSignIn.placeholder"); },
-    extraPlaceholder: "地址栏 token（必填）",
-    extraRequired: true,
-    successMsg: "已保存微信公众平台登录信息",
-  },
   reddit: {
     label: "Reddit",
     guide: "在浏览器登录 reddit.com（支持 Google / Apple 与浏览器代理），按 F12 → Application → Cookies 复制包含 reddit_session 或 token_v2 的 Cookie。",
@@ -83,10 +74,7 @@ function looksLikeExport(raw: string): boolean {
     || /(?:^|\s)(?:TRUE|FALSE)\s+\S+\s+(?:TRUE|FALSE)\s+\d+\s+/i.test(text);
 }
 
-export function manualEntryError(platform: LoginPlatform, value: string, extra: string): string | null {
+export function manualEntryError(_platform: LoginPlatform, value: string, extra: string): string | null {
   if (looksLikeExport(value) || looksLikeExport(extra)) return t("manualSignIn.exportBlocked");
-  if (platform !== "wechat") return null;
-  const pairs = value.trim().replace(/;$/, "").split(";");
-  if (pairs.some(pair => !/^[^\s;=:]+=/.test(pair.trim()))) return t("manualSignIn.invalidPairs");
-  return /^\d+$/.test(extra.trim()) ? null : t("manualSignIn.numberRequired");
+  return null;
 }

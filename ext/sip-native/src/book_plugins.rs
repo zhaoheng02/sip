@@ -1,7 +1,7 @@
 /**
- * [INPUT]: depends on state::SipState, book_db, book_import, desktop_process, reqwest, flate2, tar, zip, roxmltree, sha2, serde_json
+ * [INPUT]: public_opds 负责默认项、目录地址、读取时限和版本选择。book_search 提供带联系方式的客户端标识。depends on state::SipState, book_db, book_import, desktop_process, reqwest, flate2, tar, zip, roxmltree, sha2, serde_json
  * [OUTPUT]: exports neutral OPDS 1.2 catalog client & generic CLI-JSON book provider plugin engine (sip-book-plugin/v1)
- * [POS]: Neutral external book source & plugin subsystem; ships with zero third-party rules or bundled binaries
+ * [POS]: 书库插件和 OPDS 目录共用候选类型。公共预设不包含第三方可执行文件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::book_import::import_book_from_path;
@@ -33,6 +33,8 @@ const MAX_OPDS_DOWNLOAD_BYTES: usize = 200 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalBookCandidate {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_book_id: String,
     pub id: String,
     pub title: String,
     #[serde(default)]
@@ -358,13 +360,14 @@ fn save_plugins(state: &SipState, list: &[InstalledBookPlugin]) -> Result<()> {
         .set_kv(PLUGINS_KV_KEY, &serde_json::to_string(list)?)
 }
 
+#[path = "public_opds.rs"]
+pub(crate) mod public_opds;
+
 fn load_opds(state: &SipState) -> Vec<OpdsCatalog> {
-    state
-        .book_db
-        .lock()
-        .get_kv(OPDS_KV_KEY)
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let db = state.book_db.lock();
+    let list = db.get_kv(OPDS_KV_KEY)
+        .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    public_opds::defaults(list, db.get_kv(public_opds::REMOVED).is_some())
 }
 
 fn save_opds(state: &SipState, list: &[OpdsCatalog]) -> Result<()> {
@@ -380,26 +383,83 @@ fn opds_pw_slot(id: &str) -> String {
 
 fn get_opds_password(state: &SipState, id: &str) -> String {
     let slot = opds_pw_slot(id);
-    state
-        .local_keys
-        .lock()
-        .get(&slot)
-        .cloned()
-        .or_else(|| state.reload_local_api_key(&slot))
+    // 回读本机配置会再次取锁。必须先释放内存锁。
+    let cached = state.local_keys.lock().get(&slot).cloned();
+    cached.or_else(|| state.reload_local_api_key(&slot))
         .unwrap_or_default()
 }
 
+/// 从访达或 Dock 启动的 macOS 应用只继承 `/usr/bin:/bin:/usr/sbin:/sbin`，
+/// Homebrew、pipx、cargo、go 装的命令行工具都不在里面，所以在 PATH 之后补查常见目录。
+fn binary_search_dirs(path_var: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = path_var
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default();
+    if cfg!(unix) {
+        if let Some(home) = home {
+            for rel in [".local/bin", "bin", ".cargo/bin", "go/bin"] {
+                dirs.push(home.join(rel));
+            }
+        }
+        for abs in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            dirs.push(PathBuf::from(abs));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| !d.as_os_str().is_empty() && seen.insert(d.clone()));
+    dirs
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return path
+            .metadata()
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[cfg(unix)]
+fn plugin_exec_path(
+    bin: &str,
+    path_var: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<std::ffi::OsString> {
+    let mut dirs = binary_search_dirs(path_var, home);
+    if let Some(parent) = Path::new(bin).parent() {
+        if !parent.as_os_str().is_empty() && !dirs.iter().any(|d| d == parent) {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 fn find_binary_in_path(binary_name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+    find_binary_in_dirs(
+        binary_name,
+        &binary_search_dirs(std::env::var_os("PATH"), std::env::var_os("HOME").map(PathBuf::from)),
+    )
+}
+
+fn find_binary_in_dirs(binary_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let exe_names = if cfg!(windows) && !binary_name.to_ascii_lowercase().ends_with(".exe") {
         vec![format!("{binary_name}.exe"), binary_name.to_string()]
     } else {
         vec![binary_name.to_string()]
     };
-    for dir in std::env::split_paths(&path_var) {
+    for dir in dirs {
         for name in &exe_names {
             let cand = dir.join(name);
-            if cand.is_file() {
+            if is_executable_file(&cand) {
                 return Some(cand);
             }
         }
@@ -439,7 +499,7 @@ fn resolve_asset_pattern(pattern: &str, tag: &str) -> String {
 
 fn http_client(timeout_secs: u64) -> Result<Client> {
     Client::builder()
-        .user_agent("Sip-Book-Client/1.0")
+        .user_agent(crate::book_search::user_agent())
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| anyhow!("构建网络客户端失败：{e}"))
@@ -757,6 +817,14 @@ fn looks_like_auth_error(text: &str) -> bool {
 
 async fn run_plugin_cmd(bin: &str, args: &[String], timeout_secs: u64) -> Result<(bool, String, String)> {
     let mut cmd = crate::desktop_process::async_command(bin);
+    #[cfg(unix)]
+    if let Some(path) = plugin_exec_path(
+        bin,
+        std::env::var_os("PATH"),
+        std::env::var_os("HOME").map(PathBuf::from),
+    ) {
+        cmd.env("PATH", path);
+    }
     cmd.args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1159,6 +1227,7 @@ pub async fn plugin_search(
                 return None;
             }
             Some(ExternalBookCandidate {
+                local_book_id: String::new(),
                 id: cid,
                 title,
                 authors: f
@@ -1344,6 +1413,15 @@ pub fn opds_save(state: &SipState, payload: &Value) -> Result<Value> {
         .unwrap_or_else(|| format!("opds-{}", now_ms()));
 
     let mut list = load_opds(state);
+    if list.iter().any(|c| c.id != id && c.url.trim_end_matches('/') == url.trim_end_matches('/') && c.username == username) {
+        return Err(anyhow!("书库已添加"));
+    }
+    let account_changed = list.iter().any(|c| c.id == id && (c.url != url || c.username != username));
+    let clear_password = payload.get("clearPassword").and_then(Value::as_bool).unwrap_or(false);
+    let new_password = payload.get("password").and_then(Value::as_str).filter(|pw| !pw.is_empty() && !clear_password);
+    if account_changed || clear_password {
+        state.set_local_api_key(&opds_pw_slot(&id), "")?;
+    }
     list.retain(|c| c.id != id);
     list.push(OpdsCatalog {
         id: id.clone(),
@@ -1355,16 +1433,8 @@ pub fn opds_save(state: &SipState, payload: &Value) -> Result<Value> {
     });
     save_opds(state, &list)?;
 
-    if payload
-        .get("clearPassword")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        state.set_local_api_key(&opds_pw_slot(&id), "")?;
-    } else if let Some(pw) = payload.get("password").and_then(Value::as_str) {
-        if !pw.is_empty() {
-            state.set_local_api_key(&opds_pw_slot(&id), pw)?;
-        }
+    if let Some(pw) = new_password {
+        state.set_local_api_key(&opds_pw_slot(&id), pw)?;
     }
 
     Ok(plugins_list(state))
@@ -1382,6 +1452,9 @@ pub fn opds_toggle(state: &SipState, id: &str, enabled: bool) -> Result<Value> {
 
 pub fn opds_delete(state: &SipState, id: &str) -> Result<Value> {
     let mut list = load_opds(state);
+    if list.iter().any(|c| c.id == id && public_opds::is_fireside(&c.url)) {
+        state.book_db.lock().set_kv(public_opds::REMOVED, "1")?;
+    }
     list.retain(|c| c.id != id);
     save_opds(state, &list)?;
     let _ = state.set_local_api_key(&opds_pw_slot(id), "");
@@ -1409,7 +1482,7 @@ fn apply_basic_auth(req: reqwest::RequestBuilder, user: &str, pass: &str) -> req
 
 fn opds_ext_from_mime(mime: &str) -> &'static str {
     let low = mime.to_ascii_lowercase();
-    if low.contains("epub") {
+    if matches!(low.split(';').next().unwrap_or("").trim(), "application/epub+zip" | "application/epub") {
         "epub"
     } else if low.contains("pdf") {
         "pdf"
@@ -1432,6 +1505,9 @@ pub fn parse_opds_feed(
     source_name: &str,
 ) -> Result<(Vec<ExternalBookCandidate>, Option<String>, Option<String>)> {
     let doc = Document::parse(xml).map_err(|e| anyhow!("OPDS XML 解析失败：{e}"))?;
+    if doc.root_element().tag_name().name() != "feed" {
+        return Err(anyhow!("该地址未返回 OPDS Atom 目录"));
+    }
     let mut search_template: Option<String> = None;
     let mut opensearch_url: Option<String> = None;
 
@@ -1506,51 +1582,20 @@ pub fn parse_opds_feed(
             .unwrap_or_default();
 
         let mut cover_url = String::new();
-        let mut download_url = String::new();
-        let mut format = String::new();
-
-        for link in entry.children().filter(|c| c.tag_name().name() == "link") {
-            let rel = link.attribute("rel").unwrap_or("");
-            let typ = link.attribute("type").unwrap_or("");
-            let href = link.attribute("href").unwrap_or("");
-            if href.is_empty() {
-                continue;
-            }
-            if cover_url.is_empty()
-                && (rel.contains("opds-spec.org/image") || rel == "http://opds-spec.org/image/thumbnail")
-            {
-                cover_url = resolve_relative_url(base_url, href);
-            }
-            let ext = opds_ext_from_mime(typ);
-            if !ext.is_empty() && (rel.contains("acquisition") || rel.is_empty() || download_url.is_empty()) {
-                // Prefer EPUB if multiple formats exist
-                if download_url.is_empty() || ext == "epub" {
-                    download_url = resolve_relative_url(base_url, href);
-                    format = ext.to_string();
-                }
-            }
-        }
-
-        if !download_url.is_empty() {
+        let language = entry.children().find(|n| n.tag_name().name() == "language")
+            .and_then(|n| n.text()).unwrap_or("").trim().to_string();
+        let files = public_opds::files(entry, base_url, &mut cover_url);
+        for (download_url, format, size) in files {
             items.push(ExternalBookCandidate {
-                id,
-                title,
-                authors,
-                year,
-                language: String::new(),
-                format,
-                size: String::new(),
-                cover_url,
-                publisher,
-                description,
-                download_url,
-                source_id: source_id.to_string(),
-                source_name: source_name.to_string(),
+                local_book_id: String::new(),
+                id: id.clone(), title: title.clone(), authors: authors.clone(), year: year.clone(),
+                language: language.clone(), format, size, cover_url: cover_url.clone(),
+                publisher: publisher.clone(), description: description.clone(), download_url,
+                source_id: source_id.to_string(), source_name: source_name.to_string(),
                 source_kind: "opds".to_string(),
             });
         }
     }
-
     Ok((items, search_template, opensearch_url))
 }
 
@@ -1608,13 +1653,13 @@ pub async fn opds_test(state: &SipState, payload: &Value) -> Result<Value> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| {
-            if !id.is_empty() {
+            if !id.is_empty() && load_opds(state).iter().any(|c| c.id == id && c.url == url && c.username == user) {
                 get_opds_password(state, id)
             } else {
                 String::new()
             }
         });
-    let client = http_client(20)?;
+    let client = http_client(public_opds::catalog_timeout(url, 20))?;
     let resp = apply_basic_auth(client.get(url), user, &pass)
         .send()
         .await
@@ -1633,7 +1678,7 @@ pub async fn opds_test(state: &SipState, payload: &Value) -> Result<Value> {
     let (items, tpl, os_url) = parse_opds_feed(&xml, url, "test", "OPDS")?;
     let (feed_title, total_entries) = parse_opds_feed_meta(&xml);
     let nav_count = total_entries.saturating_sub(items.len());
-    let fallback_search = url.to_ascii_lowercase().contains("search.opds");
+    let fallback_search = public_opds::template(url).is_some() || url.to_ascii_lowercase().contains("search.opds");
     Ok(json!({
         "ok": true,
         "entryCount": items.len(),
@@ -1726,27 +1771,32 @@ pub async fn opds_discover_local() -> Value {
 pub async fn opds_search(state: &SipState, catalog_id: &str, query: &str) -> Result<Value> {
     let cat = load_opds(state)
         .into_iter()
-        .find(|c| c.id == catalog_id)
+        .find(|c| c.enabled && c.id == catalog_id)
         .ok_or_else(|| anyhow!("未找到 OPDS 书库"))?;
     let pass = get_opds_password(state, &cat.id);
-    let client = http_client(25)?;
-    let root_resp = apply_basic_auth(client.get(&cat.url), &cat.username, &pass)
-        .send()
-        .await
-        .map_err(|e| anyhow!("访问 OPDS 书库失败：{e}"))?;
-    if !root_resp.status().is_success() {
-        return Err(anyhow!("OPDS 返回 HTTP {}", root_resp.status()));
-    }
-    let root_xml = root_resp.text().await?;
-    let (root_items, mut tpl, os_url) = parse_opds_feed(&root_xml, &cat.url, &cat.id, &cat.name)?;
+    let client = http_client(public_opds::catalog_timeout(&cat.url, 25))?;
     let q = query.trim();
+    let (mut root_items, mut tpl, os_url) = if let Some(template) = public_opds::template(&cat.url).filter(|_| !q.is_empty()) {
+        (Vec::new(), Some(template.to_string()), None)
+    } else {
+        let root_resp = apply_basic_auth(client.get(&cat.url), &cat.username, &pass)
+            .send()
+            .await
+            .map_err(|e| anyhow!("访问 OPDS 书库失败：{e}"))?;
+        if !root_resp.status().is_success() {
+            return Err(anyhow!("OPDS 返回 HTTP {}", root_resp.status()));
+        }
+        let root_xml = root_resp.text().await?;
+        parse_opds_feed(&root_xml, &cat.url, &cat.id, &cat.name)?
+    };
     if q.is_empty() {
+        public_opds::match_local(state, &mut root_items);
         return Ok(json!({ "results": root_items }));
     }
 
     if tpl.is_none() {
         if let Some(os) = os_url {
-            if let Ok(os_resp) = apply_basic_auth(client.get(&os), &cat.username, &pass)
+            if let Ok(os_resp) = public_opds::request(&client, &cat, &os, &pass)
                 .send()
                 .await
             {
@@ -1766,7 +1816,7 @@ pub async fn opds_search(state: &SipState, catalog_id: &str, query: &str) -> Res
 
     if let Some(template) = tpl {
         let search_url = template.replace("{searchTerms}", &urlencoding::encode(q));
-        let s_resp = apply_basic_auth(client.get(&search_url), &cat.username, &pass)
+        let s_resp = public_opds::request(&client, &cat, &search_url, &pass)
             .send()
             .await
             .map_err(|e| anyhow!("OPDS 检索失败：{e}"))?;
@@ -1774,18 +1824,20 @@ pub async fn opds_search(state: &SipState, catalog_id: &str, query: &str) -> Res
             return Err(anyhow!("OPDS 检索返回 HTTP {}", s_resp.status()));
         }
         let s_xml = s_resp.text().await?;
-        let (items, _, _) = parse_opds_feed(&s_xml, &search_url, &cat.id, &cat.name)?;
+        let (mut items, _, _) = parse_opds_feed(&s_xml, &search_url, &cat.id, &cat.name)?;
+        public_opds::match_local(state, &mut items);
         return Ok(json!({ "results": items }));
     }
 
     let low = q.to_lowercase();
-    let filtered: Vec<ExternalBookCandidate> = root_items
+    let mut filtered: Vec<ExternalBookCandidate> = root_items
         .into_iter()
         .filter(|b| {
             b.title.to_lowercase().contains(&low)
                 || b.authors.iter().any(|a| a.to_lowercase().contains(&low))
         })
         .collect();
+    public_opds::match_local(state, &mut filtered);
     Ok(json!({ "results": filtered }))
 }
 
@@ -1798,11 +1850,11 @@ pub async fn opds_download(
 ) -> Result<Value> {
     let cat = load_opds(state)
         .into_iter()
-        .find(|c| c.id == catalog_id)
+        .find(|c| c.enabled && c.id == catalog_id)
         .ok_or_else(|| anyhow!("未找到 OPDS 书库"))?;
     let pass = get_opds_password(state, &cat.id);
     let client = http_client(120)?;
-    let resp = apply_basic_auth(client.get(download_url), &cat.username, &pass)
+    let resp = public_opds::request(&client, &cat, download_url, &pass)
         .send()
         .await
         .map_err(|e| anyhow!("下载 OPDS 书籍失败：{e}"))?;
@@ -1836,12 +1888,75 @@ pub async fn opds_download(
     std::fs::write(&tmp_path, &bytes)?;
     let out = import_book_from_path(state, &tmp_path.to_string_lossy(), false);
     let _ = std::fs::remove_file(&tmp_path);
+    if let Ok(result) = &out {
+        if let Some(id) = result["book"]["id"].as_str() {
+            let _ = state.book_db.lock().set_kv(&public_opds::mapping(catalog_id, download_url), id);
+        }
+    }
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_plugin_binary_outside_gui_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin_dir = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exec_bin = bin_dir.join("demo-book-cli");
+        std::fs::write(&exec_bin, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exec_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let non_exec_bin = bin_dir.join("non-exec-cli");
+        std::fs::write(&non_exec_bin, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&non_exec_bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let gui_path = std::ffi::OsString::from("/usr/bin:/bin:/usr/sbin:/sbin");
+        let dirs = binary_search_dirs(Some(gui_path), Some(home.path().to_path_buf()));
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/usr/bin")));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert_eq!(find_binary_in_dirs("demo-book-cli", &dirs), Some(exec_bin));
+        assert_eq!(find_binary_in_dirs("non-exec-cli", &dirs), None);
+        assert_eq!(find_binary_in_dirs("missing-book-cli", &dirs), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_exec_path_includes_common_dirs_and_binary_parent() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let custom_dir = tempfile::tempdir().unwrap();
+        let script = custom_dir.path().join("print-path.sh");
+        std::fs::write(&script, b"#!/bin/sh\nprintf '%s' \"$PATH\"\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let gui_path = std::ffi::OsString::from("/usr/bin:/bin:/usr/sbin:/sbin");
+        let merged = plugin_exec_path(
+            &script.to_string_lossy(),
+            Some(gui_path),
+            Some(home.path().to_path_buf()),
+        )
+        .unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/usr/bin")));
+        assert!(dirs.contains(&home.path().join(".local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&custom_dir.path().to_path_buf()));
+        let unique: std::collections::HashSet<_> = dirs.iter().collect();
+        assert_eq!(unique.len(), dirs.len());
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (ok, stdout, stderr) = rt
+            .block_on(run_plugin_cmd(&script.to_string_lossy(), &[], 10))
+            .unwrap();
+        assert!(ok, "stderr: {stderr}");
+        let child_dirs: Vec<PathBuf> = std::env::split_paths(&stdout).collect();
+        assert!(child_dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(child_dirs.contains(&custom_dir.path().to_path_buf()));
+    }
 
     #[test]
     fn normalizes_deep_link_and_github_blob_url() {

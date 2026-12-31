@@ -1,10 +1,10 @@
 /**
- * [INPUT]: HighlightItem 与 appStore 改色/改想法/删除动作、selection 划线记忆色。依赖 textHighlights、highlightOverlap 与 SipButton。
+ * [INPUT]: HighlightItem 与 appStore 改色/改想法/删除动作、selection 划线记忆色。依赖 textHighlights、highlightOverlap、SipDialog 与 SipButton。
  * [OUTPUT]: 共用轻量管理组件 HighlightColorDotPicker、HighlightDeleteConfirmStrip、HighlightDeleteAction 与电子书原地浮条 BookHighlightPopover。
- * [POS]: 统一电子书单击浮条、SelectionBar 与三处笔记栏/金句库的 5 色原地改色与有想法防误删交互，严禁使用阻塞模态框或原生 confirm。
+ * [POS]: 笔记管理列表在窗口弹层确认删除想法。电子书浮条和选文工具栏保留原位确认。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Clipboard, cleanup, effect, signal, Text, View } from "nsh";
+import { Clipboard, cleanup, effect, keymap, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import {
   deleteHighlightById,
@@ -13,22 +13,38 @@ import {
   updateHighlightNoteById,
 } from "../store/appStore";
 import { setHighlightColor, type HighlightColorId } from "../store/selection";
+import { bookAppearance, updateBookAppearance } from "../store/bookStore";
+import {
+  clearThoughtDraft,
+  getThoughtDraft,
+  hasThoughtDraft,
+  highlightDraftKey,
+  setThoughtDraft,
+} from "../store/thoughtDrafts";
 import type { HighlightItem } from "../types";
+import { isMacPlatform } from "../utils/desktopPlatform";
 import { hasHighlightThought, isEditableHighlight } from "../utils/highlightOverlap";
 import { t } from "../utils/i18n";
 import {
   sipButtonTransition,
+  sipColorTransition,
   sipEnterMotion,
   sipIconPressStyle,
   sipPressStyle,
 } from "../utils/motion";
 import {
+  encodeHighlightColor,
   HIGHLIGHT_PALETTE,
+  HIGHLIGHT_STYLES,
   parseHighlightColor,
+  parseHighlightStyle,
   stripHighlightColorTag,
+  type HighlightStyle,
 } from "../utils/textHighlights";
-import { Copy, Ico, PanelRightOpen, PenLine, Trash2 } from "./Icons";
+import { Copy, Ico, MoveHorizontal, PanelRightOpen, PenLine, Trash2 } from "./Icons";
 import { SipButton } from "./SipButton";
+import { SipTooltip } from "./SipTooltip";
+import { SipDialog } from "./SipDialog";
 
 const ink = "text-[#322F2B] dark:text-[#F1EDE7]";
 const accent = "text-[#AC4708] dark:text-[#FFAA68]";
@@ -218,7 +234,7 @@ export function HighlightDeleteAction(props: {
   testIDPrefix?: string;
   onDeleted?: () => void;
 }) {
-  const confirming = signal(false);
+  const pending = signal<HighlightItem | null>(null);
   const busy = signal(false);
   let alive = true;
   cleanup(() => {
@@ -228,8 +244,20 @@ export function HighlightDeleteAction(props: {
   const editable = () => isEditableHighlight(props.highlight());
   const prefix = () => props.testIDPrefix || `hl-del-${props.highlight().id}`;
 
+  const isCurrent = () => {
+    const target = pending();
+    if (!target) return false;
+    const current = props.highlight();
+    return target.id === current.id && target.note === current.note &&
+      target.quoteOrig === current.quoteOrig && target.quoteZh === current.quoteZh;
+  };
+  function cancel() {
+    if (!busy()) pending.set(null);
+  }
+
   async function executeDelete(withThought: boolean) {
     if (busy() || !editable()) return;
+    if (withThought && !isCurrent()) return;
     const id = props.highlight().id;
     busy.set(true);
     try {
@@ -238,7 +266,7 @@ export function HighlightDeleteAction(props: {
         withThought ? t("highlight.removedWithThought") : t("highlight.removed")
       );
       if (ok) {
-        if (alive) confirming.set(false);
+        if (alive) pending.set(null);
         props.onDeleted?.();
       }
     } finally {
@@ -250,7 +278,7 @@ export function HighlightDeleteAction(props: {
     if (busy() || !editable()) return;
     const hl = props.highlight();
     if (hasHighlightThought(hl)) {
-      confirming.set(true);
+      pending.set(hl);
       return;
     }
     void executeDelete(false);
@@ -258,60 +286,64 @@ export function HighlightDeleteAction(props: {
 
   return (
     <If when={editable()}>
-      <If
-        when={confirming()}
-        else={
-          <View
-            role="button"
-            testID={`${prefix()}-btn`}
-            accessibilityLabel={t("highlight.remove")}
-            accessibilityState={{ disabled: busy() }}
-            activeStyle={sipIconPressStyle(false)}
-            style={{
-              cursor: busy() ? "default" : "pointer",
-              opacity: busy() ? 0.55 : 1,
-              ...sipButtonTransition(),
-            }}
-            class={
-              props.buttonClass ??
-              "p-1 rounded hover:bg-[#FEE2E2] dark:hover:bg-[#3B1818] active:opacity-75"
-            }
-            onPress={handlePress}
-          >
-            <Ico icon={Trash2} size={props.iconSize ?? 11.5} class="text-muted-foreground" />
-          </View>
+      <View
+        role="button"
+        testID={`${prefix()}-btn`}
+        accessibilityLabel={t("highlight.remove")}
+        accessibilityState={{ disabled: busy() }}
+        activeStyle={sipIconPressStyle(false)}
+        style={{
+          cursor: busy() ? "default" : "pointer",
+          opacity: busy() ? 0.55 : 1,
+          ...sipButtonTransition(),
+        }}
+        class={
+          props.buttonClass ??
+          "p-1 rounded hover:bg-[#FEE2E2] dark:hover:bg-[#3B1818] active:opacity-75"
         }
+        onPress={handlePress}
       >
-        <View
+        <Ico icon={Trash2} size={props.iconSize ?? 11.5} class="text-muted-foreground" />
+      </View>
+      <If when={isCurrent()}>
+        <SipDialog
+          role="alertdialog"
           testID={`${prefix()}-confirm`}
-          class="flex-row items-center gap-1 rounded-lg bg-[#FEF2F2] dark:bg-[#351A1C] border border-[#FECACA] dark:border-[#5C2629] px-1.5 py-0.5"
+          title={() => t("highlight.deleteWithThoughtShort")}
+          size="sm"
+          closeDisabled={busy}
+          closeLabel={t("highlights.cancel")}
+          onClose={cancel}
+          footerRight={
+            <>
+              <SipButton
+                testID={`${prefix()}-cancel`}
+                size="sm"
+                variant="secondary"
+                label={t("highlights.cancel")}
+                disabled={busy}
+                onPress={cancel}
+              />
+              <SipButton
+                testID={`${prefix()}-confirm-btn`}
+                size="sm"
+                variant="danger"
+                label={t("highlight.confirmDelete")}
+                loading={busy}
+                onPress={() => void executeDelete(true)}
+              />
+            </>
+          }
         >
-          <Text class="text-[11px] text-[#991B1B] dark:text-[#FCA5A5]">
-            {t("highlight.deleteWithThoughtShort")}
-          </Text>
-          <View
-            role="button"
-            testID={`${prefix()}-confirm-btn`}
-            accessibilityLabel={t("highlight.confirmDelete")}
-            style={{ cursor: busy() ? "default" : "pointer", opacity: busy() ? 0.55 : 1 }}
-            class="rounded px-1.5 py-0.5 bg-[#DC2626] hover:opacity-90"
-            onPress={() => void executeDelete(true)}
-          >
-            <Text class="text-[11px] font-medium text-white">{t("highlight.confirmDelete")}</Text>
+          <View class="rounded-xl bg-secondary/60 px-3.5 py-3 gap-2">
+            <Text class="text-[12px] leading-[18px] text-muted-foreground line-clamp-2">
+              {pending()?.quoteOrig || pending()?.quoteZh}
+            </Text>
+            <Text class="text-[13px] leading-[20px] text-foreground line-clamp-3">
+              {stripHighlightColorTag(pending()?.note || "")}
+            </Text>
           </View>
-          <View
-            role="button"
-            testID={`${prefix()}-cancel`}
-            accessibilityLabel={t("highlights.cancel")}
-            style={{ cursor: busy() ? "default" : "pointer", opacity: busy() ? 0.55 : 1 }}
-            class="rounded px-1.5 py-0.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-            onPress={() => {
-              if (!busy()) confirming.set(false);
-            }}
-          >
-            <Text class="text-[11px] text-muted-foreground">{t("highlights.cancel")}</Text>
-          </View>
-        </View>
+        </SipDialog>
       </If>
     </If>
   );
@@ -323,30 +355,67 @@ export function BookHighlightPopover(props: {
   highlight: () => HighlightItem;
   onClose: () => void;
   onViewInInspector: () => void;
+  onStartResize?: () => void;
 }) {
-  const panel = signal<BookHighlightPanel>(null);
-  const draft = signal("");
+  const initialHl = props.highlight();
+  const initialDraft = isEditableHighlight(initialHl)
+    ? getThoughtDraft(highlightDraftKey(initialHl.id))
+    : undefined;
+  const panel = signal<BookHighlightPanel>(initialDraft !== undefined ? "note" : null);
+  const draft = signal(initialDraft ?? "");
+  const restoredDraft = signal(initialDraft !== undefined);
   const draftHeight = signal(72);
+  const draftComposing = signal(false);
   const busy = signal(false);
   let alive = true;
+  let savedOrCancelled = false;
+  let lastId = initialHl.id;
+  const hlKey = () => highlightDraftKey(lastId);
   cleanup(() => {
+    if (!savedOrCancelled && panel() === "note" && hasThoughtDraft(highlightDraftKey(lastId))) {
+      notify("已暂存想法草稿，重新点划线即可恢复");
+    }
     alive = false;
   });
 
-  // Reset inline panel when switching to a different highlight
-  let lastId = props.highlight().id;
+  // Reset or restore inline panel when switching to a different highlight
   effect(() => {
-    const curId = props.highlight().id;
-    if (curId !== lastId) {
-      lastId = curId;
-      panel.set(null);
-      draft.set("");
-      draftHeight.set(72);
+    const hl = props.highlight();
+    if (!hl) return;
+    if (hl.id !== lastId) {
+      lastId = hl.id;
+      savedOrCancelled = false;
+      const pending = isEditableHighlight(hl)
+        ? getThoughtDraft(highlightDraftKey(hl.id))
+        : undefined;
+      if (pending !== undefined) {
+        draft.set(pending);
+        restoredDraft.set(true);
+        draftHeight.set(72);
+        panel.set("note");
+      } else {
+        panel.set(null);
+        draft.set("");
+        restoredDraft.set(false);
+        draftHeight.set(72);
+      }
     }
   });
 
   const editable = () => isEditableHighlight(props.highlight());
   const pal = () => parseHighlightColor(props.highlight().color, props.highlight().note || "");
+  const activeStyle = () => parseHighlightStyle(props.highlight().color);
+  effect(() => {
+    if (!editable() || panel() !== "note" || draftComposing()) return;
+    const submit = () => {
+      void handleSaveNote();
+    };
+    return keymap.bind(
+      { "mod+enter": submit, "ctrl+enter": submit },
+      { when: "always", overFocused: true }
+    );
+  });
+  const saveShortcutHint = () => (isMacPlatform() ? "⌘↵ 保存" : "Ctrl+Enter 保存");
   const cleanNote = () => stripHighlightColorTag(props.highlight().note || "");
   const hasThought = () => cleanNote().length > 0;
   const barMotion = sipEnterMotion({ scale: 0.97, y: 4, duration: 130 });
@@ -360,10 +429,25 @@ export function BookHighlightPopover(props: {
     }
     busy.set(true);
     try {
-      const ok = await updateHighlightColorById(hl.id, colorId);
+      const ok = await updateHighlightColorById(hl.id, encodeHighlightColor(colorId, activeStyle()));
       if (ok) {
         setHighlightColor(colorId);
       }
+    } finally {
+      if (alive) busy.set(false);
+    }
+  }
+
+  async function handleStylePick(style: HighlightStyle) {
+    if (busy() || !editable()) return;
+    const hl = props.highlight();
+    if (bookAppearance().highlightStyle !== style) {
+      void updateBookAppearance({ highlightStyle: style });
+    }
+    if (activeStyle() === style) return;
+    busy.set(true);
+    try {
+      await updateHighlightColorById(hl.id, encodeHighlightColor(pal().id, style));
     } finally {
       if (alive) busy.set(false);
     }
@@ -401,7 +485,10 @@ export function BookHighlightPopover(props: {
       panel.set(null);
       return;
     }
-    draft.set(cleanNote());
+    const pending = getThoughtDraft(hlKey());
+    draft.set(pending ?? cleanNote());
+    restoredDraft.set(pending !== undefined);
+    savedOrCancelled = false;
     draftHeight.set(72);
     panel.set("note");
   }
@@ -413,6 +500,9 @@ export function BookHighlightPopover(props: {
     try {
       const ok = await updateHighlightNoteById(hl.id, draft());
       if (ok && alive) {
+        savedOrCancelled = true;
+        clearThoughtDraft(highlightDraftKey(hl.id));
+        restoredDraft.set(false);
         panel.set(null);
       }
     } finally {
@@ -547,6 +637,23 @@ export function BookHighlightPopover(props: {
           <Ico icon={Copy} size={14} class={ink} />
           <Text class={"text-[12px] font-medium " + ink}>{t("selection.copy")}</Text>
         </View>
+        <If when={editable() && Boolean(props.onStartResize)}>
+          <View
+            role="button"
+            testID="book-hl-resize-btn"
+            accessibilityLabel={t("highlight.adjustRange")}
+            tooltip={<SipTooltip label={() => t("highlight.adjustRange")} />}
+            activeStyle={sipIconPressStyle(false)}
+            style={{ cursor: "pointer", minHeight: 30, ...sipButtonTransition() }}
+            class={"items-center justify-center px-2 " + hover}
+            onPress={() => {
+              props.onClose();
+              props.onStartResize?.();
+            }}
+          >
+            <Ico icon={MoveHorizontal} size={14} class={ink} />
+          </View>
+        </If>
         <View
           role="button"
           testID="book-hl-inspector"
@@ -559,6 +666,42 @@ export function BookHighlightPopover(props: {
           <Ico icon={PanelRightOpen} size={14} class={muted} />
         </View>
       </View>
+
+      <If when={editable()}>
+        <View class="flex-row items-center gap-1 rounded-lg bg-secondary/70 p-0.5 mt-1.5">
+          <Each of={HIGHLIGHT_STYLES}>
+            {(s) => {
+              const selected = () => activeStyle() === s().id;
+              return (
+                <View
+                  role="button"
+                  testID={`book-hl-style-${s().id}`}
+                  accessibilityState={{ selected: selected(), disabled: busy() }}
+                  activeStyle={busy() ? undefined : sipPressStyle(false, 0.97)}
+                  style={{
+                    cursor: busy() ? "default" : "pointer",
+                    opacity: busy() ? 0.55 : 1,
+                    ...sipColorTransition(120),
+                  }}
+                  class={
+                    "flex-1 items-center justify-center rounded-md py-1 " +
+                    (selected() ? "bg-card shadow-sm" : "hover:opacity-75")
+                  }
+                  onPress={() => void handleStylePick(s().id as HighlightStyle)}
+                >
+                  <Text
+                    class={
+                      "text-[11px] " + (selected() ? "font-semibold " + ink : "text-muted-foreground")
+                    }
+                  >
+                    {s().label}
+                  </Text>
+                </View>
+              );
+            }}
+          </Each>
+        </View>
+      </If>
 
       <If when={!editable() && hasThought()}>
         <View class="border-t border-border mt-1.5 pt-1.5 px-2 pb-1">
@@ -582,14 +725,19 @@ export function BookHighlightPopover(props: {
       </If>
 
       <If when={editable() && panel() === "note"}>
-        <View class="border-t border-border mt-1.5 pt-1.5 gap-2 px-1 pb-1" style={{ width: 328, maxWidth: "100%" }}>
+        <View class="w-full border-t border-border mt-1.5 pt-1.5 gap-2 px-1 pb-1" style={{ minWidth: 328 }}>
           <Input
             testID="book-hl-draft"
             multiline
             autoFocus
             value={draft()}
             placeholder="写下想法，支持多行 Markdown…"
-            onChange={(e) => draft.set(e.value)}
+            onCompositionChange={(e) => draftComposing.set(e.composing)}
+            onChange={(e) => {
+              savedOrCancelled = false;
+              draft.set(e.value);
+              setThoughtDraft(hlKey(), e.value, { baseline: cleanNote() });
+            }}
             onContentSizeChange={(e) =>
               draftHeight.set(Math.max(72, Math.min(180, Math.ceil(e.size.height) + 14)))
             }
@@ -597,14 +745,21 @@ export function BookHighlightPopover(props: {
             class={"w-full rounded-lg border border-border/75 bg-background px-2.5 py-2 text-[12.5px] " + ink}
           />
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[10.5px] text-muted-foreground">支持 Markdown · 回车换行</Text>
+            <Text class="text-[10.5px] text-muted-foreground">
+              {restoredDraft() ? `已恢复草稿 · ${saveShortcutHint()}` : `${saveShortcutHint()} · ↵ 换行`}
+            </Text>
             <View class="flex-row items-center gap-1.5">
               <SipButton
                 label={t("highlights.cancel")}
                 size="xs"
                 variant="ghost"
                 disabled={busy}
-                onPress={() => panel.set(null)}
+                onPress={() => {
+                  savedOrCancelled = true;
+                  clearThoughtDraft(hlKey());
+                  restoredDraft.set(false);
+                  panel.set(null);
+                }}
               />
               <SipButton
                 label="保存"

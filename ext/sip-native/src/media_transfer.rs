@@ -324,18 +324,20 @@ pub(super) async fn stream_http_to_downloads(
         }
         if got == 0 {
             // 登录页和限流响应也会返回 200。不可让 URL 的 .mp4 后缀盖过错误类型。
-            if content_type.as_deref().is_some_and(|value| {
-                let mime = value
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
-                matches!(
-                    mime.as_str(),
-                    "text/html" | "application/xhtml+xml" | "application/json"
-                ) || mime.ends_with("+json")
-            }) {
+            if kind != "file"
+                && content_type.as_deref().is_some_and(|value| {
+                    let mime = value
+                        .split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    matches!(
+                        mime.as_str(),
+                        "text/html" | "application/xhtml+xml" | "application/json"
+                    ) || mime.ends_with("+json")
+                })
+            {
                 return Err(anyhow!("来源未返回可下载的媒体文件"));
             }
             extension =
@@ -380,6 +382,7 @@ pub(super) fn copy_local_file_to_downloads(
         .unwrap_or_else(|| match kind {
             "video" => "mp4".to_string(),
             "audio" => "mp3".to_string(),
+            "file" => "bin".to_string(),
             _ => "jpg".to_string(),
         });
     let tmp_path =

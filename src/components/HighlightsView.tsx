@@ -1,5 +1,5 @@
 /**
- * [INPUT]: HighlightActions 提供划线练习、复制、出处、海报与删除操作。openEpisodeFromCommand 统一跳转并保留返回点。study 校准节目时间。SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供统一导出浮层菜单。MarkdownNoteView 渲染多行 Markdown 批注。depends on nsh primitives (Clipboard, List, openUrl), Input from "nsh/base", sipApi, appStore, fonts, Icons
+ * [INPUT]: HighlightActions 提供复制、出处、海报与删除操作。openEpisodeFromCommand 统一跳转并保留返回点。study 校准节目时间。SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供统一导出浮层菜单。MarkdownNoteView 渲染多行 Markdown 批注。depends on nsh primitives (Clipboard, List, openUrl), Input from "nsh/base", sipApi, appStore, fonts, Icons
  * [OUTPUT]: 将当前摘录交给操作栏。从知识本回到文章并定位原句。支持从 Cmd+K 精准定位任意历史金句并置顶高亮（`pendingHighlightFocus`）。金句页提供单行整合工具栏、导出菜单、分批展开、多行 Markdown 笔记录入/渲染及返回节目/原书/原文/海报操作。exports HighlightsView unified knowledge notebook for RSS article highlights and SubCast media quotes with one-click Poster Studio launch
  * [POS]: Dedicated Knowledge Studio view rendered inside KnowledgeHub (or standalone when sole tab) when activeChannel.mode === "highlights"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -8,12 +8,14 @@ import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { t } from "../utils/i18n";
 import { Clipboard, computed, effect, List, openUrl, signal, Text, View } from "nsh";
 import { Input, TextView } from "nsh/base";
+import { enabledExportersFor, pluginDisplayName, pluginIcon } from "../store/pluginStore";
+import { PluginPortrait } from "./PluginArtwork";
 import { sipApi } from "../api/client";
 import {
   activeChannel, openEpisodeFromCommand, escapeDismissTick,
   openArticleNotesFromKnowledge, focusArticlePassage,
   highlights, highlightsLoading, loadHighlights, notify, openSettingsPage,
-  pendingHighlightFocus, saveHighlight, sidebarVisible, sipSettings,
+  pendingHighlightFocus, saveHighlight, selectChannel, sidebarVisible, sipSettings,
 } from "../store/appStore";
 import type { HighlightItem } from "../types";
 import { playEpisodeInMiniPlayer } from "../store/globalAudio";
@@ -123,6 +125,7 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
   });
   const exportMenuOpen = signal(false);
   const exportAnchor = popupAnchor();
+  const batchExporting = signal(false);
   const newQuote = signal("");
   const newZh = signal("");
   const newSource = signal("");
@@ -449,7 +452,7 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
         <Popup anchor={exportAnchor} align="end" close={() => exportMenuOpen.set(false)}>
           <View
             class="rounded-xl border border-border bg-popover p-1.5 shadow-lg gap-0.5"
-            style={{ width: 176 }}
+            style={{ minWidth: 188 }}
           >
             <View
               onPress={() => void handleExportMarkdown()}
@@ -483,6 +486,55 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
             >
               <Ico icon={BookMarked} size={13} class="text-muted-foreground" />
               <Text class="text-[12.5px] text-foreground">{t("highlights.wereadSync")}</Text>
+            </View>
+            <Each of={enabledExportersFor("highlights_batch")}>
+              {(plugin) => (
+                <View
+                  onPress={async () => {
+                    if (batchExporting()) return;
+                    exportMenuOpen.set(false);
+                    const p = plugin();
+                    const name = pluginDisplayName(p);
+                    batchExporting.set(true);
+                    try {
+                      const res = await sipApi.runPluginExport({
+                        pluginId: p.manifest.id,
+                        targetKind: "highlights_batch",
+                      });
+                      notify(typeof res.data?.message === "string" ? res.data.message : `已导出到 ${name}`);
+                    } catch (e) {
+                      notify(`导出失败：${String(e)}`, "error");
+                    } finally {
+                      batchExporting.set(false);
+                    }
+                  }}
+                  role="button"
+                  style={{ cursor: batchExporting() ? "default" : "pointer", opacity: batchExporting() ? 0.55 : 1 }}
+                  class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-muted/70 active:opacity-75"
+                >
+                  <PluginPortrait
+                    id={plugin().manifest.id}
+                    icon={pluginIcon(plugin())}
+                    category={plugin().manifest.category}
+                    size={15}
+                  />
+                  <Text class="text-[12.5px] text-foreground line-clamp-1">
+                    {pluginDisplayName(plugin())}
+                  </Text>
+                </View>
+              )}
+            </Each>
+            <View
+              onPress={() => {
+                exportMenuOpen.set(false);
+                void selectChannel({ mode: "plugins", tab: "browse", category: "export", label: t("plugins.title") });
+              }}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-muted/70 active:opacity-75"
+            >
+              <Ico icon={FolderSync} size={13} class="text-muted-foreground" />
+              <Text class="text-[12px] text-muted-foreground">{t("plugins.moreExporters")}</Text>
             </View>
           </View>
         </Popup>

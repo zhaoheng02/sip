@@ -46,7 +46,7 @@ export function ConnectedPlatformsStrip(props: {
       connectedCount += 1;
       importable.push({ id: "weibo", label: "微博", canImportFollows: true });
     }
-    if (c?.wechatMpConfigured || c?.wechatDajialaConfigured || c?.wechatBridgeBaseUrl) {
+    if (c?.wechatDajialaConfigured || c?.wechatBridgeBaseUrl) {
       connectedCount += 1;
     }
     if (props.bilibiliSignedIn()) {

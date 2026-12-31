@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 宿主事件控制乱序回包。Edition 挂载含两期数据的 SipShell。使用 NSH 窗口坐标和无障碍状态。
- * [OUTPUT]: 核对推荐反馈、速览跨期、窄窗操作和打开失败。验证换篇续译、精编失败仍补译、保留已读、翻期防串与登录引导。复现窄窗首屏、迟到精编、换篇切期、写入失败与目录返回位置。
+ * [OUTPUT]: 验证 Mac 跳过书架请求。其他桌面返回时保留限时选择。核对推荐反馈、速览跨期、窄窗操作和打开失败。验证换篇续译、精编失败仍补译、保留已读、翻期防串与登录引导。复现窄窗首屏、迟到精编、换篇切期、写入失败与目录返回位置。
  * [POS]: 验证 UI 与简报会话的组合。SQLite 回归由 rss_briefing 覆盖。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { open, test, expect } from "nsh/test";
 
-const launch = (storage:Record<string,string>={}) => open("./Edition.tsx",{
-  platform:"macos", locale:"zh-CN", width:1320, height:840, storage,
+const launch = (storage:Record<string,string>={}, platform:"macos"|"windows"|"linux"="macos") => open("./Edition.tsx",{
+  platform, locale:"zh-CN", width:1320, height:840, storage,
 });
 type WindowTest = Awaited<ReturnType<typeof launch>>;
 const visit = async (app:WindowTest)=>{
@@ -84,7 +84,9 @@ test("简报 · 目录打开正文后返回原行，已读过滤清空还有入�
   await app.waitFor(row);
   await app.press(row);
   await app.scroll("id:briefing-scroll",520);
-  await app.wait(160);
+  // 平滑滚动结束后读取基准位置。
+  await app.waitUntil(() => (app.layout(row)?.y ?? Infinity) < 420);
+  await app.wait(350);
   const y=app.layout(row)!.y;
   expect(y).toBeLessThan(420);
   await app.press("id:brief-cta-2026-12-20-b0");
@@ -103,6 +105,31 @@ test("简报 · 目录打开正文后返回原行，已读过滤清空还有入�
   await app.press("id:brief-show-all");
   await app.waitFor(row);
   expect(app.accessibility("id:brief-unread")?.selected).toBe(false);
+});
+
+test("简报 · Mac 直接展示当期内容，不加载续读和限时书架",async()=>{
+  using app=await launch({"issue.shelf":"yes"});
+  await visit(app);
+  await app.wait(250);
+  expect(app.shows("id:reading-shelf")).toBe(false);
+  expect(app.storage()["issue.shelfReads"]).toBe(undefined);
+  const top = app.layout("id:briefing-scroll")!.y;
+  expect(app.layout("id:briefing-date")!.y - top).toBeLessThan(60);
+  expect(app.shows("id:briefing-open-1")).toBe(true);
+});
+
+for (const os of ["windows","linux"] as const) test("简报 · "+os+" 返回原位阅读前的限时书架，不重复载入",async()=>{
+  using app=await launch({"issue.shelf":"yes"},os);
+  await visit(app);
+  await app.waitFor("id:reading-time-15");
+  await app.press("id:reading-time-15");
+  await app.waitFor("潮汐观察手记");
+  await app.press("id:briefing-cta-1");
+  await app.waitFor(back);
+  await app.press(back);
+  await app.waitFor("潮汐观察手记");
+  await app.wait(250);
+  expect(app.storage()["issue.shelfReads"]).toBe("1");
 });
 
 test("简报 · 打开正文失败不记已读",async()=>{
@@ -271,4 +298,40 @@ test("速览 · 切期丢弃旧回执，返回后不把展示名称当来源编�
   await app.waitFor(fewer);
   await app.wait(800);
   expect(app.accessibility(fewer)?.selected).toBe(false);
+});
+
+test("简报 · 原位文章支持空格翻屏、上下键滚动与 J/K 切换上下篇", async () => {
+  using app = await launch({ "issue.long": "1" });
+  await visit(app);
+  await app.press("id:briefing-cta-1");
+  await app.waitFor("id:briefing-inline-reader");
+  await app.waitFor("id:article-document");
+  await app.waitFor("text:必精读 1 / 3");
+  await app.wait(300);
+
+  const area = "id:article-scroll";
+  const y = () => app.layout(area)!.y - app.layout("id:article-document")!.y;
+  const top = y();
+  const h = app.layout(area)!.height;
+  async function key(k: string) {
+    await app.keyboard.press(k);
+    await app.wait(480);
+    return y();
+  }
+
+  const paged = await key("space");
+  expect(paged - top).toBeGreaterThan(h * 0.7);
+  expect(paged - top).toBeLessThan(h);
+  expect(Math.abs(await key("shift+space") - top)).toBeLessThan(3);
+
+  const stepped = await key("down");
+  expect(stepped - top).toBeGreaterThan(30);
+  expect(stepped - top).toBeLessThan(h * 0.5);
+  expect(app.shows("text:必精读 1 / 3")).toBe(true);
+  expect(Math.abs(await key("up") - top)).toBeLessThan(3);
+
+  await app.keyboard.press("j");
+  await app.waitFor("text:必精读 2 / 3");
+  await app.keyboard.press("k");
+  await app.waitFor("text:必精读 1 / 3");
 });

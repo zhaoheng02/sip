@@ -1,6 +1,6 @@
 /**
  * [INPUT]: MotionPolish 挂载独立开关与整行开关。SIP_THEMES 提供明暗两套颜色。
- * [OUTPUT]: 核对五套主题的轨道和滑块颜色、控件交互、双彩图标与减少动态效果。
+ * [OUTPUT]: 核对四套主题的轨道和滑块颜色、控件交互、双彩图标与减少动态效果。
  * [POS]: Windows 原生测试保留深色开关截图。无界面测试直接读取解析后的控件颜色。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -97,7 +97,7 @@ function rgbDist(a: string, b: string): number {
   return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
 }
 
-test("resolveKubaiTones preserves clear duotone separation across all 5 themes in light and dark modes", () => {
+test("resolveKubaiTones preserves clear duotone separation across all 4 themes in light and dark modes", () => {
   for (const theme of SIP_THEMES) {
     for (const scheme of ["light", "dark"] as const) {
       const isDark = scheme === "dark";
@@ -135,7 +135,7 @@ test("Windows switch contrast · 纯墨深色下整行和独立开关均能切�
   expect(app.accessibility("id:timer")?.checked).toBe("true");
 }, 30000);
 
-test("五套主题分别校验开启和关闭的滑块与轨道颜色", async () => {
+test("四套主题分别校验开启和关闭的滑块与轨道颜色", async () => {
   using app = await open("./MotionPolish.tsx", { platform: "windows", locale: "zh-CN", width: 500, height: 350 });
   await app.press("id:show-switches");
   const color = (id: string) => app.viewStyle("id:" + id)?.backgroundColor?.toUpperCase();

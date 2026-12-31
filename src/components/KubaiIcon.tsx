@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 使用 Kubai 双色图形与原始关键帧数据（def.moves / def.ms）、5 套主题色板、悬停/选中状态与系统减少动态效果偏好。
- * [OUTPUT]: 导出 KubaiIcon 与 resolveKubaiTones。三态双色层次（idle / hover / active）在素纸纯墨与 4 套彩色主题下均保持通透的主辅层分离，hover 不再糊成一片黑。Canvas 60fps 原生引擎完整执行 kubai087/kubai-icons 的 moves（关键帧数组、标量目标、rest 初始态、a0/c0 动态层、window 遮罩与 w 描边生长），区分一次性动作与保持姿态动作，遵守 reduceMotion 与零布局抖动。
+ * [INPUT]: 使用 Kubai 双色图形与原始关键帧数据（def.moves / def.ms）、4 套主题色板、悬停/选中状态与系统减少动态效果偏好。
+ * [OUTPUT]: 导出 KubaiIcon 与 resolveKubaiTones。三态双色层次（idle / hover / active）在素纸纯墨与 3 套彩色主题下均保持通透的主辅层分离，hover 不再糊成一片黑。Canvas 60fps 原生引擎完整执行 kubai087/kubai-icons 的 moves（关键帧数组、标量目标、rest 初始态、a0/c0 动态层、window 遮罩与 w 描边生长），区分一次性动作与保持姿态动作，遵守 reduceMotion 与零布局抖动。
  * [POS]: 侧栏、编辑行、折叠栏与底栏图标共用路径与长度缓存。组件卸载时停止全部动效。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

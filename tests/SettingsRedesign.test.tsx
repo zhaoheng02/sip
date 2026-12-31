@@ -1,16 +1,19 @@
 /**
- * [INPUT]: 用旧版自动检查偏好验证新版本只接受手动操作。depends on expect, open, test from "nsh/test"
- * [OUTPUT]: 校验窄窗设置搜索和双击查词的键盘路径与落点。验证侧栏就地编辑。verifies collapsible searchable AgentModelSelector, searchable ScenarioPicker, and left-rail instant Settings Search navigation
+ * [INPUT]: AssistantStudyChecks 保存图鉴与奖励截图。用旧版自动检查偏好验证新版本只接受手动操作。depends on expect, open, test from "nsh/test"
+ * [OUTPUT]: 检查扩展排序、商店、配对与搜索展开。检查 Safari 搜索、用户授权和返回刷新。区分前台补查与手动刷新。在 macOS 和 Windows 验证原生窗口并截图。核对四种挑战进度、前后台切换、新图标提示队列、稍后、选用与重试。校验窄窗设置搜索和双击查词的键盘路径与落点。验证侧栏就地编辑。verifies collapsible searchable AgentModelSelector, searchable ScenarioPicker, and left-rail instant Settings Search navigation
  * [POS]: Regression suite for redesigned Sip Settings architecture & large model catalog UX
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { shot } from "./AssistantStudyChecks";
 import { expect, open, test } from "nsh/test";
 import { detectImageIntent } from "../src/components/AiChatPrimitives";
 import { resolveProviderEfforts } from "../src/components/BrandIcon";
 import {
   DEFAULT_QUICK_PROMPTS,
+  expandMasterConceptCommand,
   expandSlashQuickPrompt,
   filterQuickPrompts,
+  filterSlashMenuItems,
   listQuickPromptCategories,
 } from "../src/utils/quickPrompts";
 
@@ -35,6 +38,21 @@ test("quickPrompts 默认不强制分类，支持用户自定义分类筛选与 
   expect(expandSlashQuickPrompt("/feynman")).toContain("费曼学习法");
   expect(expandSlashQuickPrompt("/redteam 重点看商业模式")).toContain("补充要求：重点看商业模式");
   expect(expandSlashQuickPrompt("/画图 一只小狗")).toBeNull();
+  expect(expandMasterConceptCommand("/学透 KV Cache")).toBe("带我学透：KV Cache");
+  expect(expandMasterConceptCommand("/学透")).toBe("带我学透");
+  expect(expandMasterConceptCommand("/feynman")).toBeNull();
+  expect(
+    filterSlashMenuItems("学透", { scope: "assistant", itemsOverride: DEFAULT_QUICK_PROMPTS }).some(
+      (item) => item.id === "builtin-master-concept"
+    )
+  ).toBe(true);
+  for (const sc of ["article", "media", "book", "all"] as const) {
+    expect(
+      filterSlashMenuItems("学透", { scope: sc, itemsOverride: DEFAULT_QUICK_PROMPTS }).some(
+        (item) => item.id === "builtin-master-concept"
+      )
+    ).toBe(false);
+  }
 });
 
 test("detectImageIntent 精准识别自然语言生图、图文并茂配图，并排除文本总结与原理提问", () => {
@@ -300,4 +318,231 @@ test("Windows 启动与进入设置都不检查 CLI 更新，用户操作只在�
   await app.press("id:agent-manual-check");
   await app.waitFor("text:未发现可用更新");
   expect(app.storage()["fixture.checked"]).toBe("2");
+});
+
+for (const platform of ["macos", "windows"] as const) {
+  test(platform + " 图标图鉴 · 锁定项只展示进度，刷新后可切换，重新进入保留选择", async () => {
+    using app = await open("./SettingsRedesign.tsx", { platform, locale:"zh-CN", width:1180, height:800 });
+    await app.keyboard.press("mod+,");
+    await app.waitFor("id:settings-search-input");
+    await app.type("id:settings-search-input", "图标");
+    await app.submit("id:settings-search-input");
+    await app.waitFor("id:app-icon-orange");
+    await app.waitFor("text:2 / 3");
+    await app.press("id:app-icon-apricot");
+    await app.waitFor("text:串门找猫 · 从 3 个不同来源各收藏一篇文章。");
+    await app.waitFor("id:quest-visits");
+    await app.press("id:app-icon-porcelain");
+    await app.waitFor("id:quest-palette");
+    await app.press("id:app-icon-blocks");
+    await app.waitFor("id:quest-puzzle");
+    await app.waitFor("text:今天的拼块已到手，隔几天再来也行。");
+    await app.press("id:app-icon-straw");
+    await app.waitFor("id:quest-drinks");
+    await app.waitFor("text:2:09");
+    await app.waitFor("text:三拼特调 · 选 3 集不同的播客或视频，每集听看满 5 分钟。");
+    await app.press("id:app-icon-classic");
+    await app.waitFor("label:经典 S · 使用中");
+    await shot(app, "icon-shelf-" + platform);
+    await app.press("id:icons-refresh");
+    await app.waitFor("text:新解锁了 杏黄猫");
+    await app.waitFor("text:新图标解锁 · 杏黄猫");
+    await shot(app, "icon-reward-" + platform);
+    await app.press("id:icon-reward-use");
+    await app.waitFor("label:杏黄猫 · 使用中");
+    expect(app.shows("id:icon-reward")).toBe(false);
+    await app.press("id:icons-refresh");
+    await app.waitFor("text:新图标解锁 · 骨瓷猫");
+    await app.press("id:icon-reward-later");
+    await app.waitFor("text:新图标解锁 · 鲜橙吸管");
+    expect(app.shows("label:杏黄猫 · 使用中")).toBe(true);
+    await app.press("id:icon-reward-use");
+    await app.waitFor("text:没能换上，再试一次吧。");
+    await app.press("id:icon-reward-use");
+    await app.waitFor("label:鲜橙吸管 · 使用中");
+    expect(app.shows("id:icon-reward")).toBe(false);
+    await app.press("id:settings-nav-reading");
+    await app.press("id:settings-nav-appearance");
+    await app.waitFor("label:鲜橙吸管 · 使用中");
+    expect(app.shows("id:icon-reward")).toBe(false);
+    await app.press("id:app-icon-orange");
+    await app.waitFor("label:鲜橘猫 · 使用中");
+  });
+}
+
+test("图标图鉴 · 回到前台补查，切到后台保留提示，稍后不改图标", async () => {
+  using app = await open("./SettingsRedesign.tsx", { platform:"macos", locale:"zh-CN", width:1180, height:800, storage: { "fixture.iconLifecycle": "1" } });
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-search-input");
+  await app.type("id:settings-search-input", "图标");
+  await app.submit("id:settings-search-input");
+  await app.waitFor("label:杏黄猫 · 2 / 3");
+  await app.setLifecycle("background");
+  expect(app.shows("id:icon-reward")).toBe(false);
+  await app.setLifecycle("active");
+  await app.waitFor("text:新图标解锁 · 杏黄猫");
+  await app.setLifecycle("background");
+  expect(app.shows("id:icon-reward")).toBe(false);
+  await app.setLifecycle("active");
+  await app.waitFor("text:新图标解锁 · 杏黄猫");
+  await app.press("id:icon-reward-later");
+  expect(app.shows("label:鲜橘猫 · 使用中")).toBe(true);
+  // 第三次检查又有两项奖励。上一项保留为可选，不重复展示。
+  await app.waitFor("text:新图标解锁 · 骨瓷猫");
+  await app.waitFor("label:杏黄猫 · 选用");
+  expect(app.shows("text:新图标解锁 · 杏黄猫")).toBe(false);
+});
+
+test("Safari · 只在用户点击后打开设置，回到 Sip 刷新启用状态", async () => {
+  using app = await open("./SettingsRedesign.tsx", {
+    platform: "macos", locale: "zh-CN", width: 1120, height: 820,
+  });
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-search-input");
+  expect(app.storage()["fixture.safariChecked"]).toBeUndefined();
+  await app.type("id:settings-search-input", "Safari");
+  await app.waitFor("id:settings-search-hit-0");
+  await app.submit("id:settings-search-input");
+  await app.waitFor("id:settings-safari-open");
+  await app.waitFor("text:未启用");
+  expect(app.storage()["fixture.safariOpened"]).toBeUndefined();
+  expect(app.shows("id:settings-clipper-card")).toBe(true);
+  const native = await shot(app, "safari-before");
+  await app.press("id:settings-safari-open");
+  await app.waitUntil(() => app.storage()["fixture.safariOpened"] === "1");
+  if (native) {
+    // 平台窗口由系统驱动生命周期。重新进入面板复验启用状态。
+    await app.press("id:settings-nav-reading");
+    await app.press("id:settings-nav-integrations");
+  } else {
+    await app.setLifecycle("inactive");
+    await app.setLifecycle("active");
+  }
+  await app.waitFor("text:已启用");
+  await shot(app, "safari-after");
+  expect(app.storage()["fixture.safariOpened"]).toBe("1");
+});
+
+test("Safari · 系统设置打开失败时展示手动路径", async () => {
+  using app = await open("./SettingsRedesign.tsx", {
+    platform: "macos", locale: "zh-CN", width: 960, height: 740, colorScheme: "dark",
+    storage: { "fixture.safariFailure": "yes" },
+  });
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-nav-integrations");
+  await app.press("id:settings-nav-integrations");
+  await app.waitFor("id:settings-safari-open");
+  await app.press("id:settings-safari-open");
+  await app.waitFor("text:请在 Safari 的「设置 → 扩展」中找到「Sip · 细品」。");
+  await shot(app, "safari-manual");
+});
+
+test("Safari · Windows 不显示 Safari 或调用 macOS 接口", async () => {
+  using app = await open("./SettingsRedesign.tsx", {
+    platform: "windows", locale: "zh-CN", width: 1220, height: 840,
+  });
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-nav-integrations");
+  await app.press("id:settings-nav-integrations");
+  await app.waitFor("id:settings-clipper-card");
+  expect(app.shows("id:settings-safari-card")).toBe(false);
+  await app.type("id:settings-search-input", "Safari");
+  expect(app.shows("id:settings-search-hit-0")).toBe(false);
+  expect(app.storage()["fixture.safariChecked"]).toBeUndefined();
+});
+
+test("浏览器扩展 · 主推 Sip，按平台排序，乔木剪藏可展开和收起", async () => {
+  using app = await open("./SettingsRedesign.tsx", {
+    platform: "macos", locale: "zh-CN", width: 1080, height: 760,
+  });
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-nav-integrations");
+  await app.press("id:settings-nav-integrations");
+  await app.waitFor("id:settings-safari-open");
+  const chrome = app.layout("id:settings-chrome-card")!;
+  const safari = app.layout("id:settings-safari-card")!;
+  const clipper = app.layout("id:settings-clipper-card")!;
+  expect(chrome.y + chrome.height <= safari.y && safari.y + safari.height <= clipper.y).toBe(true);
+  expect(app.shows("id:clipper-open-store")).toBe(false);
+  expect(app.shows("id:clipper-card-copy-code")).toBe(false);
+  await shot(app, "browser-priority");
+  await app.press("id:clipper-toggle");
+  await app.waitFor("id:clipper-open-store");
+  await shot(app, "browser-expanded");
+  await app.press("id:clipper-toggle");
+  expect(app.shows("id:clipper-open-store")).toBe(false);
+});
+
+test("浏览器扩展 · 搜索定位到各自商店，复制本机连接码，文件夹返回首项", async () => {
+  using app = await open("./SettingsRedesign.tsx", {
+    platform: "windows", locale: "zh-CN", width: 1080, height: 720,
+  });
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-search-input");
+  async function search(query: string) {
+    await app.type("id:settings-search-input", query);
+    await app.waitFor("id:settings-search-hit-0");
+    await app.submit("id:settings-search-input");
+  }
+  await search("Chrome");
+  await app.waitFor("id:sip-chrome-open-store");
+  expect(app.shows("id:settings-safari-card")).toBe(false);
+  expect(app.shows("id:clipper-open-store")).toBe(false);
+  await app.press("id:sip-chrome-open-store");
+  await app.press("id:sip-chrome-copy-code");
+  const code = "sip://connect?url=http%3A%2F%2F127.0.0.1%3A42123&token=fixture%2Bcode";
+  await app.waitUntil(() => app.clipboard() === code);
+  await search("乔木剪藏");
+  await app.waitFor("id:clipper-open-store");
+  await app.press("id:clipper-open-store");
+  expect(app.openedUrls()).toEqual([
+    "https://chromewebstore.google.com/detail/cfaabjcpibgdbmpnceiffbaicpkdgljk",
+    "https://chromewebstore.google.com/detail/jniolfihillilkoajpnonlbkhfkiicoo",
+  ]);
+  await app.press("id:clipper-card-copy-code");
+  await app.waitFor("text:已复制连接码，打开 Chrome 乔木剪藏「设置 → Sip · 细品」粘贴即可");
+  expect(app.clipboard()).toBe(code);
+  await search("连接码");
+  await app.waitFor("id:sip-chrome-copy-code");
+  expect(app.shows("id:clipper-open-store")).toBe(false);
+  await app.press("id:settings-nav-folders");
+  await app.waitFor("id:folders-browser-extensions");
+  await app.press("id:folders-browser-extensions");
+  await app.waitFor("id:sip-chrome-open-store");
+  expect(app.shows("id:clipper-open-store")).toBe(false);
+});
+
+test("设置 › 插件独立入口并能从真实 SipShell 打开全宽社区插件市场", async () => {
+  using app = await open("./SettingsRedesign.tsx", { locale: "zh-CN", width: 1280, height: 820 });
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-nav-plugins");
+  await app.press("id:settings-nav-plugins");
+  await app.waitFor("id:settings-plugins-panel");
+  await app.waitFor("id:settings-installed-plugins");
+  await app.waitFor("id:settings-open-plugins-btn");
+  await app.press("id:settings-open-plugins-btn");
+  await app.waitFor("id:plugin-marketplace-view");
+  expect(app.shows("text:暂无内容")).toBe(false);
+  expect(app.shows("text:选一篇文章开始阅读")).toBe(false);
+});
+
+test("已安装插件在设置侧栏拥有独立设置页（侧栏开关、显示名称、Switch/Segmented/Dropdown 表单）", async () => {
+  using app = await open("./SettingsRedesign.tsx", { locale: "zh-CN", width: 1280, height: 820 });
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-nav-plugin-demo-papers");
+  await app.press("id:settings-nav-plugin-demo-papers");
+  await app.waitFor("id:plugin-settings-page");
+  await app.waitFor("id:plugin-sidebar-visible-switch");
+  await app.waitFor("id:plugin-sidebar-name-input");
+  await app.waitFor("id:plugin-toggle-bilingual");
+  await app.waitFor("id:plugin-select-defaultView");
+  await app.waitFor("text:15 篇");
+  await app.waitFor("text:30 篇");
+  await app.waitFor("id:plugin-save-btn");
+
+  // Open custom dropdown for 4+ options select
+  await app.press("id:plugin-select-defaultView");
+  await app.waitFor("id:plugin-select-opt-defaultView-hf:daily");
+  await app.press("id:plugin-select-opt-defaultView-hf:daily");
+  await app.waitFor("text:今日热榜");
 });

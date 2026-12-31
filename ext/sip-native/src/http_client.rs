@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on subcast_core::net::{effective_proxy, refresh_system_proxy}, reqwest::ClientBuilder, parking_lot::RwLock
- * [OUTPUT]: exports client(), stream_client(), build_with_proxy(), invalidate(), and SOCKS/NoProxy helpers
+ * [OUTPUT]: exports client(), stream_client(), direct_client(), build_with_proxy(), invalidate(), proxy/retryable/feed error helpers, and SOCKS/NoProxy helpers
  * [POS]: Dynamic proxy-aware HTTP client hub for ext/sip-native so OS/app proxy switches take effect within 5s across RSS, Social, WebDAV, BookMeta, and Cards
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -207,6 +207,69 @@ pub fn stream_client() -> reqwest::Client {
     built
 }
 
+/// Returns a direct (no-proxy) `reqwest::Client` for proxy-refused fallback recovery.
+pub fn direct_client() -> reqwest::Client {
+    FALLBACK_DIRECT.clone()
+}
+
+fn error_chain_text(err: &reqwest::Error) -> String {
+    let mut cause: &dyn std::error::Error = err;
+    let mut text = err.to_string().to_lowercase();
+    while let Some(next) = cause.source() {
+        text.push(' ');
+        text.push_str(&next.to_string().to_lowercase());
+        cause = next;
+    }
+    text
+}
+
+pub fn is_proxy_refused(err: &reqwest::Error) -> bool {
+    let text = error_chain_text(err);
+    text.contains("refused")
+        || text.contains("os error 61")
+        || text.contains("os error 111")
+        || text.contains("os error 10061")
+}
+
+pub fn is_retryable_error(err: &reqwest::Error) -> bool {
+    let text = error_chain_text(err);
+    err.is_timeout()
+        || text.contains("reset")
+        || text.contains("broken pipe")
+        || text.contains("unexpected eof")
+        || text.contains("connection closed")
+        || text.contains("incomplete message")
+        || text.contains("incompletemessage")
+}
+
+fn classify_feed_error_parts(is_timeout: bool, is_connect: bool, text: &str) -> String {
+    if is_timeout {
+        return "连接订阅源超时，请检查网络或代理后重试".to_string();
+    }
+    let low = text.to_lowercase();
+    if low.contains("tls")
+        || low.contains("ssl")
+        || low.contains("certificate")
+        || low.contains("handshake")
+        || low.contains("unknownissuer")
+    {
+        return "订阅源安全连接验证失败，请稍后重试".to_string();
+    }
+    if low.contains("dns") || low.contains("failed to lookup") || low.contains("nodename") {
+        return "无法解析订阅源域名，请检查网络".to_string();
+    }
+    if is_connect {
+        return "无法连接订阅源，请检查网络或代理后重试".to_string();
+    }
+    "无法读取订阅源，请稍后再试".to_string()
+}
+
+/// Maps a `reqwest::Error` from a feed fetch to a concise Chinese message without echoing URLs.
+pub fn classify_feed_error(err: &reqwest::Error) -> String {
+    let text = error_chain_text(err);
+    classify_feed_error_parts(err.is_timeout(), err.is_connect(), &text)
+}
+
 /// Clears the cached client so the next request immediately picks up updated proxy settings.
 pub fn invalidate() {
     subcast_core::net::refresh_system_proxy();
@@ -241,5 +304,30 @@ mod tests {
         let _ = stream_client();
         assert!(STATE.read().client.is_some());
         assert!(STATE.read().stream_client.is_some());
+    }
+
+    #[test]
+    fn direct_client_and_feed_error_classifiers_work() {
+        let _ = direct_client();
+        assert_eq!(
+            classify_feed_error_parts(true, false, "operation timed out"),
+            "连接订阅源超时，请检查网络或代理后重试"
+        );
+        assert_eq!(
+            classify_feed_error_parts(false, false, "invalid peer certificate: UnknownIssuer"),
+            "订阅源安全连接验证失败，请稍后重试"
+        );
+        assert_eq!(
+            classify_feed_error_parts(false, false, "failed to lookup address information"),
+            "无法解析订阅源域名，请检查网络"
+        );
+        assert_eq!(
+            classify_feed_error_parts(false, true, "connection refused"),
+            "无法连接订阅源，请检查网络或代理后重试"
+        );
+        assert_eq!(
+            classify_feed_error_parts(false, false, "other"),
+            "无法读取订阅源，请稍后再试"
+        );
     }
 }

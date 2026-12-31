@@ -1,3 +1,7 @@
+# [INPUT]: csv 读取古腾堡官方书目。使用与桌面 CLI 同版的 nsh-core 和仓库内嵌的 subcast-core。
+# [OUTPUT]: 定义 sip-native 的依赖、目标平台与编译配置。
+# [POS]: NSH 宿主和 sip-cli 共用此原生库。两个 Cargo.lock 须同步。
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
 [package]
 name = "sip-native"
 version = "0.1.0"
@@ -7,12 +11,17 @@ license = "AGPL-3.0-only"
 
 [workspace]
 
+[features]
+# Standalone CLI builds opt in. The macOS app always hosts the CLI.
+cli = ["dep:clap", "dep:clap_complete"]
+
 [build-dependencies]
 serde_json = "1"
 
 [dependencies]
-nsh-core = "0.10.1"
+nsh-core = "=0.11.1"
 subcast-core = { path = "../subcast-core" }
+sip-sync-core = { path = "../sip-sync-core" }
 anyhow = "1"
 libloading = "0.8.9"
 tempfile = "3"
@@ -21,6 +30,7 @@ boa_engine = { version = "0.22", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 encoding_rs = "0.8"
 qrcode = { version = "0.14", default-features = false }
+csv = "1.4"
 cosmic-text = "0.12"
 dirs = "5"
 dom_query = "0.30"
@@ -50,13 +60,19 @@ serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
 tiny-skia = "0.11"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs", "io-std", "signal"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1.14"
 urlencoding = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+clap = { version = "4", features = ["derive", "env", "wrap_help"], optional = true }
+clap_complete = { version = "4", optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+clap_complete = "4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent"] }
 read-fonts = "0.41"
 lopdf = { version = "0.48", default-features = false }

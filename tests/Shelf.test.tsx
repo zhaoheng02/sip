@@ -1,6 +1,6 @@
 /**
  * [INPUT]: BookReaderWorkspace 提供页脚排版。ReaderScale 模拟书架与侧栏的多文件拖入。ReaderScale 的书架窗口和空画布。Shelf.tsx 的本地样本、原生书架和 NSH 无界面测试引擎。
- * [OUTPUT]: 核对同步窗口可见高度。核对新书标记和续读卡片数量。验证书源开关与在线书籍预检。分书源验证大书架滚动挂载范围。换视图与换列时保留同一本书。验证固定页码去重、窄栏章名收起和已存阅读位置。隐藏文字时保留翻页和返回。验证查找、切换书源、首行与读书返回。验证无评分书检索、找书换词、空清单和失败重试。验证详情中的个人与全书划线数。覆盖单书暂停、隐藏和恢复。检查浮层拦截与关闭、书目复用、发现返回、导入方向、虚拟滚动和书摘交互，避免访问真实账户。
+ * [OUTPUT]: 覆盖目录重试、整理撤销、文件校验及查书。验证私人目录手选、上传确认和单项调整。验证首屏书单与切回精选书单、古腾堡精选入口和书目按需下载。核对同步窗口可见高度。核对新书标记和续读卡片数量。验证书源开关与在线书籍预检。分书源验证大书架滚动挂载范围。换视图与换列时保留同一本书。验证固定页码去重、窄栏章名收起和已存阅读位置。隐藏文字时保留翻页和返回。验证查找、切换书源、首行与读书返回。验证无评分书检索、找书换词、空清单和失败重试。验证详情中的个人与全书划线数。覆盖单书暂停、隐藏和恢复。检查浮层拦截与关闭、书目复用、发现返回、导入方向、虚拟滚动和书摘交互，避免访问真实账户。
  * [POS]: nsh test 自动执行的书架回归用例。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,6 +8,7 @@ import { open, test, expect, type LayoutTreeNode } from "nsh/test";
 import { DEFAULT_BOOK_APPEARANCE, getLegadoBookBlockReason, SUPPORTED_BOOK_EXTENSIONS } from "../src/store/bookStore";
 import { isNewBook, notesWidth, resumeCardCount, shelfLayout } from "../src/components/shelfLayout";
 import { bookPositionLabel } from "../src/components/BookReaderWorkspace";
+import { cleanWeReadTitle } from "../src/components/WeReadChartsPanel";
 import {
   enableNetBookSourcesWithPasscode,
   isNetBookSourcesEnabled,
@@ -227,6 +228,8 @@ test("书架内发现支持原路返回，保留列表、选书和分章", async
   await app.press("id:popup-dismiss");
   await app.press("id:shelf-discover");
   await app.waitFor("id:shelf-discovery-back");
+  await app.waitFor("id:pick-feature");
+  await app.press("id:discover-tab-hackerbooks");
   await app.waitFor("text:静态书目 1");
   expect(app.shows("text:✓ 想读")).toBe(false);
   expect(app.shows("id:bookshelf-import-more-btn")).toBe(false);
@@ -291,25 +294,41 @@ test("WebDAV 未配置时不打扰顶栏，配置同步后顶栏仍保持精简�
   await app.press("id:shelf-webdav-menu");
   await app.waitFor("id:webdav-settings");
 
-  // 默认优先展示免密码的本机云盘（如 iCloud 云盘），一键开启同步
-  await app.waitFor("id:webdav-detected-icloud");
+  // 未配置时直接显示两个云盘入口卡片，点击打开连接弹层（零下拉）
   await app.press("id:webdav-mode-webdav");
+  await app.waitFor("id:webdav-connect-dialog");
   await app.press("id:webdav-preset-nutstore");
-  // 坚果云默认隐藏固定网盘地址，并提供一键直达安全页与剪贴板填密按钮
   await app.waitFor("id:webdav-nutstore-open");
   await app.waitFor("id:webdav-paste-pass");
   expect(app.shows("id:webdav-url-input")).toBe(false);
 
   await app.type("id:webdav-user-input", "reader@example.com");
   await app.type("id:webdav-pass-input", "app-token-123");
-  await app.press("id:webdav-test-btn");
-  await app.waitFor("text:✓ 连接正常 · 42ms · 发现 3 本已有电子书");
-
   await app.press("id:webdav-save-btn");
-  await app.waitFor("text:✓ 同步完成：已是最新");
-  // 保存后自动收起表单，仅保留简洁状态卡片与「修改配置」
+  // mock discoverWebDav 返回多个候选目录，弹层内点选目标目录后自动保存并开启自动同步
+  await app.waitFor("id:webdav-room-sip");
+  await app.press("id:webdav-room-sip");
+  await app.waitFor("id:webdav-sync-now");
   await app.waitFor("id:webdav-edit-toggle");
+  await app.waitFor("id:webdav-auto-sync");
+  await app.waitFor("id:webdav-details-btn");
+  await app.waitFor("id:webdav-scope-books");
+  await app.waitFor("id:webdav-scope-feeds");
+  await app.waitFor("id:webdav-scope-notes");
+  await app.waitFor("id:webdav-scope-ai");
+  await app.waitFor("id:webdav-on-demand");
+  await app.waitFor("id:webdav-scan-subfolders");
+  await app.waitFor("id:webdav-browse-btn");
+  // 零下拉：详情与切换/断开均走 SipDialog 弹层
+  expect(app.shows("id:webdav-more-toggle")).toBe(false);
   expect(app.shows("id:webdav-user-input")).toBe(false);
+  await app.press("id:webdav-details-btn");
+  await app.waitFor("id:webdav-details-dialog");
+  await app.press("id:webdav-details-close");
+  await app.press("id:webdav-edit-toggle");
+  await app.waitFor("id:webdav-connect-dialog");
+  await app.waitFor("id:webdav-disconnect-btn");
+  await app.press("id:webdav-connect-cancel");
   await app.press("id:webdav-modal-close");
   expect(app.shows("id:bookshelf-webdav-sync-btn")).toBe(false);
 
@@ -328,11 +347,27 @@ test("WebDAV 未配置时不打扰顶栏，配置同步后顶栏仍保持精简�
   await app.press("id:webdav-browser-close");
 });
 
+test("点击 iCloud / 本地云盘卡片可打开弹层并保留 folder 模式与指引", async () => {
+  using app = await open("./Shelf.tsx", { platform: "macos" });
+  await app.setViewport(1150, 800);
+  await app.press("id:bookshelf-import-more-btn");
+  await app.waitFor("id:shelf-webdav-menu");
+  await app.press("id:shelf-webdav-menu");
+  await app.waitFor("id:webdav-mode-folder");
+  await app.press("id:webdav-mode-folder");
+  await app.waitFor("id:webdav-connect-dialog");
+  await app.waitFor("id:webdav-pick-folder");
+  await app.waitFor("id:webdav-folder-hint");
+  await app.press("id:webdav-connect-cancel");
+});
+
 test("发现好书默认隐藏乔木书库与盗版链接，换词后只接受当前请求", async () => {
   using app = await open("./Shelf.tsx", { platform: "macos", locale: "zh-CN" });
   await app.setViewport(1080, 680);
   await app.waitFor("id:shelf-discover");
   await app.press("id:shelf-discover");
+  await app.waitFor("id:pick-feature");
+  await app.press("id:discover-tab-hackerbooks");
   await app.waitFor("text:静态书目 1");
   expect(app.shows("text:乔木书库")).toBe(false);
   expect(app.shows("text:网络书源")).toBe(false);
@@ -355,7 +390,10 @@ test("发现好书默认隐藏乔木书库与盗版链接，换词后只接受�
 
   // 公版书库不展示盗版站点链接，并保障换词竞态安全
   await app.press("id:discover-tab-gutenberg");
-  await app.waitFor("text:免费公版电子书 · Project Gutenberg");
+  await app.waitFor("id:gutenberg-picks");
+  await app.waitFor("text:下载离线书目");
+  await app.press("id:gutenberg-index-install");
+  await app.waitFor("text:更新书目");
   expect(app.shows("text:Anna's Archive")).toBe(false);
   expect(app.shows("text:Z-Library")).toBe(false);
 
@@ -417,6 +455,60 @@ test("实验功能开启乔木书库后显示入口并保障换词竞态安全",
   await app.waitFor("id:book-search-retry");
   await app.clear(field);
   expect(app.shows("id:book-search-retry")).toBe(false);
+});
+
+test("cleanWeReadTitle 清理尾部版次与影视原著括号", () => {
+  expect(cleanWeReadTitle("三体全集（全三册）")).toBe("三体全集");
+  expect(cleanWeReadTitle("美顺与长生（刘浩存、黄轩主演同名影视原著）")).toBe("美顺与长生");
+  expect(cleanWeReadTitle("股票大作手回忆录（丁圣元注疏版）")).toBe("股票大作手回忆录");
+  expect(cleanWeReadTitle("置身事内")).toBe("置身事内");
+  expect(cleanWeReadTitle("（修订版）")).toBe("（修订版）");
+});
+
+test("发现图书支持免登录微信读书六榜、分页、详情联搜与匿名检索重试", async () => {
+  using app = await open("./Shelf.tsx", { platform: "macos", locale: "zh-CN" });
+  await app.setViewport(1080, 760);
+  await app.waitFor("id:shelf-discover");
+  await app.press("id:shelf-discover");
+  await app.waitFor("id:pick-feature");
+  // 默认古腾堡页签不应触发微信读书榜单请求
+  await app.waitFor("text:微信榜请求 0");
+
+  await app.press("id:discover-tab-weread");
+  await app.waitFor("id:wr-item-0");
+  await app.waitFor("text:三体全集（全三册）");
+  expect(app.texts().some((t) => t.includes("推荐值 93.0%"))).toBe(true);
+  expect(app.texts().some((t) => t.includes("5000 人在读"))).toBe(true);
+
+  // 分页加载更多
+  await app.press("id:wr-more");
+  await app.waitFor("text:置身事内");
+
+  // 展开内联详情并验证一键清理副标联搜跨书库
+  await app.press("id:wr-item-0");
+  await app.waitFor("id:wr-search-libraries");
+  expect(app.shows("text:科幻巨著")).toBe(true);
+  await app.press("id:wr-search-libraries");
+  await app.waitFor("id:discover-search-back");
+  await app.waitFor("text:书目 三体全集");
+
+  // 返回浏览并切换到微信读书，测试分类切换与匿名搜索失败重试
+  await app.press("id:discover-search-back");
+  await app.waitFor("id:discover-tab-weread");
+  await app.press("id:discover-tab-weread");
+  await app.waitFor("id:wr-cat-rising");
+  await app.press("id:wr-cat-rising");
+  await app.waitFor("text:飙升榜示例书");
+
+  const field = "id:discover-book-query";
+  await app.type(field, "offline");
+  await app.waitFor("id:wr-do-search");
+  await app.press("id:wr-do-search");
+  await app.waitFor("id:wr-retry");
+  await app.press("id:wr-retry");
+  await app.waitFor("text:微信搜索 offline");
+  await app.press("id:wr-clear-search");
+  await app.waitFor("text:飙升榜示例书");
 });
 
 test("实验功能开启自定义网络书源后显示入口", async () => {
@@ -729,3 +821,81 @@ test("Legado 在线书籍预检拦截缺失引擎、缺元数据与空目录", (
     )
   ).toBe(null);
 });
+
+test("桌面书架可跨筛选批量添书、撤销、想读和关联", async () => {
+  using app=await open("./Shelf.tsx",{platform:"macos",locale:"zh-CN"})
+  await app.waitFor("id:plan-pick")
+  await app.press("id:plan-pick")
+  await app.type("id:plan-filter","本地藏书 1999")
+  await app.press("id:plan-all")
+  await app.press("id:plan-apply")
+  await app.press("id:plan-new")
+  await app.type("id:plan-title","第一单")
+  await app.press("id:plan-save")
+  await app.waitFor("id:plan-apply")
+  await app.press("id:plan-apply")
+  await app.waitFor("id:plan-volume-local1999")
+  await app.press("id:plan-more-local-local1999")
+  await app.press("id:plan-queue")
+  await app.waitFor("text:移出想读")
+  await app.press("id:plan-undo")
+  await app.waitFor("text:加入想读")
+  await app.press("id:plan-back")
+  await app.press("id:plan-back")
+  await app.press("id:plan-back")
+  await app.press("id:bookshelf-tab-weread")
+  await app.press("id:shelf-open-weread:wr0")
+  await app.press("id:wr-organize")
+  await app.press("id:plan-local")
+  await app.press("id:plan-volume-local2")
+  await app.press("id:plan-bind")
+  await app.waitUntil(()=>app.texts().some(s=>s.includes("无法读取书籍文件")))
+  expect(app.shows("id:plan-unlink")).toBe(false)
+  await app.press("id:plan-volume-local0")
+  await app.press("id:plan-bind")
+  await app.waitFor("id:plan-unlink")
+  await app.press("id:plan-unlink")
+  await app.waitUntil(()=>!app.shows("id:plan-unlink"))
+  await app.press("id:plan-lookup")
+  await app.waitFor("id:shelf-discovery")
+  await app.waitFor("text:查书库 · 云端书 0")
+  await app.waitFor("id:edition-main-opds")
+  await app.press("id:edition-main-opds")
+  await app.waitFor("text:from-opds")
+  expect(app.shows("id:shelf-discovery")).toBe(false)
+})
+
+test("按一级目录建单，失败只重试缺书，撤销不删除原书",async()=>{
+  using app=await open("./Shelf.tsx",{platform:"macos",locale:"zh-CN"})
+  await app.waitFor("id:bookshelf-import-more-btn")
+  await app.press("id:bookshelf-import-more-btn")
+  await app.press("id:plan-import")
+  await app.waitFor("text:分组甲")
+  await app.press("id:plan-folder-start")
+  await app.waitUntil(()=>app.texts().some(t=>t.includes("请重试第二本")))
+  await app.press("id:plan-folder-start")
+  await app.waitFor("id:plan-new")
+  expect(app.texts().filter(t=>t==="分组甲").length).toBe(1)
+  await app.press("text:分组甲")
+  await app.waitFor("id:plan-volume-local1")
+  await app.press("id:plan-undo")
+  await app.waitUntil(()=>!app.shows("id:plan-volume-local1"))
+  expect(app.shows("id:plan-volume-local0")).toBe(true)
+})
+
+test("桌面选书态显示单行顶栏筛选胶囊与居中命令栏，清空可重置选中", async () => {
+  using app = await open("./Shelf.tsx", { platform: "macos", locale: "zh-CN" })
+  await app.waitFor("id:plan-pick")
+  await app.press("id:plan-pick")
+  await app.waitFor("id:plan-all")
+  expect(app.shows("id:plan-free")).toBe(true)
+  expect(app.shows("id:plan-want-add")).toBe(true)
+  expect(app.shows("id:plan-apply")).toBe(true)
+  await app.type("id:plan-filter", "本地藏书 1999")
+  await app.press("id:plan-all")
+  await app.waitFor("id:plan-clear-sel")
+  await app.press("id:plan-clear-sel")
+  await app.waitUntil(() => !app.shows("id:plan-clear-sel"))
+  await app.press("id:plan-back")
+  await app.waitFor("id:plan-pick")
+})

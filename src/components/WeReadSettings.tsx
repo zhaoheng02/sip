@@ -1,14 +1,15 @@
 /**
- * [INPUT]: 微信读书状态、单书策略、密钥与同步接口、SipButton。
+ * [INPUT]: bookStore 提供已确认的本地版计数。微信读书快照只在本机搜索。微信读书状态、单书策略、密钥与同步接口、SipButton。
  * [OUTPUT]: WeReadSettings 同时用于全局设置和书架弹窗。setBookMode 供右键菜单复用。
  * [POS]: 书单保留隐藏项供恢复。只改 Sip 本地策略，不修改云端书架。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { bookKey, bookMatcher } from "../utils/bookSearch";
 import { computed, List, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import { loadHighlights, notify } from "../store/appStore";
-import { importLocalBookFolder, reloadWeReadStatus, reloadWeReadUploadAccount, weReadSendBookId, weReadStatus, weReadUploadAccount } from "../store/bookStore";
+import { ensureShelfLinks, weReadStitchedLocalIds, importLocalBookFolder, reloadWeReadStatus, reloadWeReadUploadAccount, weReadSendBookId, weReadStatus, weReadUploadAccount } from "../store/bookStore";
 import { SipButton } from "./SipButton";
 
 const text="text-[13px] text-[#28251F] dark:text-[#F3F1EB]";
@@ -41,6 +42,7 @@ export async function syncShelf(){
 }
 
 export function WeReadSettings(){
+  void ensureShelfLinks();
   if(!weReadStatus())void reloadWeReadStatus();
   if(!weReadUploadAccount())void reloadWeReadUploadAccount();
   const key=signal(""), editing=signal(false), saving=signal(false);
@@ -48,9 +50,10 @@ export function WeReadSettings(){
   const st=weReadStatus;
   const mode=(id:string)=>st()?.bookModes?.[id]||"active";
   const list=computed(()=>{
-    const q=query().trim().toLowerCase();
+    const q=query().trim();
+    const matches=bookMatcher(q);
     return (st()?.books||[]).filter(b=>(filter()==="all"||mode(b.bookId)===filter()||
-      (filter()==="local" && b.localBookId))&&(!q||(b.title+" "+b.author).toLowerCase().includes(q)));
+      (filter()==="local" && b.localBookId))&&(!q||matches(bookKey(b.title+" "+b.author))));
   });
   async function save(){
     if(saving()||!key().trim())return;
@@ -81,10 +84,10 @@ export function WeReadSettings(){
     </If>
     <View class="rounded-xl bg-[#F6F5F1] dark:bg-[#25241F] px-3 py-2 gap-1">
       <View class="flex-row items-center justify-between">
-        <Text class={text}>书架 {st()?.booksCount||0} 本　笔记 {st()?.highlightsCount||0} 条　可读本地版 {st()?.matchedLocalCount||0} 本</Text>
+        <Text class={text}>书架 {st()?.booksCount||0} 本　笔记 {st()?.highlightsCount||0} 条　已关联本地版 {weReadStitchedLocalIds().size} 本</Text>
         <SipButton label="导入本地书" size="xs" onPress={importLocalBookFolder}/>
       </View>
-      <Text class={hint}>匹配到同名本地书后，可打开本地版，一起查看两边的笔记。</Text>
+      <Text class={hint}>在书籍详情里核对并关联本地版后，可一起查看两边的笔记。</Text>
     </View>
     <View class="rounded-xl border border-border bg-card px-3 py-2.5 gap-1">
       <View class="flex-row items-center justify-between gap-2">

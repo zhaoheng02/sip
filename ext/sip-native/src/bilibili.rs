@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on crate::http_client, crate::wk_cookies, crate::state::SipState, subcast_core::{db, model, transcript}, and serde_json
- * [OUTPUT]: resolve_download_stream 按下载上限请求画质。exports Bilibili native engine (WBI signing, auth/nav status, followings import, uploader/video search, uploader show & single video fetch, proxied MP4 video stream, audio download for ASR, and official/AI subtitle fetch)
+ * [INPUT]: playback 保存续签参数。depends on crate::http_client, crate::wk_cookies, crate::state::SipState, subcast_core::{db, model, transcript}, and serde_json
+ * [OUTPUT]: 登记可续签的渐进式 MP4 播放地址。 resolve_download_stream 按下载上限请求画质。exports Bilibili native engine (WBI signing, auth/nav status, followings import, uploader/video search, uploader show & single video fetch with multi-part p selection, proxied MP4 video stream, audio download for ASR, and official/AI subtitle fetch with player/v2 fallback and deterministic track selection)
  * [POS]: Native Bilibili media & discovery backend in ext/sip-native, bridging Bilibili into Sip's MediaWorkspace (SubCast DB) with zero RSSHub dependency
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,6 +17,8 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subcast_core::db;
 use subcast_core::model::{Episode, Segment, Show, Transcript};
+
+pub(crate) mod playback;
 
 pub const BILI_VIDEO_PREFIX: &str = "bili:";
 const BILI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -52,24 +54,57 @@ static RE_SPACE_UID: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)space\.bilibili\.com/(\d+)").expect("valid space uid regex"));
 static RE_HTML_TAG: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"<[^>]+>").expect("valid html tag regex"));
+static RE_PAGE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)[?&]p=(\d+)").expect("valid page regex"));
 
+/// 去掉 `bili:` 前缀和 `:p2` 分 P 后缀，只返回 BV 号。
 pub fn strip_bili_video_id(video_id: &str) -> Option<&str> {
-    video_id
-        .trim()
-        .strip_prefix(BILI_VIDEO_PREFIX)
-        .filter(|s| !s.is_empty())
+    let rest = video_id.trim().strip_prefix(BILI_VIDEO_PREFIX)?;
+    let bv = rest.split(':').next().map(str::trim).unwrap_or("");
+    (!bv.is_empty()).then_some(bv)
 }
 
-pub fn make_bili_video_id(bvid: &str) -> String {
-    format!("{BILI_VIDEO_PREFIX}{}", bvid.trim())
+pub fn make_bili_video_id(bvid: &str, page: u32) -> String {
+    let bvid = bvid.trim();
+    if page > 1 {
+        format!("{BILI_VIDEO_PREFIX}{bvid}:p{page}")
+    } else {
+        format!("{BILI_VIDEO_PREFIX}{bvid}")
+    }
+}
+
+/// 解析 B 站链接、分享文本或 `bili:` ID，同时保留分 P（缺省为 P1）。
+pub fn parse_bili_video_ref(input: &str) -> Option<(String, u32)> {
+    let trimmed = input.trim();
+    if let Some(rest) = trimmed.strip_prefix(BILI_VIDEO_PREFIX) {
+        let mut parts = rest.split(':');
+        let bv_part = parts.next()?;
+        let bvid = RE_BV.captures(bv_part)?.get(1)?.as_str().to_string();
+        let page = parts
+            .find_map(|part| {
+                let part = part.trim();
+                part.strip_prefix('p')
+                    .or_else(|| part.strip_prefix('P'))
+                    .and_then(|n| n.parse::<u32>().ok())
+            })
+            .filter(|n| *n > 0)
+            .unwrap_or(1);
+        return Some((bvid, page));
+    }
+    let bvid = RE_BV.captures(trimmed)?.get(1)?.as_str().to_string();
+    Some((bvid, query_page(trimmed)))
+}
+
+fn query_page(input: &str) -> u32 {
+    RE_PAGE
+        .captures(input)
+        .and_then(|c| c[1].parse::<u32>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(1)
 }
 
 pub fn parse_bilibili_bvid(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if let Some(rest) = strip_bili_video_id(trimmed) {
-        return RE_BV.captures(rest).map(|c| c[1].to_string());
-    }
-    RE_BV.captures(trimmed).map(|c| c[1].to_string())
+    parse_bili_video_ref(input).map(|(bvid, _)| bvid)
 }
 
 pub fn parse_bilibili_uid(input: &str) -> Option<String> {
@@ -96,8 +131,48 @@ pub fn uploader_feed_url(mid: &str) -> String {
     format!("https://space.bilibili.com/{}", mid.trim())
 }
 
-pub fn video_web_url(bvid: &str) -> String {
-    format!("https://www.bilibili.com/video/{}", bvid.trim())
+pub fn video_web_url(bvid: &str, page: u32) -> String {
+    let base = format!("https://www.bilibili.com/video/{}", bvid.trim());
+    if page > 1 {
+        format!("{base}?p={page}")
+    } else {
+        base
+    }
+}
+
+fn bili_page<'a>(data: &'a Value, page: u32) -> Result<Option<&'a Value>> {
+    let pages = data["pages"].as_array();
+    if page <= 1 {
+        return Ok(pages.and_then(|pages| pages.first()));
+    }
+    let pages = pages.ok_or_else(|| anyhow!("该 B 站视频没有分 P 信息"))?;
+    let total = pages.len();
+    pages
+        .get((page - 1) as usize)
+        .map(Some)
+        .ok_or_else(|| anyhow!("该 B 站视频只有 {total} 个分 P，找不到 P{page}"))
+}
+
+fn bili_page_cid(data: &Value, page: u32) -> Result<i64> {
+    let page_data = bili_page(data, page)?;
+    if page <= 1 {
+        if let Some(cid) = data["cid"].as_i64() {
+            return Ok(cid);
+        }
+    }
+    page_data
+        .and_then(|p| p["cid"].as_i64())
+        .ok_or_else(|| anyhow!("未找到该 B 站视频 P{page} 的 cid"))
+}
+
+fn bili_page_duration(data: &Value, page: u32) -> Option<f64> {
+    // 多 P 视频的顶层 duration 是各分 P 之和；P1 与 P2+ 都优先取所选分 P 的时长。
+    if let Ok(Some(p)) = bili_page(data, page) {
+        if let Some(d) = p["duration"].as_f64() {
+            return Some(d);
+        }
+    }
+    data["duration"].as_f64()
 }
 
 fn normalize_https(url: &str) -> String {
@@ -578,14 +653,14 @@ pub async fn search(state: &SipState, query: &str, mode: &str, limit: usize) -> 
                 let mid = r["mid"].as_i64().map(|n| n.to_string());
                 Some(json!({
                     "kind": "video",
-                    "videoId": make_bili_video_id(&bvid),
+                    "videoId": make_bili_video_id(&bvid, 1),
                     "bvid": bvid,
                     "title": title,
                     "author": author,
                     "authorUrl": mid.as_deref().map(uploader_feed_url),
                     "intro": desc,
                     "cover": cover,
-                    "feedUrl": video_web_url(&bvid),
+                    "feedUrl": video_web_url(&bvid, 1),
                     "duration": dur_sec,
                     "views": play,
                     "publishedAt": pubdate.map(|s| s * 1000),
@@ -787,8 +862,8 @@ async fn fetch_uploader_page(
             published: pub_ms,
             duration: dur_sec.map(|s| s as f64),
             audio_url: None,
-            video_id: Some(make_bili_video_id(bvid)),
-            link: Some(video_web_url(bvid)),
+            video_id: Some(make_bili_video_id(bvid, 1)),
+            link: Some(video_web_url(bvid, 1)),
             cover: thumb,
             notes: desc,
             transcript_url: None,
@@ -937,7 +1012,9 @@ pub async fn load_more_uploader_history(state: &SipState, show: &Show, count: us
 }
 
 pub async fn fetch_single_video(state: &SipState, bvid: &str) -> Result<Episode> {
-    let clean_bv = parse_bilibili_bvid(bvid).ok_or_else(|| anyhow!("无效的 B 站视频 BV 号"))?;
+    // `bvid` may be a bare BV, a full URL with ?p=N, or a `bili:` ID carrying `:pN`.
+    let (clean_bv, page) =
+        parse_bili_video_ref(bvid).ok_or_else(|| anyhow!("无效的 B 站视频 BV 号"))?;
     let url = format!("https://api.bilibili.com/x/web-interface/view?bvid={clean_bv}");
     let resp = bili_get_json(&url).await?;
     let code = resp["code"].as_i64().unwrap_or(-1);
@@ -946,14 +1023,27 @@ pub async fn fetch_single_video(state: &SipState, bvid: &str) -> Result<Episode>
         return Err(anyhow!("无法读取 B 站视频 {clean_bv}：{msg}"));
     }
     let data = &resp["data"];
-    let title = data["title"].as_str().unwrap_or(&clean_bv).trim().to_string();
+    let page_data = bili_page(data, page)?;
+    let base_title = data["title"].as_str().unwrap_or(&clean_bv).trim().to_string();
+    let title = if page > 1 {
+        match page_data
+            .and_then(|p| p["part"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(part) => format!("{base_title} · {part}"),
+            None => format!("{base_title}（P{page}）"),
+        }
+    } else {
+        base_title
+    };
     let desc = data["desc"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let pub_ms = data["pubdate"].as_i64().map(|s| s * 1000);
-    let dur_sec = data["duration"].as_i64();
+    let dur_sec = bili_page_duration(data, page).map(|d| d as i64);
     let thumb = data["pic"]
         .as_str()
         .and_then(|u| proxy_bili_image(state, u));
@@ -967,7 +1057,12 @@ pub async fn fetch_single_video(state: &SipState, bvid: &str) -> Result<Episode>
         .and_then(|u| proxy_bili_image(state, u));
     let owner_mid = data["owner"]["mid"].as_i64().map(|n| n.to_string());
 
-    let guid = format!("bilibili:{clean_bv}");
+    // P1 沿用原编号，保留已有订阅和字幕。
+    let guid = if page > 1 {
+        format!("bilibili:{clean_bv}:p{page}")
+    } else {
+        format!("bilibili:{clean_bv}")
+    };
     {
         let conn = state.subcast.db.lock();
         if let Ok(Some(existing)) = db::find_subscribed_episode_by_guid(&conn, &guid) {
@@ -984,8 +1079,8 @@ pub async fn fetch_single_video(state: &SipState, bvid: &str) -> Result<Episode>
         published: pub_ms,
         duration: dur_sec.map(|s| s as f64),
         audio_url: None,
-        video_id: Some(make_bili_video_id(&clean_bv)),
-        link: Some(video_web_url(&clean_bv)),
+        video_id: Some(make_bili_video_id(&clean_bv, page)),
+        link: Some(video_web_url(&clean_bv, page)),
         cover: thumb.or(owner_face),
         notes: desc,
         transcript_url: None,
@@ -1011,10 +1106,19 @@ pub async fn fetch_single_video(state: &SipState, bvid: &str) -> Result<Episode>
     Ok(db::get_episode(&conn, &ep.id)?.unwrap_or(ep))
 }
 
+fn bili_ref_from_inputs(resolved: &str, raw_input: &str) -> Option<(String, u32)> {
+    let (bvid, page) = parse_bili_video_ref(resolved)?;
+    if page > 1 {
+        return Some((bvid, page));
+    }
+    // 短链只有短码。跳转丢失分 P 时，直接读取原链接的参数。
+    Some((bvid, query_page(raw_input)))
+}
+
 pub async fn preview_media_input(state: &SipState, raw_input: &str) -> Result<Value> {
     let resolved = resolve_short_url(raw_input).await;
-    if let Some(bvid) = parse_bilibili_bvid(&resolved) {
-        let ep = fetch_single_video(state, &bvid).await?;
+    if let Some((bvid, page)) = bili_ref_from_inputs(&resolved, raw_input) {
+        let ep = fetch_single_video(state, &make_bili_video_id(&bvid, page)).await?;
         let show_title = ep.show_title.clone().unwrap_or_else(|| "B 站视频".into());
         return Ok(json!({
             "kind": "single",
@@ -1024,7 +1128,7 @@ pub async fn preview_media_input(state: &SipState, raw_input: &str) -> Result<Va
                 "title": show_title,
                 "author": ep.show_title,
                 "cover": ep.cover.clone(),
-                "feedUrl": video_web_url(&bvid),
+                "feedUrl": video_web_url(&bvid, page),
                 "link": ep.link,
                 "description": ep.notes,
             },
@@ -1049,8 +1153,8 @@ pub async fn preview_media_input(state: &SipState, raw_input: &str) -> Result<Va
 
 pub async fn subscribe_media_input(state: &SipState, raw_input: &str) -> Result<Value> {
     let resolved = resolve_short_url(raw_input).await;
-    if let Some(bvid) = parse_bilibili_bvid(&resolved) {
-        let ep = fetch_single_video(state, &bvid).await?;
+    if let Some((bvid, page)) = bili_ref_from_inputs(&resolved, raw_input) {
+        let ep = fetch_single_video(state, &make_bili_video_id(&bvid, page)).await?;
         return Ok(json!({
             "show": Value::Null,
             "episode": ep,
@@ -1117,7 +1221,7 @@ pub async fn refresh_uploader_show(state: &SipState, show: &Show) -> Result<Show
 // ============================================================================
 // Video Playback Stream, Official/AI Subtitles & Audio Download for ASR
 // ============================================================================
-async fn fetch_video_cid_and_duration(bvid: &str) -> Result<(i64, Option<f64>)> {
+async fn fetch_video_cid_and_duration(bvid: &str, page: u32) -> Result<(i64, Option<f64>)> {
     let url = format!("https://api.bilibili.com/x/web-interface/view?bvid={bvid}");
     let resp = bili_get_json(&url).await?;
     let code = resp["code"].as_i64().unwrap_or(-1);
@@ -1125,11 +1229,9 @@ async fn fetch_video_cid_and_duration(bvid: &str) -> Result<(i64, Option<f64>)> 
         let msg = resp["message"].as_str().unwrap_or("获取视频信息失败");
         return Err(anyhow!("读取 B 站视频信息失败：{msg}"));
     }
-    let cid = resp["data"]["cid"]
-        .as_i64()
-        .or_else(|| resp["data"]["pages"][0]["cid"].as_i64())
-        .ok_or_else(|| anyhow!("未找到该 B 站视频的 cid"))?;
-    let dur = resp["data"]["duration"].as_f64();
+    let data = &resp["data"];
+    let cid = bili_page_cid(data, page)?;
+    let dur = bili_page_duration(data, page);
     Ok((cid, dur))
 }
 
@@ -1272,14 +1374,14 @@ async fn resolve_stream(state: &SipState, video_id: &str, limit: Option<u32>) ->
         Some(481..=720) => 64,
         _ => 80,
     };
-    let bvid = strip_bili_video_id(video_id)
+    let (bvid, page) = parse_bili_video_ref(video_id)
         .ok_or_else(|| anyhow!("无效的 B 站视频 ID：{video_id}"))?;
-    let (cid, duration) = fetch_video_cid_and_duration(bvid).await?;
+    let (cid, duration) = fetch_video_cid_and_duration(&bvid, page).await?;
 
     // Try progressive HTML5 MP4 (720p/1080p) first, then standard PC durl (which also returns backup_url UPOS mirrors).
     // Probe candidates in UPOS-first order so dead provincial edge/PCDN nodes never get handed to the player.
-    let mut raw_url: Option<String> = None;
-    let mut first_fallback: Option<String> = None;
+    let mut raw_url = None;
+    let mut first_fallback = None;
     for params in [
         vec![
             ("bvid", bvid.to_string()),
@@ -1296,30 +1398,33 @@ async fn resolve_stream(state: &SipState, video_id: &str, limit: Option<u32>) ->
             ("fnval", "1".into()),
         ],
     ] {
-        if let Ok(resp) = bili_wbi_get("https://api.bilibili.com/x/player/wbi/playurl", &params).await {
-            if resp["code"].as_i64() == Some(0) {
-                if limit.is_some() && resp["data"]["quality"].as_i64().is_some_and(|qn| qn > quality) {
-                    continue;
-                }
-                let raw_candidates = collect_durl_urls(&resp["data"]["durl"][0]);
-                let ordered = build_ordered_cdn_candidates(&raw_candidates);
-                if first_fallback.is_none() {
-                    first_fallback = ordered.first().cloned();
-                }
-                for cand in ordered.iter().take(5) {
-                    if probe_bili_media_url(cand).await {
-                        raw_url = Some(cand.clone());
-                        break;
-                    }
-                }
-                if raw_url.is_some() {
-                    break;
-                }
+        let Ok(resp) = bili_wbi_get(playback::PLAY_URL, &params).await else {
+            continue;
+        };
+        let data = &resp["data"];
+        if resp["code"].as_i64() != Some(0)
+            || (limit.is_some() && data["quality"].as_i64().is_some_and(|qn| qn > quality))
+        {
+            continue;
+        }
+        let ordered = build_ordered_cdn_candidates(&collect_durl_urls(&data["durl"][0]));
+        if first_fallback.is_none() {
+            first_fallback = ordered.first().map(|url| {
+                (url.clone(), playback::Track::new(params.clone(), data))
+            });
+        }
+        for cand in ordered.into_iter().take(5) {
+            if probe_bili_media_url(&cand).await {
+                raw_url = Some((cand, playback::Track::new(params, data)));
+                break;
             }
+        }
+        if raw_url.is_some() {
+            break;
         }
     }
 
-    let raw = raw_url.or(first_fallback).ok_or_else(|| {
+    let (raw, track) = raw_url.or(first_fallback).ok_or_else(|| {
         anyhow!(
             "未能解析该 B 站视频播放流{}",
             if !wk_cookies::bilibili_signed_in() {
@@ -1329,9 +1434,12 @@ async fn resolve_stream(state: &SipState, video_id: &str, limit: Option<u32>) ->
             }
         )
     })?;
+    if limit.is_none() {
+        playback::register(&raw, track);
+    }
     let proxied = state
         .book_server
-        .proxy_media_url(&raw, &format!("{bvid}.mp4"));
+        .proxy_media_url(&raw, &format!("{bvid}-p{page}.mp4"));
 
     Ok(json!({
         "url": proxied,
@@ -1342,43 +1450,69 @@ async fn resolve_stream(state: &SipState, video_id: &str, limit: Option<u32>) ->
     }))
 }
 
-pub async fn fetch_subtitle_transcript(
-    state: &SipState,
-    episode_id: &str,
-    video_id: &str,
-) -> Result<Option<Transcript>> {
-    let bvid = strip_bili_video_id(video_id)
-        .ok_or_else(|| anyhow!("无效的 B 站视频 ID：{video_id}"))?;
-    let (cid, _) = fetch_video_cid_and_duration(bvid).await?;
-    let resp = bili_wbi_get(
-        "https://api.bilibili.com/x/player/wbi/v2",
-        &[("bvid", bvid.to_string()), ("cid", cid.to_string())],
-    )
-    .await?;
-    if resp["code"].as_i64() != Some(0) {
-        return Ok(None);
-    }
-    let subtitles = resp["data"]["subtitle"]["subtitles"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    if subtitles.is_empty() {
-        return Ok(None);
-    }
-
-    // Prefer manual zh-CN -> ai-zh -> en -> first available
-    let pick = subtitles
+pub(crate) fn select_subtitle_track(subtitles: &[Value]) -> Option<&Value> {
+    subtitles
         .iter()
         .find(|s| matches!(s["lan"].as_str(), Some("zh-CN" | "zh-Hans")))
         .or_else(|| subtitles.iter().find(|s| s["lan"].as_str() == Some("ai-zh")))
+        .or_else(|| {
+            subtitles.iter().find(|s| {
+                s["lan"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("zh") && !l.starts_with("ai-"))
+            })
+        })
         .or_else(|| {
             subtitles
                 .iter()
                 .find(|s| s["lan"].as_str().is_some_and(|l| l.starts_with("zh")))
         })
-        .or_else(|| subtitles.first());
+        .or_else(|| {
+            subtitles
+                .iter()
+                .find(|s| s["lan"].as_str().is_some_and(|l| !l.starts_with("ai-")))
+        })
+        .or_else(|| subtitles.first())
+}
 
-    let Some(track) = pick else {
+pub async fn fetch_subtitle_transcript(
+    state: &SipState,
+    episode_id: &str,
+    video_id: &str,
+) -> Result<Option<Transcript>> {
+    let (bvid, page) = parse_bili_video_ref(video_id)
+        .ok_or_else(|| anyhow!("无效的 B 站视频 ID：{video_id}"))?;
+    let (cid, _) = fetch_video_cid_and_duration(&bvid, page).await?;
+    let mut subtitles: Vec<Value> = Vec::new();
+    if let Ok(resp) = bili_wbi_get(
+        "https://api.bilibili.com/x/player/wbi/v2",
+        &[("bvid", bvid.clone()), ("cid", cid.to_string())],
+    )
+    .await
+    {
+        if resp["code"].as_i64() == Some(0) {
+            subtitles = resp["data"]["subtitle"]["subtitles"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+        }
+    }
+    if subtitles.is_empty() {
+        let fallback_url = format!("https://api.bilibili.com/x/player/v2?bvid={bvid}&cid={cid}");
+        if let Ok(resp) = bili_get_json(&fallback_url).await {
+            if resp["code"].as_i64() == Some(0) {
+                subtitles = resp["data"]["subtitle"]["subtitles"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
+    }
+    if subtitles.is_empty() {
+        return Ok(None);
+    }
+
+    let Some(track) = select_subtitle_track(&subtitles) else {
         return Ok(None);
     };
     let sub_url = normalize_https(track["subtitle_url"].as_str().unwrap_or(""));
@@ -1436,15 +1570,15 @@ pub async fn fetch_subtitle_transcript(
 
 /// Downloads Bilibili audio (DASH m4a preferred, MP4 fallback) to a local file so SubCast/Cohere ASR can transcribe it.
 pub async fn download_audio_for_asr(video_id: &str, dest: &Path) -> Result<()> {
-    let bvid = strip_bili_video_id(video_id)
+    let (bvid, page) = parse_bili_video_ref(video_id)
         .ok_or_else(|| anyhow!("无效的 B 站视频 ID：{video_id}"))?;
-    let (cid, _) = fetch_video_cid_and_duration(bvid).await?;
+    let (cid, _) = fetch_video_cid_and_duration(&bvid, page).await?;
 
     let mut raw_candidates: Vec<String> = Vec::new();
     if let Ok(resp) = bili_wbi_get(
         "https://api.bilibili.com/x/player/wbi/playurl",
         &[
-            ("bvid", bvid.to_string()),
+            ("bvid", bvid.clone()),
             ("cid", cid.to_string()),
             ("qn", "64".into()),
             ("fnval", "16".into()),
@@ -1576,6 +1710,60 @@ mod tests {
     }
 
     #[test]
+    fn short_link_keeps_page_without_a_bv_in_the_input() {
+        let resolved = "https://www.bilibili.com/video/BV1sjk9zJEpN";
+        let short = "https://b23.tv/abc?share_source=copy&p=3";
+        assert_eq!(bili_ref_from_inputs(resolved, short).unwrap().1, 3);
+        assert_eq!(bili_ref_from_inputs(&format!("{resolved}?p=2"), short).unwrap().1, 2);
+        assert_eq!(bili_ref_from_inputs(resolved, "https://b23.tv/abc").unwrap().1, 1);
+    }
+
+    #[test]
+    fn parses_bili_page_refs_and_ids() {
+        assert_eq!(
+            parse_bili_video_ref("https://www.bilibili.com/video/BV1sjk9zJEpN?p=2&vd_source=x"),
+            Some(("BV1sjk9zJEpN".into(), 2))
+        );
+        assert_eq!(
+            parse_bili_video_ref("bili:BV1sjk9zJEpN:p2"),
+            Some(("BV1sjk9zJEpN".into(), 2))
+        );
+        assert_eq!(
+            parse_bili_video_ref("bili:BV1sjk9zJEpN"),
+            Some(("BV1sjk9zJEpN".into(), 1))
+        );
+        assert_eq!(make_bili_video_id("BV1sjk9zJEpN", 2), "bili:BV1sjk9zJEpN:p2");
+        assert_eq!(make_bili_video_id("BV1sjk9zJEpN", 1), "bili:BV1sjk9zJEpN");
+        assert_eq!(strip_bili_video_id("bili:BV1sjk9zJEpN:p2"), Some("BV1sjk9zJEpN"));
+        assert_eq!(
+            video_web_url("BV1sjk9zJEpN", 2),
+            "https://www.bilibili.com/video/BV1sjk9zJEpN?p=2"
+        );
+        assert_eq!(video_web_url("BV1sjk9zJEpN", 1), "https://www.bilibili.com/video/BV1sjk9zJEpN");
+    }
+
+    #[test]
+    fn selects_cid_and_duration_for_requested_page() {
+        let data = serde_json::json!({
+            "cid": 44262295185_i64,
+            "duration": 300,
+            "pages": [
+                { "cid": 44262295185_i64, "page": 1, "part": "双语原声", "duration": 120 },
+                { "cid": 44262361679_i64, "page": 2, "part": "中文配音", "duration": 180 }
+            ]
+        });
+        assert_eq!(bili_page_cid(&data, 1).unwrap(), 44262295185);
+        assert_eq!(bili_page_cid(&data, 2).unwrap(), 44262361679);
+        assert_eq!(bili_page_duration(&data, 1), Some(120.0));
+        assert_eq!(bili_page_duration(&data, 2), Some(180.0));
+        assert!(bili_page_cid(&data, 3).is_err());
+        assert_eq!(
+            bili_page(&data, 2).unwrap().and_then(|p| p["part"].as_str()),
+            Some("中文配音")
+        );
+    }
+
+    #[test]
     fn orders_upos_mirrors_before_edge_and_synthesizes_upos_for_edge_only() {
         let edge = "https://cn-jsnt-ct-01-07.bilivideo.com/upgcxcode/70/49/44500124970/44500124970-1-160.mp4?e=abc".to_string();
         let upos = "https://upos-sz-estgcos.bilivideo.com/upgcxcode/70/49/44500124970/44500124970-1-160.mp4?e=abc".to_string();
@@ -1588,5 +1776,31 @@ mod tests {
         let edge_only = build_ordered_cdn_candidates(&[edge.clone()]);
         assert!(edge_only[0].starts_with("https://upos-sz-mirrorali.bilivideo.com/upgcxcode/"));
         assert_eq!(edge_only.last().unwrap(), &edge);
+    }
+
+    #[test]
+    fn selects_bilibili_subtitle_track_by_priority() {
+        let manual_zh = json!({ "lan": "zh-CN" });
+        let ai_zh = json!({ "lan": "ai-zh" });
+        let manual_en = json!({ "lan": "en-US" });
+        let ai_en = json!({ "lan": "ai-en" });
+
+        let all = vec![ai_en.clone(), manual_en.clone(), ai_zh.clone(), manual_zh.clone()];
+        assert_eq!(select_subtitle_track(&all).unwrap()["lan"], "zh-CN");
+
+        let no_manual_zh = vec![ai_en.clone(), manual_en.clone(), ai_zh.clone()];
+        assert_eq!(select_subtitle_track(&no_manual_zh).unwrap()["lan"], "ai-zh");
+
+        let manual_zh_hant = json!({ "lan": "zh-Hant" });
+        let zh_hant_vs_ai = vec![ai_en.clone(), json!({ "lan": "ai-zh-Hans" }), manual_zh_hant.clone()];
+        assert_eq!(select_subtitle_track(&zh_hant_vs_ai).unwrap()["lan"], "zh-Hant");
+
+        let en_only = vec![ai_en.clone(), manual_en.clone()];
+        assert_eq!(select_subtitle_track(&en_only).unwrap()["lan"], "en-US");
+
+        let ai_only = vec![ai_en.clone()];
+        assert_eq!(select_subtitle_track(&ai_only).unwrap()["lan"], "ai-en");
+
+        assert!(select_subtitle_track(&[]).is_none());
     }
 }

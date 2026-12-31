@@ -1,5 +1,5 @@
-//! [INPUT]: 引入媒体下载、离线缓存、转写与学习模块。
-//! [OUTPUT]: 向宿主公开跟读和语音输入共用的独占录音。向宿主公开媒体核心与 video_download 的逐轨进度。
+//! [INPUT]: timed_pages 解析播客官网时间稿。引入媒体下载、离线缓存、转写与学习模块。
+//! [OUTPUT]: 提供固定来源的 NeuTTS 下载和取消接口。提供本机朗读与安装状态。 Mac 版提供 M5 模型就绪检查。向宿主公开跟读和语音输入共用的独占录音。向宿主公开媒体核心、download 并发断点续传下载器与流式解码、tts_prosody 离线韵律与窗口拼接，以及 video_download 的逐轨进度。
 //! [POS]: subcast-core 的库入口。宿主共享同一份媒体实现。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 pub mod agents;
@@ -15,6 +15,7 @@ pub mod curated_video;
 pub mod cloud;
 pub mod ctx;
 pub mod db;
+pub mod download;
 pub mod dub;
 pub mod edge_tts;
 pub mod fastclip;
@@ -25,6 +26,11 @@ pub mod import;
 pub mod llm;
 pub mod mcp_targets;
 pub mod local_tts;
+pub mod mili_tts;
+pub mod neutts;
+pub mod neutts_download;
+#[cfg(target_os = "macos")]
+pub mod m5;
 pub mod microphone;
 pub mod model;
 pub mod net;
@@ -33,6 +39,8 @@ pub mod oauth;
 pub mod offline;
 pub mod ops;
 pub mod picks;
+mod podcast_timeline;
+mod timed_pages;
 pub mod qiaomu;
 pub mod render;
 pub mod resolver;
@@ -44,6 +52,7 @@ pub mod subexport;
 pub mod sync;
 pub mod transcript;
 pub mod translate;
+pub mod tts_prosody;
 pub mod vad;
 pub mod video_download;
 pub mod videoclip;

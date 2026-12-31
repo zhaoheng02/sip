@@ -1,5 +1,5 @@
 //! [INPUT]: 内置配置和已保存的偏好。
-//! [OUTPUT]: 解析语音、模型与插图默认风格，向桌面端和命令行提供一致的设置。
+//! [OUTPUT]: NeuTTS 就绪时为未选引擎的用户设置 Wei。锁定本机协议。 自定义模型支持两种协议。朗读保留 DeepSeek 密钥选择。解析语音、模型与插图默认风格，向桌面端和命令行提供一致的设置。
 //! [POS]: 读取与写回配置。图像生成由调用方发起。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{agents, cloud, ctx::CoreCtx, llm, ops, speech};
@@ -81,7 +81,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
     ProviderPreset { id: "ollama", name: "Ollama", group: "local", protocol: "openai", base_url: "http://127.0.0.1:11434/v1", model: "qwen3.5", needs_key: false, models: &["qwen3.5", "gemma4", "gpt-oss:20b"] },
     ProviderPreset { id: "lmstudio", name: "LM Studio", group: "local", protocol: "openai", base_url: "http://127.0.0.1:1234/v1", model: "", needs_key: false, models: &[] },
     ProviderPreset { id: "magpie", name: "Magpie", group: "local", protocol: "openai", base_url: "http://127.0.0.1:3425/v1", model: "", needs_key: false, models: &[] },
-    ProviderPreset { id: "custom", name: "其他（OpenAI 兼容）", group: "provider", protocol: "openai", base_url: "", model: "", needs_key: true, models: &[] },
+    ProviderPreset { id: "custom", name: "自定义（OpenAI / Anthropic）", group: "provider", protocol: "openai", base_url: "", model: "", needs_key: true, models: &[] },
 ];
 
 pub const ASR_PRESETS: &[AsrServicePreset] = &[
@@ -106,7 +106,7 @@ pub const TTS_PRESETS: &[TtsServicePreset] = &[
     TtsServicePreset { id: "edge", name: "Edge 在线语音", group: "cloud", protocol: "edge", base_url: "", model: "", voice: "zh-CN-YunxiNeural", resource: None, needs_key: false },
     TtsServicePreset { id: "siliconflow", name: "硅基流动", group: "cloud", protocol: "openai", base_url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/CosyVoice2-0.5B", voice: "anna", resource: None, needs_key: true },
     TtsServicePreset { id: "minimax", name: "MiniMax", group: "cloud", protocol: "minimax", base_url: "https://api.minimaxi.com/v1", model: "speech-02-hd", voice: "male-qn-qingse", resource: None, needs_key: true },
-    TtsServicePreset { id: "elevenlabs", name: "ElevenLabs", group: "cloud", protocol: "elevenlabs", base_url: "https://api.elevenlabs.io/v1", model: "eleven_multilingual_v2", voice: "JBFqnCBsd6RMkjVDRZzb", resource: None, needs_key: true },
+    TtsServicePreset { id: "elevenlabs", name: "ElevenLabs", group: "cloud", protocol: "elevenlabs", base_url: "https://api.elevenlabs.io/v1", model: "eleven_multilingual_v2", voice: "6WwXjDDEMyNmFG95zycZ", resource: None, needs_key: true },
     TtsServicePreset { id: "custom", name: "其他（OpenAI 兼容）", group: "cloud", protocol: "openai", base_url: "http://127.0.0.1:8880/v1", model: "tts-1", voice: "alloy", resource: None, needs_key: false },
 ];
 // i18n-ignore-end
@@ -186,6 +186,7 @@ pub fn defaults_json() -> Value {
         ("youtubePromo", true.into()),
         ("translateShowNames", false.into()),
         ("autoUpdate", true.into()),
+        ("ytdlpAutoUpdate", true.into()),
         ("homeBannerHidden", false.into()),
         ("sideCurated", true.into()),
         ("learnOn", false.into()),
@@ -242,6 +243,26 @@ pub fn load_effective(ctx: &CoreCtx) -> Result<Value> {
     let stored = ops::get_settings(ctx)?;
     if !stored.is_null() {
         merge_json(&mut base, &stored);
+    }
+    // 只在没有明确选择时优先本机模型。同步数据不能重写本机协议。
+    let engine = stored["ttsEngine"].as_str().unwrap_or("").trim();
+    if !base["ttsServices"].is_object() { base["ttsServices"] = json!({}); }
+    let voice = match stored["ttsServices"]["neutts"]["voice"].as_str() {
+        Some(v @ ("mei" | "hao")) => v,
+        _ => "wei",
+    };
+    base["ttsServices"]["neutts"] = json!({
+        "protocol":"neutts","model":"mini1-tn1","voice":voice,"needsKey":false
+    });
+    if engine.is_empty() || engine == "neutts" {
+        if crate::neutts::available(&ctx.data) {
+            base["ttsEngine"] = json!("neutts");
+            base["ttsVoice"] = json!(voice);
+        } else if engine == "neutts" || crate::neutts::supported() {
+            // 运行库已安装但尚未导入数据时，保留本机朗读路径。
+            base["ttsEngine"] = json!("system");
+            base["ttsVoice"] = json!("");
+        }
     }
     Ok(base)
 }
@@ -751,12 +772,27 @@ pub fn resolve_tts_request(
         text: text.to_string(),
         rate: Some(rate),
         needs_key: svc["needsKey"].as_bool(),
+        deepseek_key_source: if engine == "deepseek" {
+            speech::key_source(&s, engine, "deepseek", svc["useSharedKey"] == true)
+        } else { None },
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_anthropic_protocol_round_trip() {
+        let mut s = defaults_json();
+        s["providers"]["custom"] = json!({"model":"my-model","baseUrl":"https://relay.example/v1"});
+        for protocol in ["openai", "anthropic", "openai"] {
+            let provider = resolve_id_from_settings(&s, "custom", None, None).unwrap().provider;
+            assert_eq!(provider.protocol, protocol);
+            assert_eq!(provider.model, "my-model");
+            s["providers"]["custom"]["protocol"] = json!(if protocol == "openai" { "anthropic" } else { "openai" });
+        }
+    }
 
     #[test]
     fn get_and_set_path_preserves_unknown_fields() {

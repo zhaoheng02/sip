@@ -1,6 +1,6 @@
 /**
  * [INPUT]: RssDb 的 SQLite 连接。简报提供本期文章 ID 和换篇前的缓存。
- * [OUTPUT]: 先排除预览和退订源，再按统一发布时间取候选。取消收藏后不再使用旧收藏事件。批量读取缺译卡片的标题与有限正文。仅在原期未变时回填译文。 按 ID 读取和原子写入已读状态。换篇时校验原版并同时记录偏好。
+ * [OUTPUT]: 先排除预览和退订源，再按统一发布时间取候选。取消收藏后不再使用旧收藏事件。批量读取缺译卡片的标题与有限正文。仅在原期未变或目标译文键尚未建立时回填译文。 按 ID 读取和原子写入已读状态。换篇时校验原版并同时记录偏好。
  * [POS]: 简报包含未入库的公共通讯。直接查 read_state，避免受文章列表分页影响。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -145,10 +145,19 @@ impl RssDb {
         original: &str,
         translated: &str,
     ) -> Result<bool> {
-        Ok(self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE kv_settings SET value=?3 WHERE key=?1 AND value=?2",
             params![key, original, translated],
-        )? == 1)
+        )?;
+        if updated == 1 {
+            return Ok(true);
+        }
+        // First Traditional Chinese fallback from the Simplified cache has no target key yet.
+        let inserted = self.conn.execute(
+            "INSERT INTO kv_settings(key,value) SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM kv_settings WHERE key=?1)",
+            params![key, translated],
+        )?;
+        Ok(inserted == 1)
     }
 
     pub(crate) fn briefing_read_ids(&self, ids: &[&str]) -> Result<HashSet<String>> {

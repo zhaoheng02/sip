@@ -57,10 +57,20 @@ async fn cached_source(data: &Path, episode_id: &str, url: &str) -> Result<PathB
     if let Some(saved) = crate::offline::cached(data, episode_id) { return Ok(saved.path.into()); }
     let temp = crate::offline::cache_dir(data).join(format!(".clip-{}.{}", uuid::Uuid::new_v4(), crate::offline::audio_ext(url)));
     let result = async {
-        crate::asr::download(url, &temp, &AtomicBool::new(false), |_, _| {}).await?;
+        // Callers only reach `cached_source` after Range probing already returned `RangeUnavailable`,
+        // so skip the redundant `Range: bytes=0-0` probe and download straight through.
+        let opts = crate::download::DownloadOptions {
+            keep_partial_on_interrupt: false,
+            skip_range_probe: true,
+            ..Default::default()
+        };
+        crate::download::download_file(url, &temp, &AtomicBool::new(false), opts, |_, _| {}).await?;
         crate::offline::keep_cached(data, episode_id, &temp).map(|s| PathBuf::from(s.path))
     }.await;
     let _ = tokio::fs::remove_file(&temp).await;
+    let (side_part, side_meta) = crate::download::sidecar_paths(&temp);
+    let _ = tokio::fs::remove_file(&side_part).await;
+    let _ = tokio::fs::remove_file(&side_meta).await;
     let _ = tokio::fs::remove_file(temp.with_extension("part")).await;
     result
 }

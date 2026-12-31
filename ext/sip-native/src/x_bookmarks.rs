@@ -247,6 +247,8 @@ pub fn ensure_x_tables_conn(conn: &rusqlite::Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_x_meta_account_sync ON x_bookmarks_meta(account_handle, synced_at DESC);
         CREATE INDEX IF NOT EXISTS idx_x_meta_folder ON x_bookmarks_meta(folder_name);
+        CREATE INDEX IF NOT EXISTS idx_x_meta_article_id ON x_bookmarks_meta(article_id);
+        CREATE INDEX IF NOT EXISTS idx_x_meta_bookmarked ON x_bookmarks_meta(bookmarked_at DESC, synced_at DESC);
 
         CREATE TABLE IF NOT EXISTS x_bookmark_tombstones (
             tweet_id TEXT PRIMARY KEY,
@@ -911,14 +913,22 @@ pub fn ingest_bookmarks(
     source_channel: &str,
     account_hint: Option<&str>,
 ) -> Result<Value> {
-    ensure_x_tables(state)?;
+    let mut db = state.rss_db.lock();
+    ingest_bookmarks_db(&mut db, items, source_channel, account_hint)
+}
+
+pub(crate) fn ingest_bookmarks_db(
+    db: &mut crate::rss_db::RssDb,
+    items: &[XBookmarkInput],
+    source_channel: &str,
+    account_hint: Option<&str>,
+) -> Result<Value> {
+    ensure_x_tables_conn(db.conn())?;
     let now = chrono::Utc::now().timestamp_millis();
     let default_account = account_hint
         .map(normalize_handle)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default".to_string());
-
-    let mut db = state.rss_db.lock();
 
     // Load tombstones set
     let tombstones: HashSet<String> = {
@@ -929,29 +939,56 @@ pub fn ingest_bookmarks(
         rows.filter_map(|r| r.ok()).collect()
     };
 
-    // Load existing partial flags so full payload upgrades partial DOM snapshot
-    let existing_meta: HashMap<String, (bool, Option<String>)> = {
+    // Load existing partial flags, folder names, and bookmark order timestamps
+    let existing_meta: HashMap<String, (bool, Option<String>, i64)> = {
         let mut stmt = db
             .conn()
-            .prepare("SELECT tweet_id, is_partial, folder_name FROM x_bookmarks_meta")?;
+            .prepare("SELECT tweet_id, is_partial, folder_name, bookmarked_at FROM x_bookmarks_meta")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i32>(1)? != 0,
                 r.get::<_, Option<String>>(2)?,
+                r.get::<_, i64>(3)?,
             ))
         })?;
         rows.filter_map(|r| r.ok())
-            .map(|(id, p, f)| (id, (p, f)))
+            .map(|(id, p, f, ts)| (id, (p, f, ts)))
             .collect()
     };
+    let max_existing_ts: i64 = existing_meta.values().map(|(_, _, ts)| *ts).max().unwrap_or(0);
+
+    let mut seen_for_count: HashSet<String> = HashSet::new();
+    let synthetic_count: i64 = items
+        .iter()
+        .filter(|raw| {
+            let tid = raw.tweet_id.trim();
+            !tid.is_empty()
+                && !tombstones.contains(tid)
+                && seen_for_count.insert(tid.to_string())
+                && raw.bookmarked_at <= 0
+        })
+        .count() as i64;
+    let base_ts = now.max(max_existing_ts.saturating_add(synthetic_count.max(1)));
+    let mut synthetic_idx: i64 = 0;
 
     let mut imported = 0usize;
     let mut updated = 0usize;
     let mut skipped_tombstone = 0usize;
     let mut skipped_existing = 0usize;
+    let mut seen_in_batch: HashSet<String> = HashSet::new();
     let mut articles_to_upsert: Vec<RssArticle> = Vec::new();
     let mut labels_to_apply: Vec<(String, Vec<String>, i32)> = Vec::new();
+    let mut meta_to_upsert: Vec<(
+        XBookmarkInput,
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+    )> = Vec::new();
+    let mut existing_order_updates: Vec<(String, String, i64, i64, Option<String>)> = Vec::new();
     let mut touched_accounts: HashSet<String> = HashSet::new();
 
     for raw in items {
@@ -961,6 +998,9 @@ pub fn ingest_bookmarks(
         }
         if tombstones.contains(&tweet_id) {
             skipped_tombstone += 1;
+            continue;
+        }
+        if !seen_in_batch.insert(tweet_id.clone()) {
             continue;
         }
 
@@ -986,14 +1026,15 @@ pub fn ingest_bookmarks(
             item.published_ts = parse_timestamp_ms(item.created_at.as_deref());
         }
         if item.bookmarked_at <= 0 {
-            item.bookmarked_at = now;
+            item.bookmarked_at = base_ts - synthetic_idx;
+            synthetic_idx += 1;
         }
 
         let prev = existing_meta.get(&tweet_id);
         let is_new = prev.is_none();
         let should_upgrade = match prev {
             None => true,
-            Some((was_partial, old_folder)) => {
+            Some((was_partial, old_folder, _)) => {
                 (*was_partial && !item.is_partial)
                     || (old_folder.as_deref() != item.folder_name.as_deref()
                         && item.folder_name.as_deref().is_some_and(|s| !s.trim().is_empty()))
@@ -1003,6 +1044,13 @@ pub fn ingest_bookmarks(
         touched_accounts.insert(item.account_handle.clone());
 
         if !should_upgrade {
+            existing_order_updates.push((
+                tweet_id.clone(),
+                article_id_for_tweet(&tweet_id),
+                item.bookmarked_at,
+                item.published_ts,
+                item.created_at.clone(),
+            ));
             skipped_existing += 1;
             continue;
         }
@@ -1054,12 +1102,10 @@ pub fn ingest_bookmarks(
             labels.push("视频".to_string());
         }
 
-        let sort_ts = if item.bookmarked_at > 0 {
-            item.bookmarked_at
-        } else if item.published_ts > 0 {
+        let display_ts = if item.published_ts > 0 {
             item.published_ts
         } else {
-            now
+            item.bookmarked_at
         };
 
         articles_to_upsert.push(RssArticle {
@@ -1075,7 +1121,7 @@ pub fn ingest_bookmarks(
             audio_url: None,
             video_url: first_video,
             published: item.created_at.clone(),
-            published_ts: sort_ts,
+            published_ts: display_ts,
             content_html: Some(html),
             rewrite_title: None,
             rewrite_body: None,
@@ -1118,7 +1164,63 @@ pub fn ingest_bookmarks(
             .as_ref()
             .and_then(|m| serde_json::to_string(m).ok());
 
-        db.conn().execute(
+        meta_to_upsert.push((
+            item,
+            article_id,
+            media_json,
+            quoted_json,
+            external_urls_json,
+            article_json,
+            metrics_json,
+        ));
+
+        if is_new {
+            imported += 1;
+        } else {
+            updated += 1;
+        }
+    }
+
+    if touched_accounts.is_empty() {
+        touched_accounts.insert(default_account);
+    }
+
+    let tx = db.conn_mut().transaction()?;
+    if !articles_to_upsert.is_empty() {
+        crate::rss_db::RssDb::upsert_articles_in(&tx, &articles_to_upsert)?;
+        for (aid, labels, mins) in &labels_to_apply {
+            let existing_labels: Vec<String> = tx
+                .query_row(
+                    "SELECT labels_json FROM article_meta WHERE article_id = ?1",
+                    params![aid],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            let mut merged = existing_labels;
+            for l in labels {
+                if !merged.contains(l) {
+                    merged.push(l.clone());
+                }
+            }
+            let labels_json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".into());
+            tx.execute(
+                "INSERT INTO article_meta(article_id, labels_json, triage_status, reading_minutes, updated_at)
+                 VALUES(?1, ?2, 'inbox', ?3, ?4)
+                 ON CONFLICT(article_id) DO UPDATE SET
+                   labels_json = excluded.labels_json,
+                   reading_minutes = CASE WHEN excluded.reading_minutes > 0 THEN excluded.reading_minutes ELSE article_meta.reading_minutes END,
+                   updated_at = excluded.updated_at",
+                params![aid, labels_json, mins, now],
+            )?;
+        }
+    }
+
+    for (item, article_id, media_json, quoted_json, external_urls_json, article_json, metrics_json) in
+        &meta_to_upsert
+    {
+        tx.execute(
             "INSERT INTO x_bookmarks_meta(
                 tweet_id, article_id, account_handle, author_handle, author_name, author_avatar,
                 folder_id, folder_name, media_json, quoted_json, external_urls_json,
@@ -1138,6 +1240,7 @@ pub fn ingest_bookmarks(
                 metrics_json = COALESCE(excluded.metrics_json, x_bookmarks_meta.metrics_json),
                 is_partial = CASE WHEN excluded.is_partial = 0 THEN 0 ELSE x_bookmarks_meta.is_partial END,
                 source_channel = excluded.source_channel,
+                bookmarked_at = excluded.bookmarked_at,
                 synced_at = excluded.synced_at",
             params![
                 item.tweet_id,
@@ -1159,59 +1262,31 @@ pub fn ingest_bookmarks(
                 now
             ],
         )?;
-
-        if is_new {
-            imported += 1;
-        } else {
-            updated += 1;
-        }
     }
 
-    if !articles_to_upsert.is_empty() {
-        db.upsert_articles(&articles_to_upsert)?;
-        for (aid, labels, mins) in &labels_to_apply {
-            let existing_labels: Vec<String> = db
-                .conn()
-                .query_row(
-                    "SELECT labels_json FROM article_meta WHERE article_id = ?1",
-                    params![aid],
-                    |r| r.get::<_, String>(0),
-                )
-                .ok()
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .unwrap_or_default();
-            let mut merged = existing_labels;
-            for l in labels {
-                if !merged.contains(l) {
-                    merged.push(l.clone());
-                }
-            }
-            let labels_json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".into());
-            db.conn().execute(
-                "INSERT INTO article_meta(article_id, labels_json, triage_status, reading_minutes, updated_at)
-                 VALUES(?1, ?2, 'inbox', ?3, ?4)
-                 ON CONFLICT(article_id) DO UPDATE SET
-                   labels_json = excluded.labels_json,
-                   reading_minutes = CASE WHEN excluded.reading_minutes > 0 THEN excluded.reading_minutes ELSE article_meta.reading_minutes END,
-                   updated_at = excluded.updated_at",
-                params![aid, labels_json, mins, now],
+    for (tid, aid, bm_at, pub_ts, created_at) in &existing_order_updates {
+        tx.execute(
+            "UPDATE x_bookmarks_meta SET bookmarked_at = ?2, synced_at = ?3 WHERE tweet_id = ?1",
+            params![tid, bm_at, now],
+        )?;
+        if *pub_ts > 0 {
+            tx.execute(
+                "UPDATE articles SET published_ts = ?2, published = COALESCE(?3, published)
+                 WHERE id = ?1 AND published_ts != ?2",
+                params![aid, pub_ts, created_at],
             )?;
         }
     }
 
-    if touched_accounts.is_empty() {
-        touched_accounts.insert(default_account);
-    }
     for acc in touched_accounts {
-        let count: i64 = db
-            .conn()
+        let count: i64 = tx
             .query_row(
                 "SELECT COUNT(*) FROM x_bookmarks_meta WHERE account_handle = ?1",
                 params![acc],
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        db.conn().execute(
+        tx.execute(
             "INSERT INTO x_sync_accounts(account_handle, display_name, last_synced_at, last_source, total_synced, last_error)
              VALUES(?1, ?1, ?2, ?3, ?4, NULL)
              ON CONFLICT(account_handle) DO UPDATE SET
@@ -1222,6 +1297,8 @@ pub fn ingest_bookmarks(
             params![acc, now, source_channel, count],
         )?;
     }
+
+    tx.commit()?;
 
     let total: i64 = db
         .conn()
@@ -2242,5 +2319,101 @@ mod tests {
             serde_json::from_str(legacy.social_meta_json.as_deref().expect("hydrated")).unwrap();
         assert_eq!(hydrated.images.len(), 2);
         assert!(hydrated.images[0].contains("old1.jpg"));
+    }
+
+    fn make_bm(tid: &str, created_at: &str, bookmarked_at: i64) -> XBookmarkInput {
+        XBookmarkInput {
+            tweet_id: tid.to_string(),
+            account_handle: "vista8".to_string(),
+            author_name: "Author".to_string(),
+            author_handle: "author".to_string(),
+            text: format!("bookmark {tid}"),
+            created_at: Some(created_at.to_string()),
+            published_ts: parse_timestamp_ms(Some(created_at)),
+            bookmarked_at,
+            source_channel: "x_native".to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn list_x_ids(db: &crate::rss_db::RssDb, limit: i64, after_id: Option<&str>) -> Vec<String> {
+        db.list_articles_after(Some(X_ORIGIN), None, None, None, false, false, None, limit, 0, after_id)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.id)
+            .collect()
+    }
+
+    #[test]
+    fn preserves_bookmark_order_across_pages_self_heals_and_keeps_tweet_created_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::rss_db::RssDb::open(&dir.path().join("x_order.db")).unwrap();
+
+        let b0 = make_bm("b0", "2022-01-01T00:00:00Z", 0); // oldest tweet, newest bookmark
+        let b1 = make_bm("b1", "2026-12-01T00:00:00Z", 0);
+        let b2 = make_bm("b2", "2024-06-01T00:00:00Z", 0);
+        let b3 = make_bm("b3", "2025-03-01T00:00:00Z", 0);
+
+        // 1. Multi-item batch with varied created_at + cursor pagination
+        let r1 = ingest_bookmarks_db(&mut db, &[b0.clone(), b1.clone(), b2.clone(), b3.clone()], "x_native", Some("vista8")).unwrap();
+        assert_eq!(r1["imported"], 4);
+        assert_eq!(list_x_ids(&db, 10, None), vec!["x:b0", "x:b1", "x:b2", "x:b3"]);
+        let p1 = list_x_ids(&db, 2, None);
+        assert_eq!(p1, vec!["x:b0", "x:b1"]);
+        let p2 = list_x_ids(&db, 2, Some(&p1[1]));
+        assert_eq!(p2, vec!["x:b2", "x:b3"]);
+        // articles.published_ts holds real tweet created_at, not synthetic bookmark order
+        let art_b0 = db.get_article("x:b0").unwrap().unwrap();
+        assert_eq!(art_b0.published_ts, parse_timestamp_ms(Some("2022-01-01T00:00:00Z")));
+
+        // 2. Self-healing scrambled DB (page 1 timestamps > page 0 timestamps, fake published_ts)
+        let now = chrono::Utc::now().timestamp_millis();
+        for (idx, tid) in ["b0", "b1", "b2", "b3"].iter().enumerate() {
+            db.conn().execute(
+                "UPDATE x_bookmarks_meta SET bookmarked_at = ?2 WHERE tweet_id = ?1",
+                params![tid, now + (idx as i64) * 1000],
+            ).unwrap();
+            db.conn().execute(
+                "UPDATE articles SET published_ts = ?2 WHERE id = ?1",
+                params![format!("x:{tid}"), now + (idx as i64) * 1000],
+            ).unwrap();
+        }
+        assert_eq!(list_x_ids(&db, 10, None), vec!["x:b3", "x:b2", "x:b1", "x:b0"]);
+        let heal = ingest_bookmarks_db(&mut db, &[b0.clone(), b1.clone(), b2.clone(), b3.clone()], "x_native", Some("vista8")).unwrap();
+        assert_eq!(heal["skippedExisting"], 4);
+        assert_eq!(heal["updated"], 0);
+        assert_eq!(list_x_ids(&db, 10, None), vec!["x:b0", "x:b1", "x:b2", "x:b3"]);
+        assert_eq!(
+            db.get_article("x:b0").unwrap().unwrap().published_ts,
+            parse_timestamp_ms(Some("2022-01-01T00:00:00Z"))
+        );
+
+        // 3. Deeper sync (first [b0, b1], then [b0, b1, b2, b3])
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut db2 = crate::rss_db::RssDb::open(&dir2.path().join("x_deep.db")).unwrap();
+        ingest_bookmarks_db(&mut db2, &[b0.clone(), b1.clone()], "x_native", Some("vista8")).unwrap();
+        ingest_bookmarks_db(&mut db2, &[b0.clone(), b1.clone(), b2.clone(), b3.clone()], "x_native", Some("vista8")).unwrap();
+        assert_eq!(list_x_ids(&db2, 10, None), vec!["x:b0", "x:b1", "x:b2", "x:b3"]);
+
+        // 4. Incremental top sync in the same millisecond ([n0, b0, b1])
+        let n0 = make_bm("n0", "2023-05-01T00:00:00Z", 0);
+        ingest_bookmarks_db(&mut db2, &[n0.clone(), b0.clone(), b1.clone()], "x_native", Some("vista8")).unwrap();
+        assert_eq!(list_x_ids(&db2, 10, None), vec!["x:n0", "x:b0", "x:b1", "x:b2", "x:b3"]);
+
+        // 5. Re-bookmarking an older tweet ([b3, n0, b0]) moves b3 to the very top
+        ingest_bookmarks_db(&mut db2, &[b3.clone(), n0.clone(), b0.clone()], "x_native", Some("vista8")).unwrap();
+        assert_eq!(list_x_ids(&db2, 10, None), vec!["x:b3", "x:n0", "x:b0", "x:b1", "x:b2"]);
+
+        // 6. Explicit bookmarked_at > 0 values are preserved verbatim
+        let dir3 = tempfile::tempdir().unwrap();
+        let mut db3 = crate::rss_db::RssDb::open(&dir3.path().join("x_explicit.db")).unwrap();
+        let e1 = make_bm("e1", "2026-01-01T00:00:00Z", 1_700_000_000_100);
+        let e2 = make_bm("e2", "2025-01-01T00:00:00Z", 1_700_000_000_500);
+        ingest_bookmarks_db(&mut db3, &[e1, e2], "json_import", Some("vista8")).unwrap();
+        assert_eq!(list_x_ids(&db3, 10, None), vec!["x:e2", "x:e1"]);
+        let saved_e1: i64 = db3.conn().query_row("SELECT bookmarked_at FROM x_bookmarks_meta WHERE tweet_id = 'e1'", [], |r| r.get(0)).unwrap();
+        let saved_e2: i64 = db3.conn().query_row("SELECT bookmarked_at FROM x_bookmarks_meta WHERE tweet_id = 'e2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(saved_e1, 1_700_000_000_100);
+        assert_eq!(saved_e2, 1_700_000_000_500);
     }
 }

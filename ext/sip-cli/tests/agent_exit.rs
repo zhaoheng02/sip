@@ -1,6 +1,7 @@
-//! Exercise the actual CLI process with Sip's synthetic stdio peers.
-//! A warm connection belongs to a static pool. Normal Rust drops in main
-//! alone cannot reclaim its workspace at process exit.
+//! [INPUT]: 临时目录中的模拟代理与独立 CLI。
+//! [OUTPUT]: 验证正常退出时清理已预热的代理与工作目录。
+//! [POS]: 只在 Unix 上运行。让独立进程真实走完退出路径。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
 #![cfg(unix)]
 
 use serde_json::Value;

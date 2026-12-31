@@ -1,6 +1,6 @@
 /**
  * [INPUT]: EpisodeDetail 的字幕、翻译、时间校准和节目简介。
- * [OUTPUT]: 提供播放器时间、章节、搜索和漏译。统一字幕导出模式与可用句数。
+ * [OUTPUT]: 提供播放器时间、章节、搜索、漏译与当前节目生词高亮共享信号。统一字幕导出模式与可用句数。
  * [POS]: 两种字幕布局和播放器共享同一套时间规则。原始时间用于保存。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -18,6 +18,7 @@ export const shadowMode=signal(false);
 export const shadowTriggerSignal=signal<{idx:number;text:string;duration:number;nonce:number}|null>(null);
 export const playhead=signal(0);
 export const sleepUntil=signal(0);
+export const activeMediaWordHighlights=signal<Map<string,"vocab"|"difficult">>(new Map());
 export const upNext=signal<{id:string;title:string}[]>([]);
 export function enqueue(item:{id:string;title:string},first=false) {
   const rest=upNext().filter(e=>e.id!==item.id);
@@ -34,6 +35,111 @@ export function playbackTime(at:number,t?:Timing){
   }
   return Math.max(0,at+last.playStart-last.refStart+offset);
 }
+export function toContentTime(playSec:number,t?:Timing){
+  const pieces=t?.map?.pieces??[];
+  const offset=t?.offset??0;
+  const raw=playSec-offset;
+  const last=pieces[pieces.length-1];
+  if(!last)return Math.max(0,raw);
+  for(let i=0;i<pieces.length;i++){
+    const p=pieces[i];
+    const pEnd=p.playStart+(p.refEnd-p.refStart);
+    if(raw<pEnd)return Math.max(0,p.refStart+(i===0?raw-p.playStart:Math.max(0,raw-p.playStart)));
+  }
+  return Math.max(0,raw-(last.playStart-last.refStart));
+}
+function normalizePiece(refStart:number,refEnd:number,playStart:number):Piece{
+  const rs=Number.isFinite(refStart)?refStart:0;
+  const re=Math.max(rs+0.1,Number.isFinite(refEnd)?refEnd:rs+60);
+  if(playStart<0){
+    const shift=-playStart;
+    return {refStart:rs+shift,refEnd:Math.max(rs+shift+0.1,re),playStart:0};
+  }
+  return {refStart:Math.max(0,rs),refEnd:Math.max(Math.max(0,rs)+0.1,re),playStart};
+}
+export function effectiveOffset(t?:Timing,atRefSec?:number){
+  const base=t?.offset??0;
+  const pieces=t?.map?.pieces??[];
+  if(!pieces.length)return base;
+  if(atRefSec!==undefined){
+    for(const p of pieces){
+      if(atRefSec<p.refEnd)return (p.playStart-p.refStart)+base;
+    }
+    const last=pieces[pieces.length-1];
+    return (last.playStart-last.refStart)+base;
+  }
+  const first=pieces[0];
+  return (first.playStart-first.refStart)+base;
+}
+export function formatOffset(sec:number){
+  if(!Number.isFinite(sec)||Math.abs(sec)<0.05)return "0.0s";
+  const rounded=Math.round(sec*100)/100;
+  const sign=rounded>0?"+":"";
+  return `${sign}${rounded}s`;
+}
+export function anchorTimeMap(t:Timing|undefined,refStart:number,playSec:number,totalDuration:number):{method:"manual";pieces:Piece[]}{
+  const end=Math.max(refStart+60,Number.isFinite(totalDuration)&&totalDuration>0?totalDuration:refStart+600);
+  const existing=t?.map?.pieces??[];
+  const legacy=t?.offset??0;
+  const basePieces:Piece[]=existing.length
+    ? existing.map(p=>normalizePiece(p.refStart,p.refEnd,p.playStart+legacy))
+    : (Math.abs(legacy)>=0.05?[normalizePiece(0,end,legacy)]:[]);
+  const targetOff=Math.round((playSec-refStart)*1000)/1000;
+  if(!basePieces.length && Math.abs(targetOff)<0.05){
+    return {method:"manual",pieces:[]};
+  }
+  const kept:Piece[]=[];
+  for(const p of basePieces){
+    if(p.refStart<refStart-1.0){
+      const clippedEnd=Math.min(p.refEnd,refStart);
+      if(clippedEnd>p.refStart+0.5){
+        kept.push(normalizePiece(p.refStart,clippedEnd,p.playStart));
+      }
+    }
+  }
+  const newPlay=Math.max(0,playSec);
+  const newRef=newPlay-(playSec-refStart);
+  const anchored=normalizePiece(
+    Math.max(kept.length?kept[kept.length-1].refEnd:0,newRef),
+    Math.max(end,(kept.length?kept[kept.length-1].refEnd:0)+1.0),
+    newPlay,
+  );
+  // Ensure exact target offset on the anchored piece when there is no conflict.
+  const exactAnchored=targetOff>=0
+    ? normalizePiece(Math.max(kept.length?kept[kept.length-1].refEnd:0,refStart),Math.max(end,refStart+1),Math.max(kept.length?kept[kept.length-1].refEnd:0,refStart)+targetOff)
+    : normalizePiece(Math.max(kept.length?kept[kept.length-1].refEnd:0,-targetOff),Math.max(end,-targetOff+1),0);
+  const tail=kept.length?exactAnchored:anchored;
+  return {method:"manual",pieces:[...kept,targetOff<0&&!kept.length?exactAnchored:tail]};
+}
+export function nudgeTimeMap(t:Timing|undefined,deltaSecs:number,totalDuration:number):{method:"manual";pieces:Piece[]}{
+  const end=Math.max(60,Number.isFinite(totalDuration)&&totalDuration>0?totalDuration:600);
+  const existing=t?.map?.pieces??[];
+  const legacy=t?.offset??0;
+  if(!existing.length){
+    const nextOff=Math.round((legacy+deltaSecs)*1000)/1000;
+    if(Math.abs(nextOff)<0.05)return {method:"manual",pieces:[]};
+    return {
+      method:"manual",
+      pieces:[nextOff>=0
+        ? normalizePiece(0,end,nextOff)
+        : normalizePiece(-nextOff,Math.max(end,-nextOff+1),0)],
+    };
+  }
+  const pieces=existing.map(p=>{
+    const prevOff=p.playStart-p.refStart+legacy;
+    const nextOff=Math.round((prevOff+deltaSecs)*1000)/1000;
+    if(nextOff>=0)return normalizePiece(p.refStart,p.refEnd,p.refStart+nextOff);
+    const rs=Math.max(p.refStart,-nextOff);
+    const re=Math.max(rs+0.1,p.refEnd);
+    return {refStart:rs,refEnd:re,playStart:0};
+  });
+  if(pieces.every(p=>Math.abs(p.playStart-p.refStart)<0.05)){
+    return {method:"manual",pieces:[]};
+  }
+  return {method:"manual",pieces};
+}
+export const alignBarOpen=signal(false);
+export const autoAlignState=signal<{episodeId:string;status:"checking"|"aligned"|"same"|"manual"|"unknown"|"failed";method?:string;offsetSecs?:number;piecesCount?:number}|null>(null);
 export function timedLines(d:EpisodeDetail|null){
   const lines=d?.transcript?.segments??[], t=d?.study;
   if(!t?.offset&&!t?.map?.pieces?.length)return lines;
@@ -53,74 +159,12 @@ const RE_HAS_KANA = /[ぁ-ヿ]/;
 const RE_NON_ALNUM = /[^\p{L}\p{N}]/gu;
 const RE_WS = /\s+/;
 
-export interface SubtitleTargetLangOption {
-  code: string;
-  label: string;
-  shortLabel: string;
-  bilingualLabel: string;
-}
-
-export const SUBTITLE_TARGET_LANGUAGES: SubtitleTargetLangOption[] = [
-  { code: "en", label: "英语 English（学英语推荐）", shortLabel: "英语", bilingualLabel: "中英双语" },
-  { code: "zh-CN", label: "简体中文", shortLabel: "中文", bilingualLabel: "双语中字" },
-  { code: "zh-TW", label: "繁體中文", shortLabel: "繁中", bilingualLabel: "雙語繁中" },
-  { code: "ja", label: "日语 日本語", shortLabel: "日语", bilingualLabel: "双语日语" },
-  { code: "ko", label: "韩语 한국어", shortLabel: "韩语", bilingualLabel: "双语韩语" },
-  { code: "fr", label: "法语 Français", shortLabel: "法语", bilingualLabel: "双语法语" },
-  { code: "de", label: "德语 Deutsch", shortLabel: "德语", bilingualLabel: "双语德语" },
-  { code: "es", label: "西班牙语 Español", shortLabel: "西语", bilingualLabel: "双语西语" },
-  { code: "ru", label: "俄语 Русский", shortLabel: "俄语", bilingualLabel: "双语俄语" },
-  { code: "it", label: "意大利语 Italiano", shortLabel: "意语", bilingualLabel: "双语意语" },
-  { code: "pt", label: "葡萄牙语 Português", shortLabel: "葡语", bilingualLabel: "双语葡语" },
-  { code: "ar", label: "阿拉伯语 العربية", shortLabel: "阿语", bilingualLabel: "双语阿语" },
-];
-
-export function isChineseDominantTranscript(d: EpisodeDetail | null | undefined): boolean {
-  const segs = d?.transcript?.segments ?? [];
-  if (!segs.length) return false;
-  let han = 0;
-  let nonHan = 0;
-  for (const seg of segs.slice(0, 24)) {
-    for (const ch of seg.text) {
-      if (RE_HAS_HAN.test(ch)) han += 1;
-      else if (RE_HAS_LETTER.test(ch) && !RE_HAS_KANA.test(ch)) nonHan += 1;
-    }
-  }
-  return han >= 8 && han >= nonHan;
-}
-
-export function effectiveSubtitleTargetLang(d: EpisodeDetail | null | undefined): string {
-  const explicit = d?.zhLang?.trim();
-  if (explicit) return explicit;
-  const zh = d?.zh;
-  if (zh && zh.length > 0) {
-    const sample = zh.filter((s): s is string => Boolean(s && s.trim())).slice(0, 10).join(" ");
-    if (sample) {
-      const latin = (sample.match(/[A-Za-z]/g) ?? []).length;
-      const han = (sample.match(/[\u3400-\u9fff]/g) ?? []).length;
-      if (latin >= 16 && latin > han * 2) return "en";
-    }
-  }
-  return isChineseDominantTranscript(d) ? "en" : "zh-CN";
-}
-
-export function subtitleTargetOption(code: string): SubtitleTargetLangOption {
-  const low = (code || "").trim().toLowerCase();
-  const found = SUBTITLE_TARGET_LANGUAGES.find(
-    (item) => item.code.toLowerCase() === low || low.startsWith(item.code.toLowerCase() + "-")
-  );
-  return found ?? SUBTITLE_TARGET_LANGUAGES[0];
-}
-
 export function missing(d:EpisodeDetail){
   const result:number[]=[];
   const norm=(v:string)=>v.toLowerCase().replace(RE_NON_ALNUM,"");
-  const target = effectiveSubtitleTargetLang(d);
-  const targetIsZh = /^zh/i.test(target);
   d.transcript?.segments.forEach((s,i)=>{
     const raw=s.text.replace(RE_CUE_NOISE,"").trim();
-    if(!RE_HAS_LETTER.test(raw))return;
-    if(targetIsZh && RE_HAS_HAN.test(raw) && !RE_HAS_KANA.test(raw))return;
+    if(!RE_HAS_LETTER.test(raw)||(RE_HAS_HAN.test(raw)&&!RE_HAS_KANA.test(raw)))return;
     const value=d.zh?.[i]?.trim();
     if(!value || (raw.split(RE_WS).length>=4 && norm(raw)===norm(value)))result.push(i);
   });

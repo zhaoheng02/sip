@@ -1,22 +1,33 @@
-//! Offline Chinese TTS with sherpa-onnx: MeloTTS (one zh/en voice) and Kokoro v1.1 (many zh voices).
-//!
-//! Nothing ships in the app. The first time a listener picks a model, the pinned sherpa-onnx command-line build
-//! (`bin/sherpa-onnx-<ver>/`) and that model's files (`tts-models/<id>/`, from Hugging Face, hf-mirror.com first
-//! when asked) are downloaded and checked against the hashes in `local_tts_models.json`. Each sentence runs one
-//! `sherpa-onnx-offline-tts` process, which writes a WAV we read back.
-//! fp32 weights on purpose: on Apple Silicon the int8 builds were 3–4× slower (RTF ~0.9 vs ~0.2).
-use crate::{asr, net};
+//! [INPUT]: 固定清单、共享下载器、内置 Pokka/Mili 和外部 sherpa-onnx C-API/CLI 运行时。
+//! [OUTPUT]: 按模型报告就绪状态，支持从缓存或本机目录导入、下载、移除、melo/kokoro 常驻 C-API 进程内推理（120s 空闲卸载）、synthesize_raw_pcm 及统一韵律处理的 WAV 合成。
+//! [POS]: 统一桌面和浏览器的本机朗读。只有旧模型下载运行程序。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
+#[path = "local_tts_import.rs"]
+pub mod local_import;
+#[path = "pokka.rs"]
+mod pokka;
+pub(crate) fn reset_pokka_engine() { pokka::reset_engine(); }
+const POKKA: &str = "pokka";
+const MILI: &str = "mili";
+
+fn is_in_process(id: &str) -> bool { id == POKKA || id == MILI }
+use crate::{asr, net, tts_prosody};
 use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 const SHERPA_VERSION: &str = "v1.13.8";
+const SILENCE_SCALE: f32 = 0.08;
+const IDLE_EVICT_SECS: u64 = 120;
 const MANIFEST: &str = include_str!("local_tts_models.json");
 
 #[derive(Deserialize)]
@@ -35,6 +46,7 @@ struct FileSpec {
 }
 
 fn manifest(id: &str) -> Result<ModelFiles> {
+    if id == POKKA { return Ok(serde_json::from_str(include_str!("pokka_mini.json"))?); }
     let mut all: std::collections::HashMap<String, ModelFiles> = serde_json::from_str(MANIFEST)?;
     all.remove(id).ok_or_else(|| anyhow!("未知的本地语音模型：{}", id))
 }
@@ -55,8 +67,15 @@ fn sherpa_asset() -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// Whether Melo / Kokoro can run on this system at all.
-pub fn supported() -> bool { sherpa_asset().is_some() }
+pub fn supported() -> bool { cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) }
+
+pub fn supported_model(id: &str) -> bool {
+    match id {
+        POKKA | MILI => supported(),
+        "melo" | "kokoro" => sherpa_asset().is_some(),
+        _ => false,
+    }
+}
 
 fn runtime_dir(data: &Path) -> PathBuf { data.join("bin").join(format!("sherpa-onnx-{SHERPA_VERSION}")) }
 fn runtime_bin(data: &Path) -> PathBuf { runtime_dir(data).join("bin").join("sherpa-onnx-offline-tts") }
@@ -64,8 +83,47 @@ pub fn models_dir(data: &Path) -> PathBuf { data.join("tts-models") }
 fn model_dir(data: &Path, id: &str) -> PathBuf { models_dir(data).join(id) }
 fn done_marker(data: &Path, id: &str) -> PathBuf { model_dir(data, id).join(".complete") }
 
-fn runtime_ready(data: &Path) -> bool { runtime_bin(data).is_file() }
-fn model_ready(data: &Path, id: &str) -> bool { done_marker(data, id).is_file() }
+fn c_api_lib(data: &Path) -> PathBuf {
+    let dir = runtime_dir(data).join("lib");
+    if cfg!(target_os = "macos") {
+        dir.join("libsherpa-onnx-c-api.dylib")
+    } else if cfg!(target_os = "windows") {
+        let in_lib = dir.join("sherpa-onnx-c-api.dll");
+        if in_lib.is_file() { in_lib } else { runtime_dir(data).join("bin").join("sherpa-onnx-c-api.dll") }
+    } else {
+        dir.join("libsherpa-onnx-c-api.so")
+    }
+}
+
+fn onnxruntime_lib(data: &Path) -> PathBuf {
+    let dir = runtime_dir(data).join("lib");
+    if cfg!(target_os = "macos") {
+        dir.join("libonnxruntime.dylib")
+    } else if cfg!(target_os = "windows") {
+        dir.join("onnxruntime.dll")
+    } else {
+        dir.join("libonnxruntime.so")
+    }
+}
+
+fn runtime_ready(data: &Path) -> bool { runtime_bin(data).is_file() || c_api_lib(data).is_file() }
+fn installed_manifest(data: &Path, id: &str) -> Option<ModelFiles> {
+    if !is_in_process(id) { return None; }
+    let revision = std::fs::read_to_string(done_marker(data, id)).ok()?;
+    let mut m = manifest(id).ok()?;
+    if id == POKKA && m.revision != revision {
+        m = local_import::mini_q8().ok()?;
+    }
+    (m.revision == revision && m.files.iter().all(|f|
+        file_ok_by_size(&model_dir(data, id).join(&f.path), f.size)
+    )).then_some(m)
+}
+
+fn model_ready(data: &Path, id: &str) -> bool {
+    if !supported_model(id) { return false; }
+    if !is_in_process(id) { return runtime_ready(data) && done_marker(data, id).is_file(); }
+    installed_manifest(data, id).is_some()
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,10 +143,14 @@ pub struct Status {
 }
 
 pub fn status(data: &Path) -> Status {
-    let models = ["melo", "kokoro"].iter().map(|id| ModelState {
-        id: id.to_string(),
-        installed: supported() && runtime_ready(data) && model_ready(data, id),
-        bytes: manifest(id).map(|m| m.files.iter().map(|f| f.size).sum()).unwrap_or(0),
+    let models = [POKKA, MILI, "melo", "kokoro"].iter().filter(|id| supported_model(id)).map(|id| {
+        let installed = installed_manifest(data, id);
+        ModelState {
+            id: id.to_string(),
+            installed: if is_in_process(id) { installed.is_some() } else { model_ready(data, id) },
+            bytes: installed.or_else(|| manifest(id).ok())
+                .map(|m| m.files.iter().map(|f| f.size).sum()).unwrap_or(0),
+        }
     }).collect();
     Status { supported: supported(), runtime: runtime_ready(data), models }
 }
@@ -96,23 +158,58 @@ pub fn status(data: &Path) -> Status {
 pub fn delete(data: &Path, id: &str) -> Result<()> {
     manifest(id)?;
     let dir = model_dir(data, id);
+    if id == POKKA { pokka::unload(&dir); }
+    if id == MILI { crate::mili_tts::clear_cache(); }
+    if !is_in_process(id) {
+        let _ = WORKER_TX.send(WorkerCmd::Evict {
+            data: data.to_path_buf(),
+            model: id.to_string(),
+        });
+    }
     if dir.exists() { std::fs::remove_dir_all(dir)?; }
     Ok(())
 }
 
 /// Downloads whatever is missing for `id` (runtime and model files), reporting (received, total) bytes.
 pub async fn install(data: &Path, id: &str, cancel: Arc<AtomicBool>, mirror_first: bool, mut progress: impl FnMut(u64, Option<u64>)) -> Result<()> {
-    let (asset, asset_sha) = sherpa_asset().ok_or_else(|| anyhow!("这个系统暂不支持本地语音模型"))?;
-    let m = manifest(id)?;
+    anyhow::ensure!(supported_model(id), "这个系统暂不支持该语音模型");
+    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    // Recheck the installed variant instead of replacing a local Q8 import with Web.
+    let m = match installed_manifest(data, id) {
+        Some(m) => m,
+        None => manifest(id)?,
+    };
     let dir = model_dir(data, id);
-    let missing: Vec<FileSpec> = m.files.iter().filter(|f| !file_ok_by_size(&dir.join(&f.path), f.size)).cloned().collect();
+    let mut missing = Vec::new();
+    for f in &m.files {
+        anyhow::ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        let path = dir.join(&f.path);
+        let mut ready = file_ok_by_size(&path, f.size);
+        if ready && is_in_process(id) {
+            let expected = f.sha256.clone();
+            ready = tokio::task::spawn_blocking(move || {
+                let mut hash = Sha256::new();
+                std::fs::File::open(&path).and_then(|mut fp| std::io::copy(&mut fp, &mut hash)).is_ok()
+                    && Some(hex::encode(hash.finalize())) == expected
+            }).await?;
+            if !ready { std::fs::remove_file(dir.join(&f.path))?; }
+        }
+        if !ready { missing.push(f.clone()); }
+    }
+    if !missing.is_empty() && is_in_process(id) {
+        if id == POKKA { pokka::unload(&dir); }
+        if id == MILI { crate::mili_tts::clear_cache(); }
+        let marker = done_marker(data, id);
+        if marker.exists() { std::fs::remove_file(marker)?; }
+    }
     let model_total: u64 = missing.iter().map(|f| f.size).sum();
-    let need_runtime = !runtime_ready(data);
+    let need_runtime = !is_in_process(id) && !runtime_ready(data);
     let runtime_guess: u64 = if need_runtime { 22 * 1024 * 1024 } else { 0 };
     let total = model_total + runtime_guess;
     let mut base = 0u64;
 
     if need_runtime {
+        let (asset, asset_sha) = sherpa_asset().ok_or_else(|| anyhow!("缺少朗读程序"))?;
         install_runtime(data, asset, asset_sha, &cancel, |got, _| progress(got.min(runtime_guess), Some(total))).await?;
         base = runtime_guess;
     }
@@ -130,13 +227,18 @@ pub async fn install(data: &Path, id: &str, cancel: Arc<AtomicBool>, mirror_firs
         tokio::select! {
             next = stream.next() => match next {
                 Some(Ok(())) => {}
-                Some(Err(e)) => { cancel.store(true, Ordering::Relaxed); return Err(e); }
+                Some(Err(e)) => return Err(e),
                 None => break,
             },
-            _ = tick.tick() => progress(base + counter.load(Ordering::Relaxed), Some(total)),
+            _ = tick.tick() => {
+                anyhow::ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+                progress(base + counter.load(Ordering::Relaxed), Some(total));
+            },
         }
     }
-    std::fs::write(done_marker(data, id), SHERPA_VERSION)?;
+    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    let version = if is_in_process(id) { m.revision.as_str() } else { SHERPA_VERSION };
+    std::fs::write(done_marker(data, id), version)?;
     progress(total, Some(total));
     Ok(())
 }
@@ -171,6 +273,7 @@ async fn fetch_once(url: &str, f: &FileSpec, dest: &Path, counter: &AtomicU64, c
         while let Some(chunk) = stream.next().await {
             if cancel.load(Ordering::Relaxed) { return Err(anyhow!("已取消")); }
             let chunk = chunk?;
+            anyhow::ensure!(got + chunk.len() as u64 <= f.size, "文件超过清单大小");
             file.write_all(&chunk).await?;
             if f.sha256.is_some() { sha256.update(&chunk); } else { sha1.update(&chunk); }
             got += chunk.len() as u64;
@@ -239,7 +342,7 @@ async fn install_runtime(data: &Path, asset: &str, sha: &str, cancel: &AtomicBoo
 }
 
 /// Kokoro v1.1 speaker ids for the voices we offer (the model has 103; these are the clearest Mandarin ones).
-fn kokoro_sid(voice: &str) -> u32 {
+fn kokoro_sid(voice: &str) -> i32 {
     match voice {
         "zf_001" => 3, "zf_002" => 4, "zf_003" => 5, "zf_004" => 6,
         "zm_009" => 58, "zm_010" => 59, "zm_011" => 60, "zm_012" => 61,
@@ -247,12 +350,319 @@ fn kokoro_sid(voice: &str) -> u32 {
     }
 }
 
-/// Synthesises `text` with `model` ("melo" | "kokoro") and returns WAV bytes.
-pub async fn synthesize(data: &Path, model: &str, voice: &str, text: &str, rate: f64) -> Result<Vec<u8>> {
-    if !supported() { return Err(anyhow!("这个系统暂不支持本地语音模型，请改用 Edge 在线语音")); }
-    if !runtime_ready(data) || !model_ready(data, model) {
-        return Err(anyhow!("本地语音模型还没下载，请先在 设置 › 朗读 里下载"));
+// ---- Resident sherpa-onnx C-API worker (v1.13.8 ABI) --------------------------------------------
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsVitsModelConfig {
+    model: *const c_char,
+    lexicon: *const c_char,
+    tokens: *const c_char,
+    data_dir: *const c_char,
+    noise_scale: f32,
+    noise_scale_w: f32,
+    length_scale: f32,
+    dict_dir: *const c_char,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsMatchaModelConfig {
+    acoustic_model: *const c_char,
+    vocoder: *const c_char,
+    lexicon: *const c_char,
+    tokens: *const c_char,
+    data_dir: *const c_char,
+    noise_scale: f32,
+    length_scale: f32,
+    dict_dir: *const c_char,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsKokoroModelConfig {
+    model: *const c_char,
+    voices: *const c_char,
+    tokens: *const c_char,
+    data_dir: *const c_char,
+    length_scale: f32,
+    dict_dir: *const c_char,
+    lexicon: *const c_char,
+    lang: *const c_char,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsKittenModelConfig {
+    model: *const c_char,
+    voices: *const c_char,
+    tokens: *const c_char,
+    data_dir: *const c_char,
+    length_scale: f32,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsZipvoiceModelConfig {
+    tokens: *const c_char,
+    encoder: *const c_char,
+    decoder: *const c_char,
+    vocoder: *const c_char,
+    data_dir: *const c_char,
+    lexicon: *const c_char,
+    feat_scale: f32,
+    t_shift: f32,
+    target_rms: f32,
+    guidance_scale: f32,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsPocketModelConfig {
+    lm_flow: *const c_char,
+    lm_main: *const c_char,
+    encoder: *const c_char,
+    decoder: *const c_char,
+    text_conditioner: *const c_char,
+    vocab_json: *const c_char,
+    token_scores_json: *const c_char,
+    voice_embedding_cache_capacity: i32,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsSupertonicModelConfig {
+    duration_predictor: *const c_char,
+    text_encoder: *const c_char,
+    vector_estimator: *const c_char,
+    vocoder: *const c_char,
+    tts_json: *const c_char,
+    unicode_indexer: *const c_char,
+    voice_style: *const c_char,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsModelConfig {
+    vits: SherpaOnnxOfflineTtsVitsModelConfig,
+    num_threads: i32,
+    debug: i32,
+    provider: *const c_char,
+    matcha: SherpaOnnxOfflineTtsMatchaModelConfig,
+    kokoro: SherpaOnnxOfflineTtsKokoroModelConfig,
+    kitten: SherpaOnnxOfflineTtsKittenModelConfig,
+    zipvoice: SherpaOnnxOfflineTtsZipvoiceModelConfig,
+    pocket: SherpaOnnxOfflineTtsPocketModelConfig,
+    supertonic: SherpaOnnxOfflineTtsSupertonicModelConfig,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineTtsConfig {
+    model: SherpaOnnxOfflineTtsModelConfig,
+    rule_fsts: *const c_char,
+    max_num_sentences: i32,
+    rule_fars: *const c_char,
+    silence_scale: f32,
+}
+
+#[repr(C)]
+struct SherpaOnnxGeneratedAudio {
+    samples: *const f32,
+    n: i32,
+    sample_rate: i32,
+}
+
+type CreateTtsFn = unsafe extern "C" fn(*const SherpaOnnxOfflineTtsConfig) -> *const c_void;
+type DestroyTtsFn = unsafe extern "C" fn(*const c_void);
+type GenerateTtsFn = unsafe extern "C" fn(*const c_void, *const c_char, i32, f32) -> *const SherpaOnnxGeneratedAudio;
+type DestroyAudioFn = unsafe extern "C" fn(*const SherpaOnnxGeneratedAudio);
+
+struct ActiveEngine {
+    data: PathBuf,
+    model: String,
+    tts: *const c_void,
+    destroy_tts: DestroyTtsFn,
+    generate: GenerateTtsFn,
+    destroy_audio: DestroyAudioFn,
+    _lib: libloading::Library,
+    _ort_lib: Option<libloading::Library>,
+}
+
+impl Drop for ActiveEngine {
+    fn drop(&mut self) {
+        if !self.tts.is_null() {
+            unsafe { (self.destroy_tts)(self.tts) };
+            self.tts = std::ptr::null();
+        }
     }
+}
+
+fn push_cstr(store: &mut Vec<CString>, value: String) -> Result<*const c_char> {
+    let cs = CString::new(value).map_err(|_| anyhow!("路径或参数包含非法空字符"))?;
+    let ptr = cs.as_ptr();
+    store.push(cs);
+    Ok(ptr)
+}
+
+fn load_c_api_engine(data: &Path, model: &str) -> Result<ActiveEngine> {
+    let lib_path = c_api_lib(data);
+    if !lib_path.is_file() {
+        return Err(anyhow!("未找到 sherpa-onnx C-API 动态库"));
+    }
+
+    let ort_path = onnxruntime_lib(data);
+    let ort_lib = if ort_path.is_file() {
+        unsafe { libloading::Library::new(&ort_path).ok() }
+    } else {
+        None
+    };
+
+    let lib = unsafe { libloading::Library::new(&lib_path) }
+        .map_err(|e| anyhow!("加载 sherpa-onnx 动态库失败：{e}"))?;
+
+    let (create_tts, destroy_tts, generate, destroy_audio) = unsafe {
+        let create = *lib.get::<CreateTtsFn>(b"SherpaOnnxCreateOfflineTts\0")
+            .map_err(|e| anyhow!("缺少 SherpaOnnxCreateOfflineTts 符号：{e}"))?;
+        let destroy = *lib.get::<DestroyTtsFn>(b"SherpaOnnxDestroyOfflineTts\0")
+            .map_err(|e| anyhow!("缺少 SherpaOnnxDestroyOfflineTts 符号：{e}"))?;
+        let generate_fn = *lib.get::<GenerateTtsFn>(b"SherpaOnnxOfflineTtsGenerate\0")
+            .map_err(|e| anyhow!("缺少 SherpaOnnxOfflineTtsGenerate 符号：{e}"))?;
+        let free_audio = *lib.get::<DestroyAudioFn>(b"SherpaOnnxDestroyOfflineTtsGeneratedAudio\0")
+            .map_err(|e| anyhow!("缺少 SherpaOnnxDestroyOfflineTtsGeneratedAudio 符号：{e}"))?;
+        (create, destroy, generate_fn, free_audio)
+    };
+
+    let dir = model_dir(data, model);
+    let p = |f: &str| dir.join(f).to_string_lossy().into_owned();
+    let threads = std::thread::available_parallelism().map(|n| n.get().clamp(1, 4)).unwrap_or(2) as i32;
+
+    let mut strings = Vec::<CString>::with_capacity(12);
+    let mut cfg: SherpaOnnxOfflineTtsConfig = unsafe { std::mem::zeroed() };
+    cfg.model.num_threads = threads;
+    cfg.model.debug = 0;
+    cfg.model.provider = push_cstr(&mut strings, "cpu".to_string())?;
+    // Keep max_num_sentences = 1; Kokoro crashes with std::length_error when set to -1.
+    cfg.max_num_sentences = 1;
+    cfg.silence_scale = SILENCE_SCALE;
+
+    match model {
+        "melo" => {
+            cfg.model.vits.model = push_cstr(&mut strings, p("model.onnx"))?;
+            cfg.model.vits.lexicon = push_cstr(&mut strings, p("lexicon.txt"))?;
+            cfg.model.vits.tokens = push_cstr(&mut strings, p("tokens.txt"))?;
+            cfg.model.vits.dict_dir = push_cstr(&mut strings, p("dict"))?;
+            cfg.model.vits.noise_scale = 0.667;
+            cfg.model.vits.noise_scale_w = 0.8;
+            cfg.model.vits.length_scale = 1.0;
+            cfg.rule_fsts = push_cstr(&mut strings, format!("{},{}", p("date.fst"), p("number.fst")))?;
+        }
+        "kokoro" => {
+            cfg.model.kokoro.model = push_cstr(&mut strings, p("model.onnx"))?;
+            cfg.model.kokoro.voices = push_cstr(&mut strings, p("voices.bin"))?;
+            cfg.model.kokoro.tokens = push_cstr(&mut strings, p("tokens.txt"))?;
+            cfg.model.kokoro.data_dir = push_cstr(&mut strings, p("espeak-ng-data"))?;
+            cfg.model.kokoro.dict_dir = push_cstr(&mut strings, p("dict"))?;
+            cfg.model.kokoro.lexicon = push_cstr(&mut strings, format!("{},{}", p("lexicon-us-en.txt"), p("lexicon-zh.txt")))?;
+            cfg.model.kokoro.length_scale = 1.0;
+            cfg.rule_fsts = push_cstr(&mut strings, format!("{},{}", p("date-zh.fst"), p("number-zh.fst")))?;
+        }
+        other => return Err(anyhow!("未知的本地语音模型：{}", other)),
+    }
+
+    let tts = unsafe { create_tts(&cfg) };
+    drop(strings);
+    if tts.is_null() {
+        return Err(anyhow!("初始化本地语音模型失败：{}", model));
+    }
+
+    Ok(ActiveEngine {
+        data: data.to_path_buf(),
+        model: model.to_string(),
+        tts,
+        destroy_tts,
+        generate,
+        destroy_audio,
+        _lib: lib,
+        _ort_lib: ort_lib,
+    })
+}
+
+impl ActiveEngine {
+    fn synthesize_pcm(&self, voice: &str, text: &str, rate: f64) -> Result<(Vec<f32>, u32)> {
+        let cleaned = text.replace('\n', " ").replace('\0', "");
+        let c_text = CString::new(cleaned).map_err(|_| anyhow!("朗读文本包含非法字符"))?;
+        let sid = if self.model == "kokoro" { kokoro_sid(voice) } else { 0 };
+        let speed = rate.clamp(0.5, 2.0) as f32;
+        let audio = unsafe { (self.generate)(self.tts, c_text.as_ptr(), sid, speed) };
+        if audio.is_null() {
+            return Err(anyhow!("本地语音合成返回空结果"));
+        }
+        let result = unsafe {
+            let a = &*audio;
+            if a.samples.is_null() || a.n <= 0 || a.sample_rate <= 0 {
+                Err(anyhow!("本地语音合成输出无效"))
+            } else {
+                let slice = std::slice::from_raw_parts(a.samples, a.n as usize);
+                Ok((slice.to_vec(), a.sample_rate as u32))
+            }
+        };
+        unsafe { (self.destroy_audio)(audio) };
+        result
+    }
+}
+
+enum WorkerCmd {
+    Synthesize {
+        data: PathBuf,
+        model: String,
+        voice: String,
+        text: String,
+        rate: f64,
+        reply: tokio::sync::oneshot::Sender<Result<(Vec<f32>, u32)>>,
+    },
+    Evict {
+        data: PathBuf,
+        model: String,
+    },
+}
+
+static WORKER_TX: Lazy<mpsc::Sender<WorkerCmd>> = Lazy::new(|| {
+    let (tx, rx) = mpsc::channel::<WorkerCmd>();
+    let _ = std::thread::Builder::new()
+        .name("sherpa-tts-worker".into())
+        .spawn(move || {
+            let mut active: Option<ActiveEngine> = None;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(IDLE_EVICT_SECS)) {
+                    Ok(WorkerCmd::Synthesize { data, model, voice, text, rate, reply }) => {
+                        let needs_load = match active.as_ref() {
+                            Some(e) => e.data != data || e.model != model,
+                            None => true,
+                        };
+                        if needs_load {
+                            active = None;
+                            match load_c_api_engine(&data, &model) {
+                                Ok(engine) => active = Some(engine),
+                                Err(err) => {
+                                    let _ = reply.send(Err(err));
+                                    continue;
+                                }
+                            }
+                        }
+                        let res = active
+                            .as_ref()
+                            .ok_or_else(|| anyhow!("本地语音引擎不可用"))
+                            .and_then(|e| e.synthesize_pcm(&voice, &text, rate));
+                        let _ = reply.send(res);
+                    }
+                    Ok(WorkerCmd::Evict { data, model }) => {
+                        if active.as_ref().is_some_and(|e| e.data == data && e.model == model) {
+                            active = None;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        active = None;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+    tx
+});
+
+async fn synthesize_via_cli(data: &Path, model: &str, voice: &str, text: &str, rate: f64) -> Result<Vec<u8>> {
     let dir = model_dir(data, model);
     let p = |f: &str| dir.join(f).to_string_lossy().into_owned();
     let threads = std::thread::available_parallelism().map(|n| n.get().clamp(1, 4)).unwrap_or(2);
@@ -278,6 +688,7 @@ pub async fn synthesize(data: &Path, model: &str, voice: &str, text: &str, rate:
         other => return Err(anyhow!("未知的本地语音模型：{}", other)),
     };
     args.push(format!("--num-threads={threads}"));
+    args.push(format!("--tts-silence-scale={SILENCE_SCALE:.2}"));
     args.push(format!("--speed={:.2}", rate.clamp(0.5, 2.0)));
     args.push(format!("--output-filename={}", out.to_string_lossy()));
     // A leading '-' would be read as a flag.
@@ -299,12 +710,58 @@ pub async fn synthesize(data: &Path, model: &str, voice: &str, text: &str, rate:
     Ok(bytes)
 }
 
+/// Synthesizes raw mono PCM `(samples, sample_rate)` for any installed local model
+/// (`pokka`, `mili`, `melo`, `kokoro`). Does NOT append trailing boundary pauses.
+pub async fn synthesize_raw_pcm(data: &Path, model: &str, voice: &str, text: &str, rate: f64) -> Result<(Vec<f32>, u32)> {
+    if !supported_model(model) { return Err(anyhow!("这个系统暂不支持本地语音模型，请改用 Edge 在线语音")); }
+    if !model_ready(data, model) {
+        return Err(anyhow!("本地语音模型还没下载，请先在 设置 › 朗读 里下载"));
+    }
+    if model == POKKA {
+        let wav = pokka::synthesize(model_dir(data, model), voice, text).await?;
+        return tts_prosody::decode_wav_mono_f32(&wav);
+    }
+    if model == MILI {
+        let dir = model_dir(data, model);
+        let voice = voice.to_string();
+        let text = text.to_string();
+        let wav = tokio::task::spawn_blocking(move || crate::mili_tts::synthesize_wav(&dir, &voice, &text, rate))
+            .await
+            .map_err(|e| anyhow!("本地语音合成任务异常：{e}"))??;
+        return tts_prosody::decode_wav_mono_f32(&wav);
+    }
+    if c_api_lib(data).is_file() {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        if WORKER_TX.send(WorkerCmd::Synthesize {
+            data: data.to_path_buf(),
+            model: model.to_string(),
+            voice: voice.to_string(),
+            text: text.to_string(),
+            rate,
+            reply: reply_tx,
+        }).is_ok() {
+            if let Ok(Ok(pcm)) = reply_rx.await {
+                return Ok(pcm);
+            }
+        }
+    }
+    let wav = synthesize_via_cli(data, model, voice, text, rate).await?;
+    tts_prosody::decode_wav_mono_f32(&wav)
+}
+
+/// 只读取已安装的模型，统一经过 tts_prosody 韵律处理后返回 16-bit PCM WAV。
+pub async fn synthesize(data: &Path, model: &str, voice: &str, text: &str, rate: f64) -> Result<Vec<u8>> {
+    let (samples, sr) = synthesize_raw_pcm(data, model, voice, text, rate).await?;
+    let shaped = tts_prosody::process_single_pcm(&samples, sr, text);
+    Ok(tts_prosody::encode_wav_pcm16(&shaped, sr))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn manifest_lists_both_models() {
+    fn manifest_lists_legacy_models() {
         let melo = manifest("melo").unwrap();
         assert!(melo.files.iter().any(|f| f.path == "model.onnx" && f.sha256.is_some()));
         assert!(melo.files.iter().any(|f| f.path.starts_with("dict/")));
@@ -330,6 +787,132 @@ mod tests {
             let wav = synthesize(&data, id, voice, "这是 OpenAI 的 CEO Sam Altman 在 2025 年的一次访谈。", 1.25).await.unwrap();
             println!("{id}: {} bytes, {:.2}s audio in {:.2}s", wav.len(), crate::speech::audio_duration(&wav, "wav"), t1.elapsed().as_secs_f64());
             std::fs::write(data.join(format!("{id}.wav")), &wav).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn pokka_does_not_need_sherpa_and_never_installs_implicitly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let m = manifest(POKKA).unwrap();
+        assert!(m.files.iter().all(|f| f.sha256.as_ref().is_some_and(|h| h.len() == 64)));
+        let list = status(data);
+        assert_eq!(list.models[0].id, POKKA);
+        assert_eq!(list.models[0].bytes, 142_299_969);
+        assert!(!list.models[0].installed);
+        assert!(synthesize(data, POKKA, "auto", "测试", 1.).await.is_err());
+        assert!(install(data, POKKA, Arc::new(AtomicBool::new(true)), false, |_,_|{}).await.is_err());
+        assert!(!models_dir(data).exists());
+        assert!(!supported_model("../pokka"));
+        std::fs::create_dir_all(model_dir(data, POKKA)).unwrap();
+        std::fs::write(done_marker(data, POKKA), m.revision).unwrap();
+        assert!(!model_ready(data, POKKA));
+        delete(data, POKKA).unwrap();
+        assert!(!model_dir(data, POKKA).exists());
+    }
+
+    #[tokio::test]
+    async fn mili_manifest_and_status_do_not_need_sherpa() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let m = manifest(MILI).unwrap();
+        assert_eq!(m.files.len(), 4);
+        assert!(m.files.iter().all(|f| f.path.ends_with(".gguf") && f.sha256.as_ref().is_some_and(|h| h.len() == 64)));
+        assert!(supported_model(MILI));
+        assert!(status(data).models.iter().any(|item| item.id == MILI && !item.installed));
+        assert!(synthesize(data, MILI, "suqing", "测试", 1.).await.is_err());
+        std::fs::create_dir_all(model_dir(data, MILI)).unwrap();
+        std::fs::write(done_marker(data, MILI), m.revision).unwrap();
+        assert!(!model_ready(data, MILI));
+        delete(data, MILI).unwrap();
+        assert!(!model_dir(data, MILI).exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "需要隔离目录和官方模型"]
+    async fn pokka_real_voice() {
+        let data = PathBuf::from(std::env::var("SUBCAST_TTS_TEST_DIR").unwrap());
+        let mut received = 0;
+        install(&data, POKKA, Arc::new(AtomicBool::new(false)), false, |got,_| received=got).await.unwrap();
+        assert!(model_ready(&data, POKKA));
+        assert!(!runtime_dir(&data).exists());
+        let long = "清晨，图书馆刚刚开门。我沿着长长的走廊，走到靠窗的书架旁。翻开一本旧书，扉页上还夹着一张车票。".repeat(6);
+        for (i, (voice, text)) in [
+            ("auto","今天是十二月二十八日，窗外下起了小雨。"),
+            ("auto","在 iPad 上打开 PDF，读完第 12 页。"),
+            ("en-us-m","It was a quiet morning in the library."),
+            ("en-gb-f","Please read the first page of the book."),
+            ("auto","A small bird landed on the windowsill."),
+            ("zh",long.as_str()),
+            ("auto","打开书，听一段故事。Let’s read together."),
+            ("auto","请在 API 设置中输入你的 Key，点击确认。"),
+            ("auto","这是一篇关于 ChatGPT 和 OpenAI 的文章。"),
+            ("zh","清晨，图书馆刚刚开门。"),
+        ].into_iter().enumerate() {
+            let start = std::time::Instant::now();
+            let wav = synthesize(&data, POKKA, voice, text, 1.).await.unwrap();
+            let secs = crate::speech::audio_duration(&wav, "wav");
+            println!("Pokka {voice} {i} {received} bytes downloaded, {secs:.2}s audio in {:?}", start.elapsed());
+            assert_eq!(&wav[..4], b"RIFF");
+            assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 24000);
+            assert!(secs > if i == 5 { 30. } else { 0.5 });
+            if i == 9 { assert!(secs < 4., "短句停顿后重复发音"); }
+            assert!(wav[44..].chunks_exact(2).any(|v| i16::from_le_bytes([v[0],v[1]]).unsigned_abs() > 512));
+            std::fs::write(data.join(format!("pokka-{i}.wav")), wav).unwrap();
+        }
+    }
+
+    #[test]
+    fn c_api_config_structs_match_v1_13_8_layout() {
+        assert_eq!(std::mem::size_of::<*const c_char>(), 8);
+        assert_eq!(std::mem::size_of::<SherpaOnnxOfflineTtsVitsModelConfig>(), 56);
+        assert_eq!(std::mem::size_of::<SherpaOnnxOfflineTtsMatchaModelConfig>(), 56);
+        assert_eq!(std::mem::size_of::<SherpaOnnxOfflineTtsKokoroModelConfig>(), 64);
+        assert_eq!(std::mem::size_of::<SherpaOnnxOfflineTtsKittenModelConfig>(), 40);
+        assert_eq!(std::mem::size_of::<SherpaOnnxOfflineTtsZipvoiceModelConfig>(), 64);
+        assert_eq!(std::mem::size_of::<SherpaOnnxOfflineTtsPocketModelConfig>(), 64);
+        assert_eq!(std::mem::size_of::<SherpaOnnxOfflineTtsSupertonicModelConfig>(), 56);
+        assert_eq!(std::mem::size_of::<SherpaOnnxOfflineTtsConfig>(), 448);
+        assert_eq!(std::mem::size_of::<SherpaOnnxGeneratedAudio>(), 16);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn local_tts_resident_warm_benchmark() {
+        let data = PathBuf::from(std::env::var("SUBCAST_TTS_TEST_DIR").expect("SUBCAST_TTS_TEST_DIR"));
+        for (id, voice) in [("melo", "zh_en"), ("kokoro", "zf_001")] {
+            if !status(&data).models.iter().any(|m| m.id == id && m.installed) {
+                println!("{id}: not installed, skipping");
+                continue;
+            }
+            let _ = synthesize_raw_pcm(&data, id, voice, "预热测试。", 1.0).await.unwrap();
+            let t0 = std::time::Instant::now();
+            let (samples, sr) = synthesize_raw_pcm(&data, id, voice, "第二句话走常驻引擎，没有任何冷启动耗时。", 1.0).await.unwrap();
+            let dur = samples.len() as f64 / sr as f64;
+            let wall = t0.elapsed().as_secs_f64();
+            let rtf = wall / dur.max(0.01);
+            println!("{id} warm: wall={wall:.3}s dur={dur:.3}s sr={sr} rtf={rtf:.3}");
+            assert!(rtf < 0.45, "{id} warm RTF too high: {rtf:.3}");
+
+            let req = crate::speech::TtsWindowRequest {
+                engine: "local".into(),
+                protocol: "local".into(),
+                base_url: None,
+                model: Some(id.into()),
+                voice: voice.into(),
+                resource: None,
+                texts: vec![
+                    "这是第一句话。".into(),
+                    "这是第二句话，中间停顿应该更紧凑。".into(),
+                    "这是第三句话。".into(),
+                ],
+                rate: Some(1.0),
+                needs_key: Some(false),
+                deepseek_key_source: None,
+            };
+            let win = crate::speech::synthesize_window(&data, req).await.unwrap();
+            println!("{id} window: path={} seconds={:.3} spans={:?}", win.path, win.seconds, win.spans);
+            assert_eq!(win.spans.len(), 3);
         }
     }
 

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReaderScale 提供百段长文、多个频道与本地检索。
- * [OUTPUT]: 核对全部订阅的未读偏好、显式重置和导航快照。验证直接跳转、同栏目多次往返与跨页恢复。未读跨页与节目组检索都能往返。验证续读写入失败及异步切文。验证回顶和相邻项。验证离开页面后恢复选中项、筛选词与阅读位置。
+ * [OUTPUT]: 核对文章空格翻屏。核对全部订阅的未读偏好、显式重置和导航快照。验证直接跳转、同栏目多次往返与跨页恢复。未读跨页与节目组检索都能往返。验证续读写入失败及异步切文。验证回顶和相邻项。验证离开页面后恢复选中项、筛选词与阅读位置。
  * [POS]: 侧栏、设置和阅读区共用的连续操作回归。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -283,3 +283,85 @@ for (const unread of [false, true]) {
     if (unread) expect(app.shows("id:stream-article-article-0")).toBe(false);
   });
 }
+
+test("正文空格按净高翻屏，反向可回看，弹窗与文末不串篇", async () => {
+  const app = await reader();
+  const area = "id:article-scroll";
+  await app.waitFor("id:article-document");
+  await app.wait(300);
+  const y = () => app.layout(area)!.y - app.layout("id:article-document")!.y;
+  const top = y(), h = app.layout(area)!.height;
+  async function key(k: string) {
+    await app.keyboard.press(k);
+    await app.wait(480);
+    return y();
+  }
+  const first = await key("space");
+  expect(first - top).toBeGreaterThan(h * 0.7);
+  expect(first - top).toBeLessThan(h);
+  expect(Math.abs(await key("shift+space") - top)).toBeLessThan(3);
+  expect(Math.abs(await key("pagedown") - first)).toBeLessThan(3);
+  await app.press("id:article-more");
+  expect(Math.abs(await key("space") - first)).toBeLessThan(3);
+  await key("escape");
+  expect(Math.abs(await key("pageup") - top)).toBeLessThan(3);
+  await app.scroll(area, 999999);
+  await app.wait(300);
+  const last = y();
+  expect(last).toBeGreaterThan(first);
+  expect(Math.abs(await key("space") - last)).toBeLessThan(3);
+});
+
+test("文章内搜索框输入空格不移动正文，离开输入后可在结果内翻屏", async () => {
+  using app = await reader();
+  const doc = "id:article-document";
+  await app.waitFor(doc);
+  await app.keyboard.press("mod+f");
+  await app.waitFor(input);
+  await app.type(input, "城市");
+  await app.wait(450);
+  const before = app.layout(doc)!.y;
+  await app.keyboard.press("space");
+  await app.wait(450);
+  expect(app.layout(doc)!.y).toBe(before);
+  expect(app.value(input)).toBe("城市 ");
+  await app.submit(input);
+  await app.waitFor(selected);
+  await app.press(selected);
+  await app.waitFor("text:河畔观察手记 · 6 篇");
+  await app.wait(400);
+
+  const after = app.layout(doc)!.y;
+  await app.keyboard.press("space");
+  await app.wait(450);
+  expect(after - app.layout(doc)!.y).toBeGreaterThan(200);
+});
+
+test("正文上下键小步滚动当前文章不切篇，J/K 切换上下篇", async () => {
+  using app = await reader();
+  const area = "id:article-scroll";
+  await app.waitFor("id:article-document");
+  await app.waitFor("text:河畔观察手记 · 1 篇");
+  await app.wait(300);
+
+  const y = () => app.layout(area)!.y - app.layout("id:article-document")!.y;
+  const top = y();
+  const h = app.layout(area)!.height;
+
+  await app.keyboard.press("down");
+  await app.wait(480);
+  const afterDown = y();
+  expect(afterDown - top).toBeGreaterThan(30);
+  expect(afterDown - top).toBeLessThan(h * 0.5);
+  expect(app.shows("text:河畔观察手记 · 1 篇")).toBe(true);
+
+  await app.keyboard.press("up");
+  await app.wait(480);
+  expect(Math.abs(y() - top)).toBeLessThan(3);
+  expect(app.shows("text:河畔观察手记 · 1 篇")).toBe(true);
+
+  await app.keyboard.press("j");
+  await app.waitFor("text:河畔观察手记 · 2 篇");
+  await app.keyboard.press("k");
+  await app.waitFor("text:河畔观察手记 · 1 篇");
+});

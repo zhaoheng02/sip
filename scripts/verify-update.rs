@@ -1,5 +1,5 @@
 // [INPUT]: NSH 打包使用的 nsh_updater、上版应用、签名清单和当前架构。
-// [OUTPUT]: 由客户端选择增量包，重建本次更新的 tar。校验同版不更新与完整包入口。
+// [OUTPUT]: 由客户端选择 Windows ZIP 或 Mac 归档的增量包，重建本次更新的 tar。校验同版不更新与完整包入口。
 // [POS]: 只读候选包。ci_verify.py 在临时目录比对完整包，绝不安装到日用目录。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use nsh_updater::{Config, delta};
@@ -19,10 +19,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("没有匹配的更新")?;
     let url = format!("https://github.com/joeseesun/sip/releases/download/v{version}");
     assert_eq!(&release.version, version);
-    assert_eq!(
-        release.url,
-        format!("{url}/Sip-{version}-{platform}.tar.gz")
-    );
+    let ext = if platform == "windows-x86_64" {
+        "zip"
+    } else {
+        "tar.gz"
+    };
+    assert_eq!(release.url, format!("{url}/Sip-{version}-{platform}.{ext}"));
     assert!(release.sha256.is_some() && release.size.is_some());
     let patch = release.delta.ok_or("上一个正式版没有匹配的差分包")?;
     assert_eq!(patch.from, client.version);

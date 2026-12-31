@@ -1,10 +1,12 @@
 /**
- * [INPUT]: shelfSession 保留检索和书摘。WeReadSettings、微信读书书架快照、查询词、书架与笔记读取服务。
+ * [INPUT]: 封面优先打开已确认的本地版。无法读取时保留详情。shelfSession 保留检索和书摘。WeReadSettings、微信读书书架快照、查询词、书架与笔记读取服务。
  * [OUTPUT]: WeReadShelfPanel 提供筛选、书籍详情与可拖动的书摘栏。
  * [POS]: BookshelfView 的云端分页。ShelfGrid 复用书格，ShelfNotes 读取笔记。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { computed, signal, Text, View } from "nsh";
+import {desk,word} from "../shelfHost"
+import {privateKey} from "../shelfPlan"
 import { Menu, type MenuItem } from "nsh/desktop";
 import { setBookMode, syncShelf, syncingWeRead as syncing } from "./WeReadSettings";
 import { openBookReader, weReadBooks, weReadStatus } from "../store/bookStore";
@@ -50,10 +52,18 @@ export function WeReadShelfPanel(props: { query: () => string; settings: () => v
     });
   });
 
-  exposeShelfResults(filteredBooks, book => detail.set(book));
+  function launch(book:WeReadBook){
+    const id=book.localBookId
+    if(!id)return detail.set(book)
+    void openBookReader(id,{beforeNavigate:()=>true}).then(ok=>{if(!ok)detail.set(book)})
+  }
+  exposeShelfResults(filteredBooks, launch);
 
   function openWeReadContextMenu(bk: WeReadBook, pos: { x: number; y: number }) {
     const items: MenuItem[] = [{ label: "书籍详情", onSelect: () => detail.set(bk) }];
+    const key=privateKey(bk.bookId)
+    items.push({label:word('assign'),onSelect:()=>desk.assign([key])},
+      {label:desk.v()['want:'+key]?word('skip'):word('next'),onSelect:()=>void desk.queue([key],!!desk.v()['want:'+key])})
     if (bk.localBookId) {
       items.push({
         label: "在 Sip 电子书阅读器中打开",
@@ -186,7 +196,7 @@ export function WeReadShelfPanel(props: { query: () => string; settings: () => v
             books={filteredBooks()}
             selected={selectedBook() ? shelfId(selectedBook()!) : ""}
             onMenu={openWeReadContextMenu}
-            onCover={(b) => detail.set(b)}
+            onCover={launch}
             onOpen={(b) => openNotesDrawer(b)}
             onNotes={(b) => openNotesDrawer(b, "mine")}
           />

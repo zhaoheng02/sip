@@ -219,35 +219,27 @@ impl RearviewLedger {
         format!("{}  {}  {} {}", entry.ts, entry.id, entry.chain, entry.receipt)
     }
 
+    /// Formats public-only columns in memory without writing a snapshot file.
+    pub fn format_snapshot_text(&self, limit: usize) -> String {
+        let (entries, stats) = self.snapshot_slice(limit);
+        build_snapshot_text(&entries, &stats)
+    }
+
+    fn snapshot_slice(&self, limit: usize) -> (Vec<RearviewEntry>, RearviewStats) {
+        let guard = self.inner.lock();
+        let stats = compute_stats(guard.entries.iter());
+        let cap = limit.max(1).min(MAX_ENTRIES);
+        let skip = guard.entries.len().saturating_sub(cap);
+        let slice: Vec<RearviewEntry> = guard.entries.iter().skip(skip).cloned().collect();
+        (slice, stats)
+    }
+
     /// Exports public-only columns to a local text file for manual user review and sharing.
     /// Zero network upload path exists by design.
     pub fn freeze_snapshot(&self, limit: usize) -> Result<RearviewSnapshot> {
         fs::create_dir_all(&self.dir)?;
-        let (entries, stats) = {
-            let guard = self.inner.lock();
-            let stats = compute_stats(guard.entries.iter());
-            let cap = limit.max(1).min(MAX_ENTRIES);
-            let skip = guard.entries.len().saturating_sub(cap);
-            let slice: Vec<RearviewEntry> = guard.entries.iter().skip(skip).cloned().collect();
-            (slice, stats)
-        };
-        let mut text = String::new();
-        text.push_str("# Sip Rearview Footprint Snapshot (Zero-Leak / Closed Vocabulary)\n");
-        text.push_str(&format!(
-            "# App: Sip {} ({}/{})\n# Exported: {}\n# Summary: total={} ok={} fail={} unknown={}\n\n",
-            crate::APP_VERSION,
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            minute_utc_timestamp(),
-            stats.total,
-            stats.ok,
-            stats.fail,
-            stats.unknown
-        ));
-        for e in &entries {
-            text.push_str(&Self::format_line(e));
-            text.push('\n');
-        }
+        let (entries, stats) = self.snapshot_slice(limit);
+        let text = build_snapshot_text(&entries, &stats);
         let stamp = Utc::now().format("%Y%m%d-%H%MZ");
         let path = self.dir.join(format!("snapshot-{stamp}.txt"));
         fs::write(&path, text.as_bytes())?;
@@ -259,6 +251,27 @@ impl RearviewLedger {
             file_path: path.to_string_lossy().into_owned(),
         })
     }
+}
+
+fn build_snapshot_text(entries: &[RearviewEntry], stats: &RearviewStats) -> String {
+    let mut text = String::new();
+    text.push_str("# Sip Rearview Footprint Snapshot (Zero-Leak / Closed Vocabulary)\n");
+    text.push_str(&format!(
+        "# App: Sip {} ({}/{})\n# Exported: {}\n# Summary: total={} ok={} fail={} unknown={}\n\n",
+        crate::APP_VERSION,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        minute_utc_timestamp(),
+        stats.total,
+        stats.ok,
+        stats.fail,
+        stats.unknown
+    ));
+    for e in entries {
+        text.push_str(&RearviewLedger::format_line(e));
+        text.push('\n');
+    }
+    text
 }
 
 fn minute_utc_timestamp() -> String {

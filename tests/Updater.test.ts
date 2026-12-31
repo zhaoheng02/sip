@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on expect, test from "nsh/test" and updater helpers from ../src/utils/updater
- * [OUTPUT]: 覆盖自动下载开关、跳过版本、进度合并和差分回退。校验 Windows 数字版本、正式版与固定安装包地址。verifies native-first update priority, error surfacing (no false "up to date"), version keys, smoothed speed/ETA transfer meter, byte/speed/ETA progress formatting, last-checked relative time, categorized error diagnosis, and AbortError detection
+ * [OUTPUT]: 覆盖自动下载开关、跳过版本、进度合并和差分回退。校验 Windows 签名检查、正式版地址与目录保护。verifies native-first update priority, error surfacing (no false "up to date"), version keys, smoothed speed/ETA transfer meter, byte/speed/ETA progress formatting, last-checked relative time, categorized error diagnosis, and AbortError detection
  * [POS]: Automated regression suite guarding Sip's dual-track OTA & native shell auto-updater
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -212,23 +212,36 @@ test("beta channel helpers detect prereleases and map channel names accurately",
   expect(isNotFoundError(new Error("TLS timeout"))).toBe(false);
 });
 
-test("Windows 手动更新只提供更高的正式版 ZIP，禁止降级或自动安装", () => {
-  const latest = { version: "0.4.10", size: 30000000 };
-  const update = resolveWindowsRelease("0.4.9", latest);
-  expect(update?.kind).toBe("app");
+test("Windows 只自动下载 NSH 验签的正式版 ZIP，保留更新说明并检查安装目录", async () => {
+  const latest = {
+    version: "0.5.10", canInstall: true, shell: false, notes: "新版说明",
+    url: "https://github.com/joeseesun/sip/releases/download/v0.5.10/Sip-0.5.10-windows-x86_64.zip",
+  };
+  const safe = async () => true;
+  const update = await resolveWindowsRelease(async () => latest, safe);
   if (update?.kind !== "app") throw new Error("缺少 Windows 新版");
-  expect(update.canInstall).toBe(false);
-  expect(update.url).toBe("https://github.com/joeseesun/sip/releases/download/v0.4.10/Sip-0.4.10-windows-x86_64.zip");
-  expect(resolveWindowsRelease("0.4.10", latest)).toBe(null);
-  expect(resolveWindowsRelease("0.4.11", latest)).toBe(null);
-  expect(resolveWindowsRelease("0.5.0", latest)).toBe(null);
-  expect(resolveWindowsRelease("0.4.10-beta.2", latest)?.version).toBe("0.4.10");
+  expect(update.notes).toBe(latest.notes);
+  expect(shouldAutoDownload(update, true, null)).toBe(true);
+  expect(shouldAutoDownload(update, false, null)).toBe(false);
+  expect(shouldAutoDownload(update, true, "app:0.5.10")).toBe(false);
+  expect(await resolveWindowsRelease(async () => null, safe)).toBe(null);
+  for (const canInstall of [false, true]) {
+    const manual = await resolveWindowsRelease(async () => ({ ...latest, canInstall }), async () => !canInstall);
+    if (manual?.kind !== "app") throw new Error("缺少手动下载入口");
+    expect(shouldAutoDownload(manual, true, null)).toBe(false);
+    expect(manual.url).toBe(latest.url);
+  }
   let rejected = 0;
-  for (const version of ["0.4.12/other", "v1.0", ""]) {
-    try { resolveWindowsRelease("0.4.7", { ...latest, version }); }
+  for (const check of [
+    async () => { throw new Error("signature mismatch"); },
+    async () => ({ ...latest, url: latest.url.replace("windows", "macos") }),
+    async () => ({ ...latest, url: latest.url.replace("github.com", "example.org") }),
+    async () => ({ ...latest, version: "0.5.10-beta.1" }),
+  ]) {
+    try { await resolveWindowsRelease(check, safe); }
     catch { rejected++; }
   }
-  expect(rejected).toBe(3);
+  expect(rejected).toBe(4);
 });
 
 test("自动下载遵守开关、跳过版本和安装权限，手动检查沿用同一规则", () => {

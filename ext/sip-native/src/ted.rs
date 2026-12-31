@@ -1,6 +1,6 @@
 /**
  * [INPUT]: desktop_process 启动后台工具。从 SubCast 数据目录优先查找 FFmpeg。在 macOS 和 Windows 使用 Sip 的 TED 登录会话。depends on crate::http_client, crate::wk_cookies, crate::state::SipState, subcast_core::{db, model, offline, transcript}, sha2, and serde_json
- * [OUTPUT]: exports TED native engine (URL/slug/topic parsing, real GraphQL viewer auth check, __NEXT_DATA__ talk/topic/search/My List fetch, HLS/MP4 proxied stream resolver, official EN+ZH-CN aligned subtitle fetch, and local audio downloader for ASR/shadowing)
+ * [OUTPUT]: exports TED native engine (URL/slug/topic/go.ted.com short-link parsing, real GraphQL viewer auth check, __NEXT_DATA__ talk/topic/search/My List fetch, HLS/MP4 proxied stream resolver, official EN+ZH-CN aligned subtitle fetch with non-English native fallback, and local audio downloader for ASR/shadowing)
  * [POS]: Native TED.com media & discovery backend in ext/sip-native, bridging TED Talks into Sip's MediaWorkspace (SubCast DB) with official bilingual transcripts and Google-capable WebKit login
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -41,6 +41,13 @@ static RE_TOPIC_URL: Lazy<Regex> = Lazy::new(|| {
 static RE_TALK_HREF: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"/talks/([a-z0-9][a-z0-9_]{3,160})"#).expect("valid ted talk href regex")
 });
+static RE_TALK_FULL_URL_IN_TEXT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)https?://(?:www\.)?ted\.com/talks/([a-z0-9][a-z0-9_-]{2,180})")
+        .expect("valid ted talk full url regex")
+});
+static SHORT_LINK_CACHE: Lazy<Mutex<HashMap<String, Option<String>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+const SHORT_LINK_CACHE_MAX: usize = 256;
 
 #[derive(Clone)]
 struct AuthCache {
@@ -160,6 +167,99 @@ pub fn is_ted_media_input(input: &str) -> bool {
     parse_ted_slug(input).is_some()
         || parse_ted_topic(input).is_some()
         || is_ted_latest_url(input)
+}
+
+pub fn is_ted_short_link(input: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(input.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if !host.eq_ignore_ascii_case("go.ted.com") {
+        return false;
+    }
+    let path = parsed.path().trim();
+    !path.is_empty() && path != "/"
+}
+
+fn is_ted_affiliated_episode(ep: &Episode) -> bool {
+    if ep.platform.as_deref() == Some("ted") {
+        return true;
+    }
+    if ep
+        .show_title
+        .as_deref()
+        .is_some_and(|s| s.to_ascii_lowercase().contains("ted"))
+    {
+        return true;
+    }
+    ep.link.as_deref().is_some_and(|raw| {
+        reqwest::Url::parse(raw.trim()).ok().is_some_and(|u| {
+            u.host_str().is_some_and(|h| {
+                matches!(
+                    h.to_ascii_lowercase().as_str(),
+                    "ted.com" | "www.ted.com" | "go.ted.com" | "audiocollective.ted.com"
+                )
+            })
+        })
+    })
+}
+
+fn extract_direct_ted_slug_from_episode(ep: &Episode) -> Option<String> {
+    if let Some(slug) = ep.video_id.as_deref().and_then(parse_ted_slug) {
+        return Some(slug);
+    }
+    if let Some(slug) = ep.link.as_deref().and_then(parse_ted_slug) {
+        return Some(slug);
+    }
+    if is_ted_affiliated_episode(ep) {
+        if let Some(notes) = ep.notes.as_deref() {
+            for caps in RE_TALK_FULL_URL_IN_TEXT.captures_iter(notes) {
+                if let Some(raw_url) = caps.get(0).map(|m| m.as_str()) {
+                    if let Some(slug) = parse_ted_slug(raw_url) {
+                        return Some(slug);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn resolve_ted_short_link(url: &str) -> Option<String> {
+    let key = url.trim().to_string();
+    if let Some(cached) = SHORT_LINK_CACHE.lock().get(&key).cloned() {
+        return cached;
+    }
+    let resp = shared_http_client()
+        .get(&key)
+        .header("User-Agent", TED_UA)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    let resolved_slug = parse_ted_slug(resp.url().as_str());
+    let mut cache = SHORT_LINK_CACHE.lock();
+    if cache.len() >= SHORT_LINK_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key, resolved_slug.clone());
+    resolved_slug
+}
+
+pub async fn resolve_episode_ted_slug(ep: &Episode) -> Option<String> {
+    if let Some(slug) = extract_direct_ted_slug_from_episode(ep) {
+        return Some(slug);
+    }
+    let link = ep.link.as_deref()?;
+    if is_ted_short_link(link) {
+        return resolve_ted_short_link(link).await;
+    }
+    None
 }
 
 fn short_hash(input: &str, len: usize) -> String {
@@ -630,28 +730,105 @@ fn align_zh_cues_to_en(en_segments: &[Segment], zh_cues: &[RawCue]) -> Vec<Optio
         .collect()
 }
 
-pub async fn fetch_subtitle_transcript(
+fn extract_native_language(next_data: &Value) -> Option<String> {
+    let vd = &next_data["props"]["pageProps"]["videoData"];
+    vd["audioInternalLanguageCode"]
+        .as_str()
+        .or_else(|| vd["internalLanguageCode"].as_str())
+        .or_else(|| vd["videoPlayerData"]["nativeLanguage"].as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn extract_translation_language(next_data: &Value) -> Option<String> {
+    next_data["props"]["pageProps"]["transcriptData"]["translation"]["language"]
+        ["internalLanguageCode"]
+        .as_str()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+async fn fetch_subtitle_for_slug(
     state: &SipState,
     episode_id: &str,
-    video_id: &str,
+    slug: &str,
 ) -> Result<Option<Transcript>> {
-    let slug = strip_ted_video_id(video_id)
-        .ok_or_else(|| anyhow!("无效的 TED 视频 ID：{video_id}"))?;
-
     let (en_res, zh_res) = tokio::join!(
         fetch_talk_next_data(slug, Some("en")),
         fetch_talk_next_data(slug, Some("zh-cn"))
     );
-    let en_data = en_res?;
-    let talk = parse_talk_page_props(slug, &en_data).ok();
+    let en_data = en_res.ok();
+    let zh_data = zh_res.ok();
+    let talk = en_data
+        .as_ref()
+        .or(zh_data.as_ref())
+        .and_then(|d| parse_talk_page_props(slug, d).ok());
     let total_dur = talk.as_ref().and_then(|t| t.duration);
 
-    let en_cues = parse_transcript_cues(&en_data, total_dur);
-    if en_cues.is_empty() {
+    let en_cues = en_data
+        .as_ref()
+        .map(|d| parse_transcript_cues(d, total_dur))
+        .unwrap_or_default();
+    let zh_cues = zh_data
+        .as_ref()
+        .and_then(|d| {
+            let lang_code = extract_translation_language(d)?;
+            if !lang_code.starts_with("zh") {
+                return None;
+            }
+            let cues = parse_transcript_cues(d, total_dur);
+            (!cues.is_empty()).then_some(cues)
+        })
+        .unwrap_or_default();
+
+    let (mut primary_cues, mut primary_lang) = if !en_cues.is_empty() {
+        (en_cues, "en".to_string())
+    } else {
+        (Vec::new(), String::new())
+    };
+
+    if primary_cues.is_empty() {
+        let native_lang = en_data
+            .as_ref()
+            .or(zh_data.as_ref())
+            .and_then(extract_native_language);
+        if let Some(ref nl) = native_lang {
+            if nl.starts_with("zh") && !zh_cues.is_empty() {
+                primary_cues = zh_cues.clone();
+                primary_lang = "zh".to_string();
+            } else if nl != "en" {
+                if let Ok(native_data) = fetch_talk_next_data(slug, Some(nl)).await {
+                    let native_cues = parse_transcript_cues(&native_data, total_dur);
+                    if !native_cues.is_empty() {
+                        primary_cues = native_cues;
+                        primary_lang = nl.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    if primary_cues.is_empty() && !zh_cues.is_empty() {
+        primary_cues = zh_cues.clone();
+        primary_lang = "zh".to_string();
+    }
+
+    if primary_cues.is_empty() {
+        if let Ok(default_data) = fetch_talk_next_data(slug, None).await {
+            let default_cues = parse_transcript_cues(&default_data, total_dur);
+            if !default_cues.is_empty() {
+                primary_cues = default_cues;
+                primary_lang = extract_translation_language(&default_data)
+                    .unwrap_or_else(|| "en".to_string());
+            }
+        }
+    }
+
+    if primary_cues.is_empty() {
         return Ok(None);
     }
 
-    let segments: Vec<Segment> = en_cues
+    let segments: Vec<Segment> = primary_cues
         .into_iter()
         .map(|c| Segment {
             start: c.start,
@@ -666,33 +843,17 @@ pub async fn fetch_subtitle_transcript(
         return Ok(None);
     }
 
-    let zh_aligned = zh_res
-        .ok()
-        .and_then(|zh_data| {
-            let lang_code = zh_data["props"]["pageProps"]["transcriptData"]["translation"]
-                ["language"]["internalLanguageCode"]
-                .as_str()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !lang_code.starts_with("zh") {
-                return None;
-            }
-            let zh_cues = parse_transcript_cues(&zh_data, total_dur);
-            if zh_cues.is_empty() {
-                return None;
-            }
-            let aligned = align_zh_cues_to_en(&segments, &zh_cues);
-            if aligned.iter().any(|s| s.is_some()) {
-                Some(aligned)
-            } else {
-                None
-            }
-        });
+    let zh_aligned = if !primary_lang.starts_with("zh") && !zh_cues.is_empty() {
+        let aligned = align_zh_cues_to_en(&segments, &zh_cues);
+        aligned.iter().any(|s| s.is_some()).then_some(aligned)
+    } else {
+        None
+    };
 
     let transcript = Transcript {
         episode_id: episode_id.to_string(),
         source: "ted".to_string(),
-        language: "en".to_string(),
+        language: primary_lang,
         segments,
     };
 
@@ -708,6 +869,26 @@ pub async fn fetch_subtitle_transcript(
     }
 
     Ok(Some(transcript))
+}
+
+pub async fn fetch_subtitle_transcript(
+    state: &SipState,
+    episode_id: &str,
+    video_id: &str,
+) -> Result<Option<Transcript>> {
+    let slug = strip_ted_video_id(video_id)
+        .ok_or_else(|| anyhow!("无效的 TED 视频 ID：{video_id}"))?;
+    fetch_subtitle_for_slug(state, episode_id, slug).await
+}
+
+pub async fn fetch_subtitle_for_episode(
+    state: &SipState,
+    ep: &Episode,
+) -> Result<Option<Transcript>> {
+    let Some(slug) = resolve_episode_ted_slug(ep).await else {
+        return Ok(None);
+    };
+    fetch_subtitle_for_slug(state, &ep.id, &slug).await
 }
 
 pub async fn resolve_video_stream(
@@ -1730,5 +1911,83 @@ mod tests {
         assert_eq!(cues[0].text, "Hello world");
         assert!((cues[0].start - 1.0).abs() < 0.001);
         assert!((cues[0].end - 4.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn validates_ted_short_links_strictly() {
+        assert!(is_ted_short_link("http://go.ted.com/sandramatz"));
+        assert!(is_ted_short_link("https://GO.TED.COM/billmckibben"));
+        assert!(!is_ted_short_link("https://go.ted.com/"));
+        assert!(!is_ted_short_link("https://go.ted.com"));
+        assert!(!is_ted_short_link("https://evil.example.com/go.ted.com/x"));
+        assert!(!is_ted_short_link("https://go.ted.com.evil.test/x"));
+        assert!(!is_ted_short_link("ftp://go.ted.com/x"));
+    }
+
+    #[test]
+    fn extracts_direct_ted_slug_only_for_ted_episodes() {
+        let with_video_id = Episode {
+            video_id: Some("ted:demo_talk_2026".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            extract_direct_ted_slug_from_episode(&with_video_id).as_deref(),
+            Some("demo_talk_2026")
+        );
+
+        let with_link = Episode {
+            link: Some("https://www.ted.com/talks/sandra_matz_is_ai_turning_us_all_into_the_same_person".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            extract_direct_ted_slug_from_episode(&with_link).as_deref(),
+            Some("sandra_matz_is_ai_turning_us_all_into_the_same_person")
+        );
+
+        let ted_notes = Episode {
+            show_title: Some("TED Talks Daily".into()),
+            link: Some("http://go.ted.com/sandramatz".into()),
+            notes: Some("Watch at https://www.ted.com/talks/sandra_matz_is_ai_turning_us_all_into_the_same_person today.".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            extract_direct_ted_slug_from_episode(&ted_notes).as_deref(),
+            Some("sandra_matz_is_ai_turning_us_all_into_the_same_person")
+        );
+
+        let non_ted_notes = Episode {
+            show_title: Some("Random Tech Podcast".into()),
+            link: Some("https://example.com/ep1".into()),
+            notes: Some("We discuss https://www.ted.com/talks/sandra_matz_is_ai_turning_us_all_into_the_same_person briefly.".into()),
+            ..Default::default()
+        };
+        assert_eq!(extract_direct_ted_slug_from_episode(&non_ted_notes), None);
+    }
+
+    #[test]
+    fn extracts_non_english_native_language_from_next_data() {
+        let sample = json!({
+            "props": {
+                "pageProps": {
+                    "videoData": {
+                        "audioInternalLanguageCode": "es",
+                        "internalLanguageCode": "en",
+                        "videoPlayerData": { "nativeLanguage": "fr" }
+                    }
+                }
+            }
+        });
+        assert_eq!(extract_native_language(&sample).as_deref(), Some("es"));
+
+        let fallback = json!({
+            "props": {
+                "pageProps": {
+                    "videoData": {
+                        "videoPlayerData": { "nativeLanguage": "JA" }
+                    }
+                }
+            }
+        });
+        assert_eq!(extract_native_language(&fallback).as_deref(), Some("ja"));
     }
 }

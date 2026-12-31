@@ -1,10 +1,17 @@
 /**
- * [INPUT]: NSH signal 与文章、音视频各自的侧栏标签偏好。
- * [OUTPUT]: 按固定顺序过滤未知和重复标签。计算伴读可见页和专注状态。
+ * [INPUT]: MediaEpisode 提供音频和视频来源。NSH signal 与文章、音视频各自的侧栏标签偏好。
+ * [OUTPUT]: 播放和预览共用音频优先规则。按固定顺序过滤未知和重复标签。计算伴读可见页和专注状态。
  * [POS]: 设置页与阅读器共用标签规则。SipShell 与播放器共用退出顺序。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { signal } from "nsh";
+import type { MediaEpisode } from "../types";
+
+// 精选播客常附同集视频。只切换播放视图，保留原始视频编号供下载和字幕使用。
+export function playbackVideoId(ep: Pick<MediaEpisode, "videoId" | "audioUrl" | "origin" | "guid">) {
+  if (!ep.videoId || ep.origin === "local" || ep.guid === ep.videoId) return ep.videoId;
+  return /^https?:\/\//i.test(ep.audioUrl?.trim() ?? "") ? null : ep.videoId;
+}
 
 export const optionalMediaTabs = ["deep", "cards", "guide"] as const;
 export type OptionalMediaTab = typeof optionalMediaTabs[number];

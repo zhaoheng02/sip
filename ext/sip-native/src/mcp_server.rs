@@ -157,11 +157,22 @@ pub fn start_mcp_server(state: Arc<SipState>) {
         let port = listener.local_addr()?.port();
         endpoint.port.store(port, std::sync::atomic::Ordering::Relaxed);
         tokio::spawn(async move {
+            let mut accept_err_streak = 0u32;
             loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    continue;
-                };
-                tokio::spawn(Arc::clone(&endpoint).serve(stream));
+                match listener.accept().await {
+                    Ok((stream, _)) => {
+                        accept_err_streak = 0;
+                        tokio::spawn(Arc::clone(&endpoint).serve(stream));
+                    }
+                    Err(err) => {
+                        accept_err_streak = accept_err_streak.saturating_add(1);
+                        let delay = crate::book_server::next_accept_backoff_ms(accept_err_streak);
+                        if accept_err_streak == 1 || accept_err_streak % 20 == 0 {
+                            crate::watchdog::record_breadcrumb("net:mcp_accept_err", Some(&err.to_string()));
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    }
+                }
             }
         });
         Ok::<u16, anyhow::Error>(port)
@@ -457,14 +468,12 @@ pub fn get_mcp_status_payload(state: &SipState) -> Value {
     let hl_count = state
         .rss_db
         .lock()
-        .list_highlights(None, None)
-        .map(|v| v.len())
+        .count_highlights()
         .unwrap_or(0);
     let art_count = state
         .rss_db
         .lock()
-        .list_articles(None, None, None, None, false, false, None, 500)
-        .map(|v| v.len())
+        .count_articles()
         .unwrap_or(0);
     let book_count = state
         .book_db
@@ -553,7 +562,7 @@ fn published_tools_match_available_features() {
     let tools = mcp_tools_schema();
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, [
-        // 20 Read
+        // 21 Read
         "sip_search_knowledge",
         "sip_list_highlights",
         "sip_get_document",
@@ -571,6 +580,7 @@ fn published_tools_match_available_features() {
         "sip_list_vocab",
         "sip_lookup_word",
         "sip_get_daily_briefing",
+        "sip_recommend_books",
         "sip_get_recommendations",
         "sip_get_learning_stats",
         "sip_run_diagnostics",

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: desktopPlatform 归一化运行平台。depends on nsh primitives (Text, View) and Tooltip / TooltipProps from "nsh/base"
- * [OUTPUT]: isMacPlatform 选择快捷键标记。exports SipTooltip (with SipTooltipProps) and formatPlatformShortcut, a custom theme-aware floating tooltip pill supporting cross-platform monospaced keyboard shortcut keycaps and zero hover jitter
+ * [OUTPUT]: 标签与快捷键都为空时禁用浮层。isMacPlatform 选择快捷键标记。exports SipTooltip (with SipTooltipProps) and formatPlatformShortcut, a custom theme-aware floating tooltip pill supporting cross-platform monospaced keyboard shortcut keycaps and zero hover jitter
  * [POS]: Shared custom tooltip primitive replacing native OS/browser tooltips across all icon-only toolbar controls, collapsed navigation rails, and compact icon buttons
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -90,7 +90,7 @@ export function SipTooltip(props: SipTooltipProps) {
       offset={props.offset ?? 6}
       margin={8}
       delay={props.delay ?? 260}
-      disabled={resolvedDisabled()}
+      disabled={resolvedDisabled() || (!resolvedLabel()?.trim() && !shortcutDisplay())}
       startingStyle={reduceMotion() ? undefined : { opacity: 0, scale: 0.96 }}
       endingStyle={reduceMotion() ? undefined : { opacity: 0, scale: 0.96 }}
       style={{

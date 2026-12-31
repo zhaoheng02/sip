@@ -37,6 +37,76 @@ pub(super) fn extract_tool_calls(raw: &str) -> Vec<(String, Value)> {
     out
 }
 
+pub(super) fn humanize_tool_error(raw: &str) -> String {
+    let trimmed = raw.replace(['\r', '\n'], " ");
+    let mut s = trimmed.trim().to_string();
+    if s.is_empty() {
+        return "已跳过".to_string();
+    }
+    if s.starts_with('{') || s.starts_with('[') {
+        if let Ok(val) = serde_json::from_str::<Value>(&s) {
+            let extracted = val
+                .get("error")
+                .or_else(|| val.get("message"))
+                .or_else(|| val.get("detail"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty());
+            match extracted {
+                Some(m) => s = m.to_string(),
+                None => return "已跳过".to_string(),
+            }
+        } else {
+            return "已跳过".to_string();
+        }
+    }
+    if let Some(idx) = s.find("{\"").or_else(|| s.find("[{")) {
+        s = s[..idx].trim().to_string();
+    }
+    if s.is_empty() {
+        return "已跳过".to_string();
+    }
+    let lower = s.to_lowercase();
+    if lower.contains("missing query")
+        || lower.contains("invalid param")
+        || lower.contains("required")
+        || lower.contains("missing")
+        || lower.contains("query")
+        || s.contains("缺少")
+        || s.contains("参数")
+    {
+        return "参数不完整，已跳过".to_string();
+    }
+    if lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("dns")
+        || lower.contains("connect")
+        || lower.contains("network")
+        || lower.contains("429")
+        || lower.contains("502")
+        || lower.contains("503")
+    {
+        return "网络暂时未连通".to_string();
+    }
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("cookie")
+        || lower.contains("api key")
+        || s.contains("未登录")
+        || s.contains("未配置")
+    {
+        return "尚未配置或登录".to_string();
+    }
+    if lower.contains("404")
+        || lower.contains("not found")
+        || s.contains("不存在")
+        || s.contains("未找到")
+    {
+        return "未找到匹配记录".to_string();
+    }
+    truncate_chars(&s, 48)
+}
+
 pub(super) fn tool_display_label(tool: &str) -> String {
     match tool {
         "sip_get_settings" => "读取 Sip 设置".to_string(),
@@ -62,7 +132,20 @@ pub(super) fn tool_display_label(tool: &str) -> String {
         "sip_list_highlights" => "读取划线笔记".to_string(),
         "sip_add_highlight" => "保存笔记".to_string(),
         "sip_get_daily_briefing" => "读取今日简报".to_string(),
+        "sip_recommend_books" => "查找与核验书籍".to_string(),
+        "sip_find_tools" => "检索产品能力".to_string(),
         "sip_get_recommendations" => "获取阅读推荐".to_string(),
+        "sip_update_article" => "更新文章状态".to_string(),
+        "sip_update_episode" => "更新单集状态".to_string(),
+        "sip_manage_highlight" => "管理划线笔记".to_string(),
+        "sip_export_knowledge" => "导出知识笔记".to_string(),
+        "sip_rate_vocab" => "记录生词复习".to_string(),
+        "sip_translate" => "翻译内容".to_string(),
+        "sip_generate_cards" => "生成学习卡片".to_string(),
+        "sip_run_pipeline" => "执行内容流水线".to_string(),
+        "sip_ask_content" => "内容深度问答".to_string(),
+        "sip_run_diagnostics" => "运行健康诊断".to_string(),
+        "sip_send_feedback" => "提交产品反馈".to_string(),
         "sip_lookup_word" => "查离线词典".to_string(),
         "sip_add_vocab" => "加入生词本".to_string(),
         "sip_list_vocab" => "查看生词本".to_string(),
@@ -73,6 +156,7 @@ pub(super) fn tool_display_label(tool: &str) -> String {
         "sip_research" => "跨平台调研".to_string(),
         "sip_fetch_content" => "抓取内容详情".to_string(),
         "sip_update_user_profile" => "更新读者档案".to_string(),
+        "sip_generate_image" => "调用生图模型".to_string(),
         "sip_get_learning_stats" => "查看学习统计".to_string(),
         "sip_trigger_sync" => "触发云端同步".to_string(),
         other => other.to_string(),
@@ -80,11 +164,392 @@ pub(super) fn tool_display_label(tool: &str) -> String {
 }
 
 pub(super) fn is_write_tool(tool: &str) -> bool {
-    if matches!(tool, "sip_update_settings" | "sip_update_user_profile") {
+    if matches!(
+        tool,
+        "sip_update_settings" | "sip_update_user_profile" | "sip_generate_image"
+    ) {
         return true;
+    }
+    if matches!(tool, "sip_find_tools" | "sip_recommend_books") {
+        return false;
     }
     crate::capabilities::find_capability(tool)
         .is_some_and(|spec| spec.access == crate::capabilities::CapabilityAccess::Write)
+}
+
+const CORE_TOOL_NAMES: &[&str] = &[
+    "sip_search_knowledge",
+    "sip_discover_web",
+    "sip_fetch_content",
+    "sip_get_document",
+    "sip_get_episode",
+    "sip_research",
+    "sip_list_subscriptions",
+    "sip_subscribe",
+    "sip_recommend_books",
+    "sip_get_recommendations",
+    "sip_save_url",
+    "sip_add_highlight",
+    "sip_update_settings",
+    "sip_get_settings",
+    "sip_generate_image",
+    "sip_find_tools",
+];
+
+fn builtin_assistant_tool_defs() -> Vec<subcast_core::llm::ToolDefinition> {
+    vec![
+        subcast_core::llm::ToolDefinition {
+            name: "sip_get_settings".into(),
+            description: "读取当前 Sip 全部外观/阅读/双语/字幕/侧栏/心跳设置与账号快照。".into(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        subcast_core::llm::ToolDefinition {
+            name: "sip_update_settings".into(),
+            description: "直接修改并实时应用 Sip 设置（themeId, colorMode, fontSize, lineHeight, bilingualDefaultMode, bilingualOrder, subtitleMode, showWalk, showBookshelf, heartbeatEnabled, quietHoursStart 等）。".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "themeId": { "type": "string" },
+                    "colorMode": { "type": "string", "enum": ["system", "light", "dark"] },
+                    "fontSize": { "type": "integer" },
+                    "lineHeight": { "type": "number" },
+                    "bilingualDefaultMode": { "type": "string", "enum": ["bilingual", "zh", "orig"] },
+                    "bilingualOrder": { "type": "string", "enum": ["orig-first", "zh-first"] },
+                    "subtitleMode": { "type": "string" },
+                    "showWalk": { "type": "boolean" },
+                    "showBookshelf": { "type": "boolean" },
+                    "heartbeatEnabled": { "type": "boolean" },
+                    "quietHoursStart": { "type": "integer" },
+                    "quietHoursEnd": { "type": "integer" }
+                }
+            }),
+        },
+        subcast_core::llm::ToolDefinition {
+            name: "sip_generate_image".into(),
+            description: "调用 Sip 后台已配置的生图引擎生成图片或信息图并内联展示给读者。".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "description": "详细的中文或英文画面描述" },
+                    "aspectRatio": { "type": "string", "enum": ["1:1", "16:9", "3:4", "4:3", "9:16"] },
+                    "style": { "type": "string", "enum": ["auto", "swiss_editorial", "apple_bento", "nyt_data", "isometric_tech", "dark_keynote", "blueprint", "risograph", "clean_sketchnote"] }
+                },
+                "required": ["prompt"]
+            }),
+        },
+        subcast_core::llm::ToolDefinition {
+            name: "sip_update_user_profile".into(),
+            description: "仅在读者明确要求记住个人身份、行业或长期兴趣时追加一行到 USER.md。".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "append": { "type": "string", "description": "一句话读者档案线索" }
+                },
+                "required": ["append"]
+            }),
+        },
+        subcast_core::llm::ToolDefinition {
+            name: "sip_find_tools".into(),
+            description: "按关键词动态检索 Sip 全部 46+ 项产品能力（退订、分组、标已读/收藏、下载电子书、播客导读、导出 EPUB/Obsidian、生词复习、翻译、生成卡片、流水线、同步、诊断等），返回精确参数定义与破坏性标注。".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "中文或英文能力关键词，如 '退订'、'导出 epub'、'已读'、'分组'、'生词'" },
+                    "access": { "type": "string", "enum": ["all", "read", "write"], "default": "all" }
+                },
+                "required": ["query"]
+            }),
+        },
+    ]
+}
+
+fn all_assistant_tool_defs() -> Vec<subcast_core::llm::ToolDefinition> {
+    let mut out: Vec<subcast_core::llm::ToolDefinition> = crate::capabilities::all_capabilities()
+        .iter()
+        .map(|spec| subcast_core::llm::ToolDefinition {
+            name: spec.name.to_string(),
+            description: spec.description.to_string(),
+            input_schema: (spec.input_schema)(),
+        })
+        .collect();
+    out.extend(builtin_assistant_tool_defs());
+    out
+}
+
+pub(super) fn core_tool_definitions() -> Vec<subcast_core::llm::ToolDefinition> {
+    let all = all_assistant_tool_defs();
+    CORE_TOOL_NAMES
+        .iter()
+        .filter_map(|name| all.iter().find(|d| d.name == *name).cloned())
+        .collect()
+}
+
+pub(super) fn tool_definitions_for_names(names: &[String]) -> Vec<subcast_core::llm::ToolDefinition> {
+    let all = all_assistant_tool_defs();
+    let mut out = Vec::new();
+    for name in names {
+        if let Some(def) = all.iter().find(|d| d.name == *name) {
+            out.push(def.clone());
+        }
+    }
+    out
+}
+
+fn expand_tool_query_terms(query: &str) -> Vec<String> {
+    let low = query.trim().to_lowercase();
+    let mut terms: Vec<String> = low
+        .split(|c: char| !c.is_alphanumeric() && !('\u{4e00}'..='\u{9fff}').contains(&c))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    const ALIASES: &[(&[&str], &[&str])] = &[
+        (&["订阅", "关注", "subscribe", "rss"], &["subscribe", "subscription", "rss"]),
+        (&["退订", "取消订阅", "删除订阅", "unsubscribe"], &["unsubscribe"]),
+        (&["分组", "重命名", "整理", "group", "folder"], &["manage_subscription", "subscription"]),
+        (&["已读", "未读", "收藏", "书签", "mark", "read", "bookmark"], &["update_article", "update_episode"]),
+        (&["播客", "单集", "导读", "精读", "字幕", "转写", "podcast", "episode"], &["episode", "show", "transcript"]),
+        (&["电子书", "书", "荐书", "下载书", "book", "ebook"], &["book", "recommend_books", "download_book"]),
+        (&["导出", "epub", "obsidian", "markdown", "kindle", "export"], &["export_epub", "export_knowledge"]),
+        (&["生词", "单词", "背词", "词典", "vocab", "word", "dict"], &["vocab", "lookup_word"]),
+        (&["划线", "笔记", "删除笔记", "highlight", "note"], &["highlight"]),
+        (&["翻译", "双语", "translate"], &["translate"]),
+        (&["卡片", "闪卡", "card"], &["generate_cards"]),
+        (&["流水线", "pipeline"], &["run_pipeline"]),
+        (&["同步", "webdav", "sync"], &["trigger_sync"]),
+        (&["诊断", "体检", "doctor", "health"], &["diagnostics"]),
+        (&["设置", "主题", "字号", "深色", "settings"], &["settings"]),
+        (&["画图", "配图", "生图", "image"], &["generate_image"]),
+        (&["反馈", "feedback"], &["send_feedback"]),
+        (&["统计", "stats"], &["learning_stats"]),
+        (&["简报", "早报", "briefing"], &["daily_briefing"]),
+        (&["推荐", "recommend"], &["recommend"]),
+        (&["剪藏", "保存链接", "clip", "save"], &["save_url", "clip_social"]),
+    ];
+    for (triggers, mapped) in ALIASES {
+        if triggers.iter().any(|t| low.contains(t)) {
+            for m in *mapped {
+                if !terms.iter().any(|x| x == m) {
+                    terms.push((*m).to_string());
+                }
+            }
+        }
+    }
+    terms
+}
+
+fn compact_schema_params(schema: &Value) -> (Vec<String>, Value) {
+    let required = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut params = serde_json::Map::new();
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        for (k, v) in props.iter().take(12) {
+            let mut info = serde_json::Map::new();
+            if let Some(t) = v.get("type") {
+                info.insert("type".into(), t.clone());
+            }
+            if let Some(e) = v.get("enum") {
+                info.insert("enum".into(), e.clone());
+            }
+            if let Some(d) = v.get("description").and_then(Value::as_str) {
+                info.insert("desc".into(), json!(truncate_chars(d, 72)));
+            }
+            params.insert(k.clone(), Value::Object(info));
+        }
+    }
+    (required, Value::Object(params))
+}
+
+fn execute_find_tools(args: &Value) -> Value {
+    let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+    let access_filter = args
+        .get("access")
+        .and_then(Value::as_str)
+        .unwrap_or("all")
+        .trim()
+        .to_ascii_lowercase();
+    let terms = expand_tool_query_terms(query);
+    let q_low = query.to_lowercase();
+
+    let mut scored: Vec<(i32, Value)> = Vec::new();
+    for spec in crate::capabilities::all_capabilities() {
+        let access_str = spec.access.as_str();
+        if access_filter != "all" && access_str != access_filter {
+            continue;
+        }
+        let hay = format!("{} {} {}", spec.name, spec.title, spec.description).to_lowercase();
+        let mut score = if q_low.is_empty() { 1 } else { 0 };
+        if !q_low.is_empty() && hay.contains(&q_low) {
+            score += 10;
+        }
+        for t in &terms {
+            if spec.name.to_lowercase().contains(t) {
+                score += 6;
+            } else if hay.contains(t) {
+                score += 3;
+            }
+        }
+        if score == 0 {
+            continue;
+        }
+        let (required, params) = compact_schema_params(&(spec.input_schema)());
+        scored.push((
+            score,
+            json!({
+                "name": spec.name,
+                "label": tool_display_label(spec.name),
+                "access": access_str,
+                "destructive": spec.destructive_hint,
+                "description": truncate_chars(spec.description, 110),
+                "required": required,
+                "params": params,
+            }),
+        ));
+    }
+    for def in builtin_assistant_tool_defs() {
+        if def.name == "sip_find_tools" {
+            continue;
+        }
+        let is_write = is_write_tool(&def.name);
+        let access_str = if is_write { "write" } else { "read" };
+        if access_filter != "all" && access_str != access_filter {
+            continue;
+        }
+        let hay = format!("{} {}", def.name, def.description).to_lowercase();
+        let mut score = if q_low.is_empty() { 1 } else { 0 };
+        if !q_low.is_empty() && hay.contains(&q_low) {
+            score += 10;
+        }
+        for t in &terms {
+            if def.name.to_lowercase().contains(t) {
+                score += 6;
+            } else if hay.contains(t) {
+                score += 3;
+            }
+        }
+        if score == 0 {
+            continue;
+        }
+        let (required, params) = compact_schema_params(&def.input_schema);
+        scored.push((
+            score,
+            json!({
+                "name": def.name,
+                "label": tool_display_label(&def.name),
+                "access": access_str,
+                "destructive": false,
+                "description": truncate_chars(&def.description, 110),
+                "required": required,
+                "params": params,
+            }),
+        ));
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let tools: Vec<Value> = scored.into_iter().take(12).map(|(_, v)| v).collect();
+    json!({
+        "count": tools.len(),
+        "query": query,
+        "tools": tools,
+    })
+}
+
+/// Builds a concise prompt guide generated from the core tool set plus `sip_find_tools` discovery.
+pub(super) fn build_core_tools_guide() -> String {
+    let mut lines = Vec::with_capacity(CORE_TOOL_NAMES.len() + 2);
+    for name in CORE_TOOL_NAMES {
+        let label = tool_display_label(name);
+        let hint = match *name {
+            "sip_search_knowledge" => "检索用户全部划线、文章、播客字幕、书籍和笔记 {\"query\":\"...\"}",
+            "sip_discover_web" => "跨平台实时搜索发现 {\"platform\":\"...\",\"target\":\"content|creators|auto\",\"query\":\"...\"}",
+            "sip_fetch_content" => "抓取任意链接/单集/文章详情 {\"target\":\"...\"}",
+            "sip_get_document" => "读取文章、笔记、单集或书籍正文 {\"id\":\"...\"}",
+            "sip_get_episode" => "读取单集字幕/导读/精读 {\"id\":\"...\"}",
+            "sip_research" => "跨平台调研 {\"topic\":\"...\"}",
+            "sip_list_subscriptions" => "列出已订阅 RSS/社交账号/播客/Obsidian 文件夹 {}",
+            "sip_subscribe" => "订阅任意 RSS/播客/YouTube/B站/社交账号 {\"input\":\"...\"}",
+            "sip_recommend_books" => "从本地书架、微信摘录与公版书库核验荐书 {\"topic\":\"...\",\"scope\":\"all|local|public\",\"count\":1}",
+            "sip_get_recommendations" => "获取个性化文章/播客/书籍推荐 {\"kind\":\"article|media|book\",\"limit\":6}",
+            "sip_save_url" => "剪藏网页 {\"url\":\"https://...\"}",
+            "sip_add_highlight" => "新增划线/笔记 {\"source_title\":\"...\",\"quote_orig\":\"...\",\"note\":\"...\"}",
+            "sip_update_settings" => "直接修改并应用 Sip 设置 {\"themeId\":\"...\",\"colorMode\":\"dark\",\"fontSize\":18}",
+            "sip_get_settings" => "读取当前 Sip 全部设置与账号快照 {}",
+            "sip_generate_image" => "调用后台生图引擎出图并内联展示 {\"prompt\":\"...\",\"aspectRatio\":\"1:1|16:9|3:4\"}",
+            "sip_find_tools" => "按需检索其余全部产品能力与精确参数 {\"query\":\"退订 / 分组 / 标已读 / 导出 epub / 播客导读 / 生词 / 翻译 / 同步 / 诊断\"}",
+            _ => "",
+        };
+        if !hint.is_empty() {
+            lines.push(format!("- {name}（{label}）—— {hint}"));
+        }
+    }
+    format!(
+        "核心工具（如需退订、整理分组、标已读/收藏、下载电子书、播客导读、导出 EPUB/Obsidian、生词复习、翻译、生成卡片、流水线、同步、健康诊断等能力，请先调 `sip_find_tools` 获取精确参数后立即执行）：\n{}",
+        lines.join("\n")
+    )
+}
+
+/// Returns a human-readable confirmation summary when a tool call is destructive and must wait for user confirmation.
+pub(super) fn destructive_confirmation_summary(
+    state: &Arc<SipState>,
+    tool: &str,
+    args: &Value,
+) -> Option<String> {
+    if tool == "sip_unsubscribe" {
+        let id = args
+            .get("id")
+            .or_else(|| args.get("feed_id"))
+            .or_else(|| args.get("show_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let name = if !id.is_empty() {
+            state
+                .rss_db
+                .lock()
+                .list_personal_feeds()
+                .ok()
+                .and_then(|feeds| feeds.into_iter().find(|f| f.id == id).map(|f| f.title))
+                .or_else(|| {
+                    subcast_core::db::list_shows(&state.subcast.db.lock())
+                        .ok()
+                        .and_then(|shows| shows.into_iter().find(|s| s.id == id).map(|s| s.title))
+                })
+                .unwrap_or_else(|| id.to_string())
+        } else {
+            args.get("query")
+                .or_else(|| args.get("url"))
+                .and_then(Value::as_str)
+                .unwrap_or("指定订阅源")
+                .to_string()
+        };
+        return Some(format!("退订订阅源「{name}」"));
+    }
+    if tool == "sip_manage_highlight" {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if action == "delete" || action == "remove" {
+            let id = args.get("id").and_then(Value::as_str).unwrap_or("指定条目");
+            return Some(format!("删除笔记/划线（ID：{id}）"));
+        }
+        return None;
+    }
+    if tool == "sip_send_feedback" {
+        return Some("提交产品反馈".to_string());
+    }
+    crate::capabilities::find_capability(tool)
+        .filter(|spec| spec.destructive_hint)
+        .map(|spec| format!("{}（{}）", tool_display_label(spec.name), spec.title))
 }
 
 fn canonicalize_json(val: &Value) -> Value {
@@ -255,6 +720,25 @@ fn summarize_capability_output(tool: &str, val: &Value) -> String {
             0 => "暂无新推荐".to_string(),
             n => format!("获取 {n} 条推荐"),
         },
+        "sip_recommend_books" => match count_from_keys(val, &["books", "cards"]).unwrap_or(0) {
+            0 => "当前范围未命中书籍".to_string(),
+            n => format!("核验推荐 {n} 本书"),
+        },
+        "sip_find_tools" => match count_from_keys(val, &["tools"]).unwrap_or(0) {
+            0 => "未找到对应能力".to_string(),
+            n => format!("检索到 {n} 项可用能力"),
+        },
+        "sip_update_article" => "已更新文章状态".to_string(),
+        "sip_update_episode" => "已更新单集状态".to_string(),
+        "sip_manage_highlight" => "已更新笔记".to_string(),
+        "sip_export_knowledge" => "已导出知识笔记".to_string(),
+        "sip_rate_vocab" => "已记录生词复习".to_string(),
+        "sip_translate" => "已完成翻译".to_string(),
+        "sip_generate_cards" => "已生成学习卡片".to_string(),
+        "sip_run_pipeline" => "已完成内容流水线".to_string(),
+        "sip_ask_content" => "已完成深度问答".to_string(),
+        "sip_run_diagnostics" => "已完成健康诊断".to_string(),
+        "sip_send_feedback" => "已提交反馈".to_string(),
         "sip_lookup_word" => "已查询词典".to_string(),
         "sip_subscribe" | "sip_add_rss_subscription" => "已添加订阅".to_string(),
         "sip_unsubscribe" => "已取消订阅".to_string(),
@@ -621,6 +1105,7 @@ fn apply_sip_settings_patch(state: &SipState, args: &Value) -> Result<(Value, Va
     bool_setting!("showAssistant", show_assistant);
     bool_setting!("showWalk", show_walk);
     bool_setting!("showDiscover", show_discover);
+    bool_setting!("showHistory", show_history);
     bool_setting!("showBookshelf", show_bookshelf);
     bool_setting!("showClips", show_clips);
     bool_setting!("showSaved", show_saved);
@@ -781,6 +1266,18 @@ pub(super) fn execute_assistant_tool(
     args: &Value,
 ) -> ToolExecOutcome {
     match tool {
+        "sip_find_tools" => {
+            let val = execute_find_tools(args);
+            ToolExecOutcome {
+                ok: true,
+                summary: summarize_capability_output("sip_find_tools", &val),
+                output: val,
+                settings_patch: None,
+                refresh_subscriptions: false,
+                refresh_books: false,
+                refresh_highlights: false,
+            }
+        }
         "sip_get_settings" => {
             let s = state.rss_db.lock().get_sip_settings();
             let cfg = load_config(&state.data_dir);
@@ -805,6 +1302,7 @@ pub(super) fn execute_assistant_tool(
                     "showAssistant": s.show_assistant,
                     "showWalk": s.show_walk,
                     "showDiscover": s.show_discover,
+                    "showHistory": s.show_history,
                     "showBookshelf": s.show_bookshelf,
                     "showClips": s.show_clips,
                     "showSaved": s.show_saved,
@@ -872,7 +1370,7 @@ pub(super) fn execute_assistant_tool(
                 },
                 Err(e) => ToolExecOutcome {
                     ok: false,
-                    summary: format!("更新档案失败：{e}"),
+                    summary: humanize_tool_error(&e.to_string()),
                     output: json!({ "error": e.to_string() }),
                     settings_patch: None,
                     refresh_subscriptions: false,
@@ -898,6 +1396,7 @@ pub(super) fn execute_assistant_tool(
                         | "sip_manage_highlight"
                         | "sip_save_url"
                         | "sip_clip_social"
+                        | "sip_update_article"
                 );
                 ToolExecOutcome {
                     ok: true,
@@ -911,7 +1410,7 @@ pub(super) fn execute_assistant_tool(
             }
             Err(e) => ToolExecOutcome {
                 ok: false,
-                summary: truncate_chars(&e.to_string(), 80),
+                summary: humanize_tool_error(&e.to_string()),
                 output: json!({ "error": e.to_string() }),
                 settings_patch: None,
                 refresh_subscriptions: false,

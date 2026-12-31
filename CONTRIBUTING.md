@@ -6,7 +6,7 @@ Use Chinese or English. Describe the user-visible change, include checks and use
 
 ## 开发与测试
 
-按 [README](README.md#从源码运行) 准备环境。`subcast-core` 与离线词典已内嵌在本仓库 `ext/subcast-core/` 与 `ext/sip-native/assets/dict/en.json`，无需克隆相邻 `../subcast` 目录。使用 Rust 1.99.1、NSH 0.9.0、CMake 和 Xcode 命令行工具。缺少 Rust 工具链时执行 `rustup toolchain install 1.99.1`。
+按 [README](README.md#从源码运行) 准备环境。`subcast-core` 与离线词典已内嵌在本仓库 `ext/subcast-core/` 与 `ext/sip-native/assets/dict/en.json`，无需克隆相邻 `../subcast` 目录。使用 Rust 1.99.1、NSH 0.11.1、CMake 和 Xcode 命令行工具。缺少 Rust 工具链时执行 `rustup toolchain install 1.99.1`。
 
 ```sh
 export RUSTUP_TOOLCHAIN=1.99.1
@@ -23,6 +23,17 @@ cargo test --locked --manifest-path ext/sip-native/Cargo.toml
 `scripts/prepare.sh` 从 `ext/sip-native/Cargo.lock` 为 NSH 的两个工作区提供初始依赖版本。发现图标库和宿主使用不同版本的 `nsh-core` 时，重新运行准备脚本，再执行 `nsh check`。同版锁文件保留。
 
 准备脚本只在缺少快照时写入示例数据。示例必须与当前打包脚本的输出逐字节相同。`python3 scripts/assets-manifest.py --verify` 严格核对正式快照。持有授权数据时，可用 `python3 scripts/pack-hackerbooks.py /path/to/site` 将 data 和 covers 目录打包，需安装 cwebp。生成的快照留在本地。
+
+## 命令行打包 / CLI packaging
+
+macOS 包内的 `sip-cli` 调用同目录的 `Sip --sip-cli`。主程序在创建窗口前执行命令。无需先打开桌面应用。独立编译 `ext/sip-cli` 仍可得到不依赖应用包的完整命令行程序。
+
+The macOS launcher runs the adjacent `Sip` executable in headless mode. It works while the desktop app is closed. The standalone Cargo build remains available for use without the app. Both use the commands in `ext/sip-native/src/cli/`.
+
+```sh
+cargo test --locked --manifest-path ext/sip-cli/Cargo.toml
+cargo test --locked --manifest-path ext/sip-native/Cargo.toml --features cli --lib -- cli::
+```
 
 ## 本机 CLI Agent
 

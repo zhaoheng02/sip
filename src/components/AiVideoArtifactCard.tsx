@@ -1,15 +1,22 @@
 /**
  * [INPUT]: desktopFiles 提供本机路径或文件操作文案。videoArtifacts 提供成片记录与编辑动作。VideoChoices 选择风格、画幅与镜头。
- * [OUTPUT]: AiVideoArtifactCard 预览、导出和定位成片。编辑时只回传本次选择和原任务编号。
+ * [OUTPUT]: AiVideoArtifactCard 预览、导出和定位成片。接入 videoPlayback 切篇/卸载即停与互斥。编辑时只回传本次选择和原任务编号。
  * [POS]: 文章、媒体和书籍伴读共享作品卡。换风格保留配音，不改下次创作的偏好。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { desktopFiles, localFilePath } from "../utils/desktopFiles";
-import { Clipboard, Image, signal, Text, Video, View } from "nsh";
+import { cleanup, Clipboard, effect, Image, signal, Text, Video, View } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
+import {
+  claimActiveVideo,
+  nextVideoSessionId,
+  releaseActiveVideo,
+} from "../store/videoPlayback";
 import { SIP_ACCENT } from "../utils/tokens";
+import { downloadMediaAsset } from "../utils/mediaContextMenu";
+import { SipSpinner } from "./SipArt";
 import {
   formatVideoDuration, videoTimingSummary, VIDEO_ASPECT_RATIOS, VIDEO_CREATIVE_STYLES,
   type AiVideoArtifactData, type VideoAction, type VideoAspectRatio, type VideoEditHandler,
@@ -48,6 +55,36 @@ const EDIT_ACTIONS = [
 export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
   const inlinePlaying = signal(false);
   const lightboxOpen = signal(false);
+  const sessionId = nextVideoSessionId("ai-video");
+
+  effect(() => {
+    const _id = props.video().id;
+    const _url = props.video().mp4Url;
+    inlinePlaying.set(false);
+    lightboxOpen.set(false);
+    releaseActiveVideo(sessionId);
+  });
+
+  effect(() => {
+    if (!(inlinePlaying() || lightboxOpen())) {
+      releaseActiveVideo(sessionId);
+      return;
+    }
+    claimActiveVideo({
+      id: sessionId,
+      leavePolicy: () => "stop",
+      stop: () => {
+        inlinePlaying.set(false);
+        lightboxOpen.set(false);
+      },
+    });
+  });
+
+  cleanup(() => {
+    inlinePlaying.set(false);
+    lightboxOpen.set(false);
+    releaseActiveVideo(sessionId);
+  });
   const exporting = signal(false);
   const refineOpen = signal(false);
   const refineText = signal("");
@@ -124,11 +161,19 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
     exporting.set(true);
     try {
       const v = props.video();
-      const res = await sipApi.exportChatVideo({
-        path: v.mp4Path || v.mp4Url,
-        title: v.title,
-      });
-      notify(`已导出 MP4 到下载文件夹：${res.path}`);
+      if (v.mp4Path?.trim()) {
+        const res = await sipApi.exportChatVideo({
+          path: v.mp4Path,
+          title: v.title,
+        });
+        notify(`已导出 MP4 到下载文件夹：${res.path}`);
+      } else if (v.mp4Url?.trim()) {
+        await downloadMediaAsset({
+          url: v.mp4Url,
+          kind: "video",
+          title: v.title,
+        });
+      }
     } catch (e) {
       notify(`导出 MP4 失败：${String(e).replace(/^Error:\s*/, "")}`, "error");
     } finally {
@@ -172,11 +217,13 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
           <View class="px-1.5 py-0.5 rounded bg-secondary/70">
             <Text class="text-[10px] text-muted-foreground">{props.video().aspectRatio}</Text>
           </View>
-          <View class="px-1.5 py-0.5 rounded bg-secondary/70">
-            <Text class="text-[10px] text-muted-foreground">
-              {formatVideoDuration(props.video().durationSec)}
-            </Text>
-          </View>
+          <If when={props.video().durationSec > 0}>
+            <View class="px-1.5 py-0.5 rounded bg-secondary/70">
+              <Text class="text-[10px] text-muted-foreground">
+                {formatVideoDuration(props.video().durationSec)}
+              </Text>
+            </View>
+          </If>
         </View>
       </View>
 
@@ -231,6 +278,7 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
         >
           <View class="w-full" style={{ height: isPortrait() ? 340 : 220 }}>
             <Video
+              testID="ai-video-inline-player"
               src={props.video().mp4Url}
               poster={props.video().posterUrl || undefined}
               controls={true}
@@ -247,9 +295,11 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
           <Text class="text-[11px] text-muted-foreground line-clamp-1">
             {[
               props.video().hasAudio ? props.video().primaryLang || "配音" : "静音",
-              props.video().width + "×" + props.video().height,
-              `${props.video().fps}fps`,
-            ].join(" · ")}
+              props.video().width > 0 && props.video().height > 0
+                ? props.video().width + "×" + props.video().height
+                : "",
+              props.video().fps > 0 ? `${props.video().fps}fps` : "",
+            ].filter(Boolean).join(" · ")}
           </Text>
         </View>
         <View class="flex-row items-center gap-1 shrink-0">
@@ -265,22 +315,26 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
           </View>
           <View
             role="button"
-            style={{ cursor: "pointer" }}
+            style={{ cursor: exporting() ? "default" : "pointer" }}
             class="p-1.5 rounded-md bg-secondary/40 hover:bg-secondary/80 active:opacity-75"
             onPress={() => void handleExport()}
           >
-            <SipTooltip label="导出 MP4 到下载文件夹" />
-            <Ico icon={Download} size={12} class="text-foreground" />
+            <SipTooltip label={exporting() ? "导出中…" : "导出 MP4 到下载文件夹"} />
+            <If when={exporting()} else={<Ico icon={Download} size={12} class="text-foreground" />}>
+              <SipSpinner size={12} />
+            </If>
           </View>
-          <View
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="p-1.5 rounded-md bg-secondary/40 hover:bg-secondary/80 active:opacity-75"
-            onPress={() => void handleReveal()}
-          >
-            <SipTooltip label={`${desktopFiles.reveal}视频`} />
-            <Ico icon={FolderOpen} size={12} class="text-foreground" />
-          </View>
+          <If when={Boolean(props.video().mp4Path?.trim())}>
+            <View
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="p-1.5 rounded-md bg-secondary/40 hover:bg-secondary/80 active:opacity-75"
+              onPress={() => void handleReveal()}
+            >
+              <SipTooltip label={`${desktopFiles.reveal}视频`} />
+              <Ico icon={FolderOpen} size={12} class="text-foreground" />
+            </View>
+          </If>
         </View>
       </View>
       <View class="flex-row flex-wrap items-center gap-1.5 px-3 pb-2">

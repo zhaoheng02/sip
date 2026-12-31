@@ -317,6 +317,18 @@ pub async fn video_info(video_id: &str) -> Result<VideoInfo> {
     }
     if let Some(mut info) = fallback {
         if info.tracks.is_empty() {
+            let non_retryable = playability_err
+                .as_ref()
+                .is_some_and(|e| is_non_retryable_video_error(&e.to_string()));
+            if !non_retryable {
+                if let Ok(html) = net::get_text(&format!("https://www.youtube.com/watch?v={video_id}&hl=en")).await {
+                    if let Some(watch_info) = parse_watch_html(&html) {
+                        if !watch_info.tracks.is_empty() {
+                            return Ok(watch_info);
+                        }
+                    }
+                }
+            }
             info.playability_error = playability_err.as_ref().map(ToString::to_string);
         }
         return Ok(info);
@@ -426,15 +438,8 @@ pub async fn hls_stream(video_id: &str) -> Option<(String, Option<f64>, Vec<(Str
             .filter(|u| u.starts_with("https://"))
             .map(str::to_string)
         else { continue };
-        // Verify manifest is reachable and actually starts with #EXTM3U before returning/caching.
-        let mut probe = net::client().get(&hls_url).timeout(std::time::Duration::from_secs(6));
-        for (k, v) in &headers {
-            probe = probe.header(k.as_str(), v.as_str());
-        }
-        let Ok(mr) = probe.send().await else { continue };
-        if !mr.status().is_success() { continue; }
-        let Ok(text) = mr.text().await else { continue };
-        if !text.trim_start().starts_with("#EXTM3U") { continue; }
+        // Verify manifest, variant playlist, and first media segment are playable (catches VPN exit-IP 403s on googlevideo segments).
+        if !hls_manifest_playable(&hls_url, &headers).await { continue; }
         let duration = player["videoDetails"]["lengthSeconds"]
             .as_str()
             .and_then(|s| s.parse::<f64>().ok())
@@ -442,6 +447,123 @@ pub async fn hls_stream(video_id: &str) -> Option<(String, Option<f64>, Vec<(Str
         return Some((hls_url, duration, headers));
     }
     None
+}
+
+fn extract_first_hls_child_url(body: &str, base_url: &str) -> Option<String> {
+    let base = reqwest::Url::parse(base_url).ok();
+    let resolve = |raw: &str| -> Option<String> {
+        let u = raw.trim();
+        if u.is_empty() {
+            return None;
+        }
+        if u.starts_with("http://") || u.starts_with("https://") {
+            Some(u.to_string())
+        } else {
+            base.as_ref().and_then(|b| b.join(u).ok()).map(|u| u.to_string())
+        }
+    };
+    let mut expect_variant = false;
+    let mut map_fallback: Option<String> = None;
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("#EXT-X-STREAM-INF") {
+            expect_variant = true;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
+            if map_fallback.is_none() {
+                if let Some(idx) = rest.find("URI=\"") {
+                    let after = &rest[idx + 5..];
+                    if let Some(end) = after.find('"') {
+                        map_fallback = resolve(&after[..end]);
+                    }
+                }
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        if expect_variant {
+            return resolve(line);
+        }
+        return resolve(line);
+    }
+    map_fallback
+}
+
+/// Verifies an HLS manifest is actually playable end-to-end by fetching the manifest,
+/// following the first variant playlist when master, and probing the first media segment
+/// with `Range: bytes=0-1023` (catching VPN exit-IP HTTP 403s on `rr*.googlevideo.com` segments).
+pub async fn hls_manifest_playable(url: &str, headers: &[(String, String)]) -> bool {
+    let apply = |mut req: reqwest::RequestBuilder| {
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case("user-agent")
+                || k.eq_ignore_ascii_case("origin")
+                || k.eq_ignore_ascii_case("referer")
+            {
+                req = req.header(k.as_str(), v.as_str());
+            }
+        }
+        req
+    };
+    let Ok(Ok(mr)) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        apply(net::client().get(url)).send(),
+    )
+    .await
+    else {
+        return false;
+    };
+    if !mr.status().is_success() {
+        return false;
+    }
+    let Ok(body) = mr.text().await else {
+        return false;
+    };
+    if !body.trim_start().starts_with("#EXTM3U") {
+        return false;
+    }
+    let Some(first_child) = extract_first_hls_child_url(&body, url) else {
+        return false;
+    };
+    let seg_url = if body.contains("#EXT-X-STREAM-INF") {
+        let Ok(Ok(vr)) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            apply(net::client().get(&first_child)).send(),
+        )
+        .await
+        else {
+            return false;
+        };
+        if !vr.status().is_success() {
+            return false;
+        }
+        let Ok(vbody) = vr.text().await else {
+            return false;
+        };
+        if !vbody.trim_start().starts_with("#EXTM3U") {
+            return false;
+        }
+        let Some(seg) = extract_first_hls_child_url(&vbody, &first_child) else {
+            return false;
+        };
+        seg
+    } else {
+        first_child
+    };
+    let Ok(Ok(sr)) = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        apply(net::client().get(&seg_url).header("Range", "bytes=0-1023")).send(),
+    )
+    .await
+    else {
+        return false;
+    };
+    sr.status().is_success() || sr.status() == reqwest::StatusCode::PARTIAL_CONTENT
 }
 
 /// Fast native InnerTube progressive MP4 lookup using ANDROID_VR / ANDROID clients.
@@ -901,5 +1023,33 @@ mod tests {
         assert_eq!(shifted[0].text, "第一个基本概念就是关于计算");
         assert!((shifted[1].start - 304.507).abs() < 1e-6);
         assert!((shifted[1].end - 305.0).abs() < 1e-6);
+    }
+    #[test]
+    fn extracts_first_hls_child_url_for_master_media_and_map() {
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1280000,RESOLUTION=1280x720\nvariant/720p/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=640000\nvariant/360p/index.m3u8\n";
+        assert_eq!(
+            extract_first_hls_child_url(master, "https://manifest.googlevideo.com/api/manifest/master.m3u8").as_deref(),
+            Some("https://manifest.googlevideo.com/api/manifest/variant/720p/index.m3u8")
+        );
+
+        let media = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\nhttps://rr1.googlevideo.com/seg0.ts\n#EXTINF:5.0,\nseg1.ts\n";
+        assert_eq!(
+            extract_first_hls_child_url(media, "https://manifest.googlevideo.com/hls/index.m3u8").as_deref(),
+            Some("https://rr1.googlevideo.com/seg0.ts")
+        );
+
+        let media_rel = "#EXTM3U\n#EXT-X-VERSION:7\n#EXTINF:5.0,\nseg/0.m4s\n";
+        assert_eq!(
+            extract_first_hls_child_url(media_rel, "https://manifest.googlevideo.com/hls/index.m3u8").as_deref(),
+            Some("https://manifest.googlevideo.com/hls/seg/0.m4s")
+        );
+
+        let map_only = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n";
+        assert_eq!(
+            extract_first_hls_child_url(map_only, "https://manifest.googlevideo.com/hls/index.m3u8").as_deref(),
+            Some("https://manifest.googlevideo.com/hls/init.mp4")
+        );
+
+        assert_eq!(extract_first_hls_child_url("#EXTM3U\n#EXT-X-ENDLIST\n", "https://example.com/a.m3u8"), None);
     }
 }

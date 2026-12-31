@@ -889,10 +889,9 @@ pub async fn generate_book_xhs_slides(state: &SipState, payload: &Value) -> Resu
     let book_hls: Vec<String> = state
         .rss_db
         .lock()
-        .list_highlights(Some("book"), None)
+        .list_book_highlights(&book.id)
         .unwrap_or_default()
         .into_iter()
-        .filter(|h| h.source_id == book.id)
         .map(|h| {
             if h.note.is_empty() {
                 h.quote_orig

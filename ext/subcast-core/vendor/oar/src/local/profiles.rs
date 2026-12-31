@@ -43,6 +43,7 @@ profiles! {
     Devin "devin" "Devin CLI",
     Omp "omp" "Oh My Pi",
     QoderCn "qoder-cn" "Qoder CLI",
+    Doubao "doubao" "豆包 CLI",
 }
 
 impl Agent {
@@ -71,6 +72,7 @@ impl Agent {
             "aug" => Some(Self::Auggie),
             "mimo-code" => Some(Self::Mimo),
             "qoder" => Some(Self::QoderCn),
+            "doubao-cli" => Some(Self::Doubao),
             "qwen-code" => Some(Self::Qwen),
             name => Self::ALL
                 .iter()
@@ -85,6 +87,7 @@ impl Agent {
             Self::Cursor => &["--disable-auto-update", "acp"],
             Self::Grok => &["agent", "stdio"],
             Self::Dsh => &["--profile", "acp"],
+            Self::Doubao => &["acp", "serve"],
             Self::Kiro => &["acp", "--agent-engine", "v3", "--auth-method", "cli"],
             Self::Droid => &["exec", "--output-format", "acp"],
             Self::Devin => &["acp", "--process-model", "in-process"],
@@ -122,6 +125,7 @@ impl Agent {
             ],
             Self::Cline => &[("CLINE_SESSION_BACKEND_MODE", Some("local"))],
             Self::Omp => &[("PI_NO_PTY", Some("1"))],
+            Self::Doubao => &[("DOUBAO_CLI_NO_UPDATE_CHECK", Some("1"))],
             _ => &[],
         };
         for &(name, value) in overrides {

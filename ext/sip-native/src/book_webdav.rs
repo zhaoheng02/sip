@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on webdav_client::WebDavClient, book_db::{BookDb, BookItem, BookBookmark, BookChatSession, sha256_bytes, supported_book_format}, rss_db::{RssDb, HighlightItem}, state::SipState, chrono, serde_json
- * [OUTPUT]: exports WebDavConfig, WebDavStatus, WebDavSyncReport, webdav_get_status, webdav_get_status_with_detect, webdav_save_config, webdav_test_connection, webdav_sync_now, ensure_book_downloaded, and core merge/sync engine
- * [POS]: Bidirectional WebDAV book library synchronization engine syncing books, covers, progress, bookmarks, highlights, AI chats, and drafts with zero-conflict semantic merging and on-demand cloud downloads
+ * [OUTPUT]: 上次失败时跳过旧索引快查。合并时保留等待网络期间的本机改动。发现已有私人目录。切换目标时重置设备摘要与新增授权。书页按设备交换。换目录撤销授权。播客听读随云盘同步，换目录清除授权。exports WebDavConfig, WebDavStatus, WebDavSyncReport, webdav_get_status, webdav_get_status_with_detect, webdav_save_config, webdav_test_connection, webdav_sync_now, ensure_book_downloaded, and core merge/sync engine
+ * [POS]: 换目录时撤销快捷提示词授权。启用时单独检查移动端副本。Bidirectional WebDAV book library synchronization engine syncing books, covers, progress, bookmarks, highlights, AI chats, and drafts with zero-conflict semantic merging and on-demand cloud downloads
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::app_sync::{self, AppSyncReport, AppSyncScopes};
@@ -20,6 +20,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[path = "webdav_check.rs"]
+pub mod check;
 
 const WEBDAV_CONFIG_KEY: &str = "webdav_config";
 const WEBDAV_PASSWORD_KEY: &str = "webdav_password";
@@ -118,6 +121,8 @@ pub struct WebDavStatus {
     pub has_password: bool,
     pub syncing: bool,
     pub cloud_only_count: usize,
+    #[serde(default)]
+    pub pending_podcasts: usize,
     pub synced_count: usize,
     #[serde(default)]
     pub detected_folders: Vec<DetectedCloudFolder>,
@@ -258,7 +263,7 @@ pub fn save_config(db: &BookDb, cfg: &WebDavConfig) -> Result<()> {
     db.set_kv(WEBDAV_CONFIG_KEY, &serde_json::to_string(cfg)?)
 }
 
-fn get_password(state: &SipState) -> String {
+pub(crate) fn get_password(state: &SipState) -> String {
     state
         .local_keys
         .lock()
@@ -275,6 +280,10 @@ pub fn webdav_get_status_with_detect(state: &SipState, detect_folders: bool) -> 
     let db = state.book_db.lock();
     let cfg = load_config(&db);
     let books = db.list_books().unwrap_or_default();
+    drop(db);
+    let pending_podcasts = if cfg.scopes.podcast_continuity {
+        crate::podcast_exchange::pending_count(&state.subcast.db.lock(),cfg.last_sync_at,cfg.scopes.podcast_lessons)?
+    } else { 0 };
     let cloud_only_count = books
         .iter()
         .filter(|b| b.sync_status == "cloud_only")
@@ -294,6 +303,7 @@ pub fn webdav_get_status_with_detect(state: &SipState, detect_folders: bool) -> 
         has_password,
         syncing: WEBDAV_SYNCING.load(Ordering::SeqCst),
         cloud_only_count,
+        pending_podcasts,
         synced_count,
         detected_folders: if detect_folders {
             detect_cloud_folders()
@@ -305,7 +315,7 @@ pub fn webdav_get_status_with_detect(state: &SipState, detect_folders: bool) -> 
     Ok(serde_json::to_value(status)?)
 }
 
-fn build_transport(cfg: &WebDavConfig, password: &str) -> Result<SyncTransport> {
+pub(crate) fn build_transport(cfg: &WebDavConfig, password: &str) -> Result<SyncTransport> {
     if cfg.mode == "folder" {
         return Ok(SyncTransport::LocalFolder(LocalSyncClient::new(
             &cfg.local_folder,
@@ -323,11 +333,16 @@ fn build_transport(cfg: &WebDavConfig, password: &str) -> Result<SyncTransport> 
 }
 
 pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
+    if WEBDAV_SYNCING.load(Ordering::SeqCst){return Err(anyhow!("请在同步结束后更改云盘设置"));}
     let mut cfg = {
         let db = state.book_db.lock();
         load_config(&db)
     };
+    let previous_scopes = cfg.scopes.clone();
+    let prev_enabled = cfg.enabled;
     let prev_mode = cfg.mode.clone();
+    let prev_user=cfg.username.clone();
+    let previous_target = if cfg.mode=="folder" { !cfg.local_folder.is_empty() } else { !cfg.url.is_empty() };
     let prev_url = cfg.url.clone();
     let prev_dir = cfg.remote_dir.clone();
     let prev_local = cfg.local_folder.clone();
@@ -382,6 +397,11 @@ pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
             cfg.scopes = parsed;
         }
     }
+    if (cfg.url != prev_url || cfg.username != prev_user)
+        && payload["password"].as_str().unwrap_or_default().is_empty()
+        && !get_password(state).is_empty() {
+        return Err(anyhow!("更换地址或账号需重新填写应用密码"));
+    }
     if let Some(pw) = payload.get("password").and_then(Value::as_str) {
         if !pw.is_empty() {
             state.set_local_api_key(WEBDAV_PASSWORD_KEY, pw)?;
@@ -395,16 +415,36 @@ pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
         state.set_local_api_key(WEBDAV_PASSWORD_KEY, "")?;
     }
 
-    if cfg.mode != prev_mode
+    let target_changed = cfg.mode != prev_mode
+        || cfg.username != prev_user
         || cfg.url != prev_url
         || cfg.remote_dir != prev_dir
-        || cfg.local_folder != prev_local
-    {
+        || cfg.local_folder != prev_local;
+    if target_changed {
+        let _ = previous_target;
+        cfg.last_sync_summary.clear();
+        cfg.last_sync_at=0;
         cfg.last_index_etag.clear();
         cfg.last_remote_scan_at = 0;
         cfg.last_sync_error.clear();
         let _ = state.book_db.lock().set_kv(WEBDAV_SYNC_MARKS_KEY, "{}");
         app_sync::clear_app_sync_marks(state);
+        crate::sync_v2::reset_marks(state)?;
+    } else if cfg.scopes != previous_scopes {
+        // 变更范围后重新检查设备副本，避免沿用未授权时的 ETag。
+        cfg.last_index_etag.clear();
+        crate::sync_v2::reset_marks(state)?;
+    }
+
+    if target_changed || (!prev_enabled && cfg.enabled) {
+        let detail = if target_changed {
+            "切换云盘同步前"
+        } else {
+            "首次开启云同步前"
+        };
+        if let Err(err) = crate::backup::ensure_pre_sync_backup(state, detail) {
+            eprintln!("sip backup: pre-sync snapshot failed: {err:#}");
+        }
     }
 
     {
@@ -421,6 +461,7 @@ pub fn webdav_disconnect(state: &SipState) -> Result<Value> {
         save_config(&db, &WebDavConfig::default())?;
         let _ = db.set_kv(WEBDAV_SYNC_MARKS_KEY, "{}");
     }
+    crate::sync_v2::reset_marks(state)?;
     webdav_get_status_with_detect(state, true)
 }
 
@@ -464,7 +505,9 @@ pub async fn webdav_test_connection(state: &SipState, payload: &Value) -> Result
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&saved.username);
-        let saved_pw = get_password(state);
+        let saved_pw = if normalize_base_url(url)? == saved.url && username == saved.username {
+            get_password(state)
+        } else { String::new() };
         let password = payload
             .get("password")
             .and_then(Value::as_str)
@@ -477,11 +520,26 @@ pub async fn webdav_test_connection(state: &SipState, payload: &Value) -> Result
         if username.trim().is_empty() || password.is_empty() {
             return Err(anyhow!("请填写账号和密码"));
         }
+        if payload["discover"] == true {
+            let root = WebDavClient::new(url, "/", username, password)?;
+            let mut rooms = Vec::new();
+            for folder in root.propfind("", "1").await?.into_iter().filter(|f| f.is_dir &&
+                (f.name.eq_ignore_ascii_case("sip") || f.name.eq_ignore_ascii_case("sipbooks"))).take(8) {
+                let marked = root.propfind(&folder.name, "1").await?.iter().any(|item| item.is_dir && item.name=="_sip");
+                rooms.push(json!({"name": folder.name, "marked": marked}));
+            }
+            return Ok(json!({"rooms":rooms}));
+        }
         let client = WebDavClient::new(url, remote_dir, username, password)?;
         (SyncTransport::WebDav(client), normalize_remote_dir(remote_dir))
     };
 
     let res = transport.test_connection().await?;
+    if payload["verifyWrite"] == true {
+        if let SyncTransport::WebDav(client) = &transport {
+            check::write_access(client).await?;
+        }
+    }
     let remote_book_count = res
         .entries
         .iter()
@@ -527,6 +585,13 @@ pub async fn webdav_sync_now(state: &SipState, force_scan: bool) -> Result<Value
         let db = state.book_db.lock();
         (load_config(&db), get_password(state))
     };
+    if cfg.last_sync_at == 0 {
+        let _ = tokio::task::block_in_place(|| {
+            if let Err(err) = crate::backup::ensure_pre_sync_backup(state, "首次云同步前") {
+                eprintln!("sip backup: pre-sync snapshot failed: {err:#}");
+            }
+        });
+    }
     let client = build_transport(&cfg, &password)?;
     match run_sync_with_client(state, &client, cfg.clone(), force_scan).await {
         Ok(report) => {
@@ -573,53 +638,7 @@ async fn download_book_binary(
     client: &SyncTransport,
     book: &BookItem,
 ) -> Result<BookItem> {
-    let Some((bytes, _)) = client.get_bytes(&book.remote_path).await? else {
-        return Err(anyhow!("WebDAV 上找不到原件：{}", book.remote_path));
-    };
-    let hash = sha256_bytes(&bytes);
-    let file_size = bytes.len() as i64;
-    let books_dir = state.book_db.lock().books_dir();
-    std::fs::create_dir_all(&books_dir)?;
-
-    let target = choose_local_book_path(&books_dir, &book.file_name, &book.format, &hash);
-    std::fs::write(&target, &bytes)?;
-    let target_str = target.to_string_lossy().to_string();
-
-    let db = state.book_db.lock();
-    // If this was a manually-dropped cloud book (empty hash) and another local row already had this exact hash, merge cleanly.
-    if book.file_hash.is_empty() {
-        if let Some(existing) = db.find_by_hash(&hash)? {
-            if existing.id != book.id {
-                db.update_book_sync_fields(
-                    &existing.id,
-                    "synced",
-                    &book.remote_path,
-                    Some(&target_str),
-                    Some(&hash),
-                    Some(file_size),
-                )?;
-                let _ = db.delete_book_from_sync(&book.id);
-                db.mark_sync_dirty();
-                return db
-                    .get_book(&existing.id)?
-                    .ok_or_else(|| anyhow!("同步后读取书籍失败"));
-            }
-        }
-    }
-
-    db.update_book_sync_fields(
-        &book.id,
-        "synced",
-        &book.remote_path,
-        Some(&target_str),
-        Some(&hash),
-        Some(file_size),
-    )?;
-    if book.file_hash.is_empty() {
-        db.mark_sync_dirty();
-    }
-    db.get_book(&book.id)?
-        .ok_or_else(|| anyhow!("下载后读取书籍失败"))
+    crate::sync_v2::download_book_streaming_nfc(state, client, book).await
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -961,12 +980,20 @@ pub async fn run_sync_with_client(
             || (now - cfg.last_remote_scan_at) >= REMOTE_SCAN_INTERVAL_MS);
     let app_local_dirty = app_sync::local_app_dirty(state, &cfg.scopes);
 
-    // Unified 1-HEAD fast path when both books and all enabled app domains are clean locally
+    // 手机只写自己的快捷提示词副本，不会改动书籍索引。
     if !force_scan
+        && cfg.last_sync_error.is_empty()
+        && !cfg.scopes.transcripts
+        && !cfg.scopes.clips
+        && !cfg.scopes.ai_config
+        && !cfg.scopes.quick_prompts
+        && !cfg.scopes.page_points
+        && !cfg.scopes.podcast_continuity
         && !books_local_dirty
         && !app_local_dirty
         && !should_scan_remote_root
         && !cfg.last_index_etag.is_empty()
+        && !crate::sync_v2::has_mobile_peers(state)
     {
         if let Ok(Some(head)) = client.head(INDEX_PATH).await {
             if head.etag.as_deref() == Some(cfg.last_index_etag.as_str()) {
@@ -983,17 +1010,47 @@ pub async fn run_sync_with_client(
         }
     }
 
+    let reading = if cfg.scopes.page_points {
+        Some(crate::page_points::exchange(state,client).await?)
+    } else { None };
     let mut books_up_to_date = true;
     if cfg.scopes.books {
         books_up_to_date = run_books_sync_phase(state, client, &mut cfg, force_scan, now, &mut report).await?;
     }
 
-    let app_report = app_sync::sync_all_domains(state, client, &cfg.scopes, force_scan).await?;
+    let mut app_report = app_sync::sync_all_domains(state, client, &cfg.scopes, force_scan).await?;
+
+    // 继续兼容旧版索引，按同一组授权交换跨端副本。
+    let v2_report = crate::sync_v2::run_sync_v2(state, client, &cfg, force_scan).await?;
+    report.uploaded_books += v2_report.uploaded_books;
+    report.cloud_added += v2_report.cloud_added;
+    report.updated_states += v2_report.updated_book_states;
+    v2_report.merge_into_app_report(&mut app_report);
+
     let app_had_activity = app_report.any_activity();
     let app_pushed = app_report.any_pushed;
     report.app = app_report;
-    report.up_to_date = books_up_to_date && !app_had_activity;
+    report.up_to_date = books_up_to_date
+        && !app_had_activity
+        && v2_report.uploaded_books == 0
+        && v2_report.cloud_added == 0
+        && v2_report.updated_book_states == 0;
     report.summary = format_report_summary(&report);
+    if cfg.scopes.podcast_continuity {
+        let p=crate::podcast_exchange::run(state,client,cfg.scopes.podcast_lessons).await?;
+        let changed=p.positions+p.captions+p.studies+p.lessons;
+        if changed>0 {report.up_to_date=false;report.app.podcast_changed_local=true;}
+        let summary=format!("播客 · 其他设备 {} 台，本机 {} 集，收到断点 {}、字幕 {}、精读 {}、待查看问答 {}，跳过 {} 项",p.peers,p.sent,p.positions,p.captions,p.studies,p.lessons,p.skipped);
+        report.summary=if books_up_to_date && !app_had_activity {summary}else{format!("{} · {}",report.summary,summary)};
+    }
+
+    if let Some((n,confirmed))=reading {
+        if n>0 {report.up_to_date=false;}
+        report.summary.push_str(&format!(" · 接收阅读位置 {n} 处"));
+        if let Some(received)=confirmed {
+            report.summary.insert_str(0, if received {"另一台设备已接收本机阅读位置 · "} else {"阅读位置已存到云盘，等待其他设备确认 · "});
+        }
+    }
 
     // Bump index.json app_revision when any app domain pushed changes so other devices invalidate their 1-HEAD fast path
     if app_pushed {
@@ -1018,7 +1075,7 @@ pub async fn run_sync_with_client(
         }
     }
 
-    cfg.last_sync_at = now;
+    cfg.last_sync_at = now.max(chrono::Utc::now().timestamp_millis());
     cfg.last_sync_summary = report.summary.clone();
     cfg.last_sync_error.clear();
     {
@@ -1340,7 +1397,7 @@ async fn run_books_sync_phase(
             }
 
             // Apply merged state locally
-            let local_changed = apply_merged_state_locally(state, &mut local, &merged, local_cover_path)?;
+            let local_changed = apply_merged_state_locally(state, &mut local, &merged, local_cover_path, Some(&local_state))?;
             if local_changed {
                 report.updated_states += 1;
             }
@@ -1463,7 +1520,7 @@ async fn run_books_sync_phase(
                 serial_meta: None,
             };
             state.book_db.lock().upsert_book(&new_book)?;
-            apply_merged_state_locally(state, &mut new_book, &rs, cover_path)?;
+            apply_merged_state_locally(state, &mut new_book, &rs, cover_path, None)?;
             sync_marks.insert(
                 hash.clone(),
                 BookSyncMark {
@@ -1752,7 +1809,7 @@ fn pick_remote_book_path(
     format!("{stem}-{}.{format}", &hash[..6.min(hash.len())])
 }
 
-fn choose_local_book_path(books_dir: &Path, file_name: &str, format: &str, hash: &str) -> std::path::PathBuf {
+pub(crate) fn choose_local_book_path(books_dir: &Path, file_name: &str, format: &str, hash: &str) -> std::path::PathBuf {
     let safe = sanitize_filename(file_name);
     let mut target = books_dir.join(&safe);
     if target.exists() {
@@ -1765,7 +1822,7 @@ fn choose_local_book_path(books_dir: &Path, file_name: &str, format: &str, hash:
     target
 }
 
-fn mime_for_format(fmt: &str) -> &'static str {
+pub(crate) fn mime_for_format(fmt: &str) -> &'static str {
     match fmt {
         "epub" => "application/epub+zip",
         "pdf" => "application/pdf",
@@ -1857,10 +1914,7 @@ fn collect_local_book_state(state: &SipState, book: &BookItem) -> Result<RemoteB
     let highlights: Vec<HighlightItem> = state
         .rss_db
         .lock()
-        .list_highlights(Some("book"), None)?
-        .into_iter()
-        .filter(|h| h.source_id == book.id)
-        .collect();
+        .list_book_highlights(&book.id)?;
 
     let max_ts = [
         book.last_read_at,
@@ -2005,6 +2059,16 @@ fn merge_book_states(local: &RemoteBookState, remote: &RemoteBookState) -> Remot
                     cur.color = hl.color.clone();
                     cur.color_updated_at = hl.color_updated_at;
                 }
+                if hl.range_updated_at > cur.range_updated_at {
+                    cur.quote_orig = hl.quote_orig.clone();
+                    cur.quote_zh = hl.quote_zh.clone();
+                    cur.anchor_json = hl.anchor_json.clone();
+                    cur.position_order = hl.position_order;
+                    if !hl.source_url.is_empty() {
+                        cur.source_url = hl.source_url.clone();
+                    }
+                    cur.range_updated_at = hl.range_updated_at;
+                }
             }
         } else {
             if !fp.0.is_empty() {
@@ -2100,7 +2164,7 @@ fn state_signature(s: &RemoteBookState) -> String {
         "desc": s.description,
         "tags": s.tags,
         "bm": s.bookmarks.iter().map(|b| (&b.id, &b.cfi, b.page)).collect::<Vec<_>>(),
-        "hl": s.highlights.iter().map(|h| (&h.id, &h.quote_orig, &h.note, &h.color, h.color_updated_at)).collect::<Vec<_>>(),
+        "hl": s.highlights.iter().map(|h| (&h.id, &h.quote_orig, &h.note, &h.color, h.color_updated_at, h.range_updated_at, &h.anchor_json)).collect::<Vec<_>>(),
         "chats": s.chats.iter().map(|c| (&c.id, &c.title, c.turns.len(), c.updated_at)).collect::<Vec<_>>(),
         "draft": (&s.draft_text, s.draft_updated_at),
         "delBm": s.deleted_bookmarks,
@@ -2110,13 +2174,21 @@ fn state_signature(s: &RemoteBookState) -> String {
     sha256_bytes(normalized.to_string().as_bytes())
 }
 
+/// 同步等待网络时，用户仍可能新增、修改或删除记录。这些变更留到下一轮同步。
+fn edited_since<T: Serialize>(snapshot: Option<&T>, current: Option<&T>) -> bool {
+    serde_json::to_value(snapshot).ok() != serde_json::to_value(current).ok()
+}
+
+/// `snapshot` 是合并所依据的本机状态。只有当时已存在的记录才能因合并而删除或覆盖。
 fn apply_merged_state_locally(
     state: &SipState,
     book: &mut BookItem,
     merged: &RemoteBookState,
     cover_path: Option<String>,
+    snapshot: Option<&RemoteBookState>,
 ) -> Result<bool> {
     let before = collect_local_book_state(state, book)?;
+    let base = snapshot.unwrap_or(&before);
     let changed = state_signature(&before) != state_signature(merged) || book.cover_path != cover_path;
 
     book.status = merged.status.clone();
@@ -2127,6 +2199,18 @@ fn apply_merged_state_locally(
     book.current_chapter = merged.current_chapter.clone();
     book.reading_seconds = merged.reading_seconds;
     book.last_read_at = merged.last_read_at;
+    // 等待期间继续读过这本书，保留刚写入的阅读位置。
+    if let Some(now) = state.book_db.lock().get_book(&book.id)?
+        .filter(|now| now.last_read_at > base.last_read_at && now.last_read_at > merged.last_read_at)
+    {
+        book.status = now.status;
+        book.progress_fraction = now.progress_fraction;
+        book.last_cfi = now.last_cfi;
+        book.last_page = now.last_page;
+        book.current_chapter = now.current_chapter;
+        book.reading_seconds = now.reading_seconds.max(merged.reading_seconds);
+        book.last_read_at = now.last_read_at;
+    }
     book.title = merged.title.clone();
     book.author = merged.author.clone();
     book.language = merged.language.clone();
@@ -2146,12 +2230,19 @@ fn apply_merged_state_locally(
 
         // Sync bookmarks
         let keep_bm: HashSet<&str> = merged.bookmarks.iter().map(|b| b.id.as_str()).collect();
-        for existing in db.list_bookmarks(&book.id)? {
-            if !keep_bm.contains(existing.id.as_str()) {
-                let _ = db.delete_bookmark_from_sync(&existing.id);
+        let known_bm: HashMap<&str, &BookBookmark> = base.bookmarks.iter().map(|b| (b.id.as_str(), b)).collect();
+        let current_bm: HashMap<String, BookBookmark> =
+            db.list_bookmarks(&book.id)?.into_iter().map(|b| (b.id.clone(), b)).collect();
+        for (id, existing) in &current_bm {
+            let removed = merged.deleted_bookmarks.get(id).is_some_and(|&ts| ts >= existing.created_at);
+            if !keep_bm.contains(id.as_str()) && (removed || known_bm.contains_key(id.as_str())) {
+                let _ = db.delete_bookmark_from_sync(id);
             }
         }
         for bm in &merged.bookmarks {
+            if edited_since(known_bm.get(bm.id.as_str()).copied(), current_bm.get(&bm.id)) {
+                continue;
+            }
             let mut local_bm = bm.clone();
             local_bm.book_id = book.id.clone();
             db.add_bookmark(&local_bm)?;
@@ -2162,12 +2253,19 @@ fn apply_merged_state_locally(
 
         // Sync AI chats
         let keep_chat: HashSet<&str> = merged.chats.iter().map(|c| c.id.as_str()).collect();
-        for existing in db.list_chats(&book.id)? {
-            if !keep_chat.contains(existing.id.as_str()) {
-                let _ = db.delete_chat_from_sync(&existing.id);
+        let known_chat: HashMap<&str, &BookChatSession> = base.chats.iter().map(|c| (c.id.as_str(), c)).collect();
+        let current_chat: HashMap<String, BookChatSession> =
+            db.list_chats(&book.id)?.into_iter().map(|c| (c.id.clone(), c)).collect();
+        for (id, existing) in &current_chat {
+            let removed = merged.deleted_chats.get(id).is_some_and(|&ts| ts >= existing.updated_at);
+            if !keep_chat.contains(id.as_str()) && (removed || known_chat.contains_key(id.as_str())) {
+                let _ = db.delete_chat_from_sync(id);
             }
         }
         for ch in &merged.chats {
+            if edited_since(known_chat.get(ch.id.as_str()).copied(), current_chat.get(&ch.id)) {
+                continue;
+            }
             let mut local_ch = ch.clone();
             local_ch.book_id = book.id.clone();
             db.save_chat(&local_ch)?;
@@ -2177,7 +2275,8 @@ fn apply_merged_state_locally(
         }
 
         // Sync draft
-        if merged.draft_updated_at > 0 || !merged.draft_text.is_empty() {
+        let draft_kept = before.draft_text == base.draft_text && before.draft_updated_at == base.draft_updated_at;
+        if draft_kept && (merged.draft_updated_at > 0 || !merged.draft_text.is_empty()) {
             db.save_draft_with_ts(&book.id, &merged.draft_text, merged.draft_updated_at)?;
         }
 
@@ -2189,18 +2288,20 @@ fn apply_merged_state_locally(
     // Sync book highlights inside RssDb (remapping source_id & source_url to local book.id)
     {
         let rss: &RssDb = &state.rss_db.lock();
-        let existing_hls: Vec<HighlightItem> = rss
-            .list_highlights(Some("book"), None)?
-            .into_iter()
-            .filter(|h| h.source_id == book.id)
-            .collect();
+        let known_hl: HashMap<&str, &HighlightItem> = base.highlights.iter().map(|h| (h.id.as_str(), h)).collect();
+        let current_hl: HashMap<String, HighlightItem> =
+            rss.list_book_highlights(&book.id)?.into_iter().map(|h| (h.id.clone(), h)).collect();
         let keep_hl: HashSet<&str> = merged.highlights.iter().map(|h| h.id.as_str()).collect();
-        for existing in existing_hls {
-            if !keep_hl.contains(existing.id.as_str()) {
-                let _ = rss.delete_highlight(&existing.id);
+        for (id, existing) in &current_hl {
+            let removed = merged.deleted_highlights.get(id).is_some_and(|&ts| ts >= existing.created_at);
+            if !keep_hl.contains(id.as_str()) && (removed || known_hl.contains_key(id.as_str())) {
+                let _ = rss.delete_highlight(id);
             }
         }
         for hl in &merged.highlights {
+            if edited_since(known_hl.get(hl.id.as_str()).copied(), current_hl.get(&hl.id)) {
+                continue;
+            }
             let mut local_hl = hl.clone();
             local_hl.source_kind = "book".to_string();
             local_hl.source_id = book.id.clone();

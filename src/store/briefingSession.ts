@@ -1,6 +1,6 @@
 /**
  * [INPUT]: recommendation 写入速览偏好。sipApi 提供简报、换篇与进度写入。ForYouView 决定本次会话寿命。
- * [OUTPUT]: 反馈状态保留到换期或重新编排。精编失败时独立补译。换篇后补译新文章。createBriefingSession 按期次隔离异步响应，保存列表位置和读取状态。
+ * [OUTPUT]: 原位阅读期间保留书架快照与时长选择。反馈状态保留到换期或重新编排。精编失败时独立补译。换篇后补译新文章。createBriefingSession 按期次隔离异步响应，保存列表位置和读取状态。
  * [POS]: 简报面板和原位阅读器共用。切换期次后，旧请求不能覆盖新一期。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@ import { cleanup, computed, signal } from "nsh";
 import { savePreference, type Preference } from "./recommendation";
 import { sipApi } from "../api/client";
 import type { ForYouReadingTarget } from "./navigation";
-import type { BriefingDeepItem, BriefingQuickItem, DailyBriefingPayload } from "../types";
+import type { BriefingDeepItem, BriefingQuickItem, DailyBriefingPayload, ReadingShelfData } from "../types";
 import { t } from "../utils/i18n";
 import { notify, prepareToday } from "./appStore";
 
@@ -27,6 +27,12 @@ export function createBriefingSession() {
   const preferences = signal(new Map<string, Preference>());
   const briefMode = signal<"scan" | "detail">("detail");
   const unreadOnly = signal(false);
+  // 返回时先按原有书架高度布局，再恢复目录偏移。
+  const shelf = {
+    data: signal<ReadingShelfData>({recent: [], short: []}),
+    budget: signal(0),
+    loaded: false,
+  };
   const readingOrder = signal<ForYouReadingTarget[]>([]);
   const expandedIds = signal<Record<string, boolean>>({});
   let seq = 0;
@@ -291,6 +297,6 @@ export function createBriefingSession() {
   }
   return {
     preferences, prefer, groups, order, readingOrder, issue, loading, upgrading, translating, translateMissing, error, replacing, isArchive, load, keepIssue, mark, writing, replace,
-    rememberPosition, position:()=>offset, briefMode, unreadOnly, expandedIds,
+    shelf, rememberPosition, position:()=>offset, briefMode, unreadOnly, expandedIds,
   };
 }

@@ -1,11 +1,12 @@
 /**
- * [INPUT]: NSH Storage 保存书摘排版。拖入保留原始文件 URL。选择器和无路径附件传入字节。depends on nsh (Picker, signal, computed), sipApi, appStore (selectChannel, notify, loadHighlights, forgetImportedFontSettings), utils/fonts (registerCustomFontNative, registeredCustomFamilies, 中英文字体预设), utils/i18n, types
- * [OUTPUT]: 封面地址包含书籍更新时间。打开在线书前核对引擎、书源和目录。文件选择器接收 DOCX、ODT、RTF。原生端转换为书库 HTML 副本。助理确认书籍可读才导航并保留返回点。书架与阅读器通过统一栏目入口切换。新增 `trackBookProgressSave` 串行等待阅读器退出/切书时的异步进度落盘，确保书架刷新与 WebDAV 同步永远读取最新进度。从金句打开时将目标位置随书籍详情交给画布。详情与书摘通过原生缓存复用全书热门榜和条数。提供书架可见性与双来源笔记。SHELF_NOTES_KEY 供书摘和字体移除共用。导入字体后同步原生注册。addCatalogFont 保存已预览字体的实际字族。deleteCustomFont 移除导入字体后清理注册名。isRetainedFontName 保护同名预设和其他导入项。exports reactive book library signals, BookReader state, Picker & Finder drag-and-drop importers (`importDroppedBooks`), local folder import and WeRead matching, deep-link jumper, Calibre/Kindle modal triggers, and reading themes catalog
+ * [INPUT]: 从 shelfPlan 读取用户确认的关联。按原始书号回查划线。NSH Storage 保存书摘排版。拖入保留原始文件 URL。选择器和无路径附件传入字节。depends on nsh (Picker, signal, computed), sipApi, appStore (selectChannel, notify, loadHighlights, forgetImportedFontSettings), utils/fonts (registerCustomFontNative, registeredCustomFamilies, 中英文字体预设), utils/i18n, types
+ * [OUTPUT]: 发现好书默认打开公版书库。书架仅接收末次刷新。等待中有书目变更则重读。封面地址包含书籍更新时间。打开在线书前核对引擎、书源和目录。文件选择器接收 DOCX、ODT、RTF。原生端转换为书库 HTML 副本。助理确认书籍可读才导航并保留返回点。书架与阅读器通过统一栏目入口切换。新增 `trackBookProgressSave` 串行等待阅读器退出/切书时的异步进度落盘，确保书架刷新与 WebDAV 同步永远读取最新进度。从金句打开时将目标位置随书籍详情交给画布。详情与书摘通过原生缓存复用全书热门榜和条数。提供书架可见性与双来源笔记。SHELF_NOTES_KEY 供书摘和字体移除共用。导入字体后同步原生注册。addCatalogFont 保存已预览字体的实际字族。deleteCustomFont 移除导入字体后清理注册名。isRetainedFontName 保护同名预设和其他导入项。exports reactive book library signals, BookReader state, Picker & Finder drag-and-drop importers (`importDroppedBooks`), local folder import and WeRead matching, deep-link jumper, Calibre/Kindle modal triggers, and reading themes catalog
  * [POS]: Dedicated ebook domain store working alongside appStore without bloating appStore.ts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { computed, Picker, signal, Storage, type PickedFile } from "nsh";
 import { sipApi } from "../api/client";
+import { planValues, localKey, privateKey, type Receipt } from "../shelfPlan";
 import type {
   BookAppearance,
   BookDetailPayload,
@@ -46,6 +47,7 @@ export const DEFAULT_BOOK_APPEARANCE: BookAppearance = {
   textAlign: "left",
   columns: "1",
   readMode: "paginated",
+  bookReadModes: {},
   compactEpubSpacers: true,
   eink: false,
   showImages: true,
@@ -58,6 +60,9 @@ export const DEFAULT_BOOK_APPEARANCE: BookAppearance = {
   watchFolder: "",
   watchAutoScrape: true,
   showReadingTimer: false,
+  clickTurnPage: true,
+  wheelTurnPage: true,
+  pageWidth: "standard",
   ttsSpotlight: false,
   highlightStyle: "marker",
 };
@@ -89,7 +94,15 @@ export const BOOK_THEMES: BookThemePreset[] = [
 export const books = signal<BookItem[]>([]);
 export const booksLoading = signal(false);
 export const weReadStatus = signal<WeReadStatus | null>(null);
-export const weReadBooks = computed<WeReadBook[]>(() => (weReadStatus()?.books ?? []).filter(b=>weReadStatus()?.bookModes?.[b.bookId]!=="hidden"));
+export const weReadBooks = computed<WeReadBook[]>(() => {
+  const v=planValues()
+  const local=new Map(books().map(b=>[localKey(b.id,b.fileHash),b.id]))
+  return (weReadStatus()?.books ?? []).filter(b=>weReadStatus()?.bookModes?.[b.bookId]!=="hidden")
+    .map(b=>{
+      const localBookId=local.get(v['link:'+privateKey(b.bookId)])||null
+      return !localBookId&&!b.localBookId?b:{...b,localBookId}
+    })
+})
 export const weReadStitchedLocalIds = computed<Set<string>>(() => {
   const s = new Set<string>();
   for (const b of weReadBooks()) {
@@ -127,6 +140,7 @@ export const bookPlugins = signal<InstalledBookPlugin[]>([]);
 export const opdsCatalogs = signal<OpdsCatalog[]>([]);
 export const bookPluginsLoaded = signal(false);
 export const pluginManagerOpen = signal(false);
+export const pluginManagerInitialTab = signal<"plugins" | "opds" | "guide" | null>(null);
 export const pendingPluginManifestUrl = signal<string | null>(null);
 
 export async function reloadBookPlugins() {
@@ -140,10 +154,16 @@ export async function reloadBookPlugins() {
   }
 }
 
-export function openPluginManager(manifestUrl?: string | null) {
+export function openPluginManager(
+  manifestUrl?: string | null,
+  initialTab?: "plugins" | "opds" | "guide"
+) {
   void reloadBookPlugins();
   if (manifestUrl && manifestUrl.trim()) {
     pendingPluginManifestUrl.set(manifestUrl.trim());
+    pluginManagerInitialTab.set("plugins");
+  } else if (initialTab) {
+    pluginManagerInitialTab.set(initialTab);
   }
   pluginManagerOpen.set(true);
 }
@@ -163,7 +183,7 @@ export const bookSourceSummary = signal<LegadoSourceSummary>({ total: 0, fast: 0
 export const bookSourcesLoaded = signal(false);
 export const sourceManagerOpen = signal(false);
 export const pendingSourceImport = signal<LegadoSourceImportPreview | null>(null);
-export const discoverBookTab = signal<"hackerbooks" | "gutenberg" | "qiaomu" | "net">("hackerbooks");
+export const discoverBookTab = signal<"hackerbooks" | "weread" | "gutenberg" | "qiaomu" | "net">("gutenberg");
 export const shelfDiscoverOpen = signal(false);
 export const pendingNetSourceSearch = signal<string | null>(null);
 export const hasSerialBooks = computed(() => books().some((b) => b.format === "legado"));
@@ -251,6 +271,7 @@ export function popularCount(result:Awaited<PopularRequest>) {
 export async function bookNotes(source: string, localId?: string):Promise<HighlightItem[]> {
   const cloud=source.startsWith("weread:");
   if(!weReadStatus())await reloadWeReadStatus();
+  await ensureShelfLinks();
   const ids=cloud ? [source,...(localId?[localId]:[])] : [source,...weReadBooks()
     .filter(b=>b.localBookId===source).map(b=>"weread:"+b.bookId)];
   const groups=await Promise.all(ids.map(id=>sipApi.listHighlights(id.startsWith("weread:")?"weread":"book",undefined,id)));
@@ -258,6 +279,14 @@ export async function bookNotes(source: string, localId?: string):Promise<Highli
   const originals=new Set(notes.map(h=>h.externalId));
   return notes.filter(h=>!h.externalId?.startsWith("wrstitch:") ||
     !originals.has(h.externalId.slice(("wrstitch:"+h.sourceId+":").length)));
+}
+
+// 从阅读器进入笔记时，书架组件尚未挂载。只填充首次读取，避免覆盖较新的确认。
+export async function ensureShelfLinks() {
+  const before = planValues();
+  if (Object.keys(before).length) return;
+  const r = await sipApi.shelfLists<Receipt>({}).catch(() => null);
+  if (r?.values && planValues() === before) planValues.set(r.values);
 }
 
 export async function reloadWeReadStatus() {
@@ -388,19 +417,28 @@ export async function releaseLocalBookCache(book: BookItem) {
   }
 }
 
+let shelfRequest = 0;
 export async function reloadBooks() {
+  const request = ++shelfRequest;
   booksLoading.set(true);
   try {
-    await waitForPendingBookProgressSave();
-    const res = await sipApi.listBooks();
-    books.set(res.books);
-    if (res.bookServer) bookServer.set(res.bookServer);
-    void reloadWeReadStatus();
-    void reloadWebDavStatus();
+    while (request === shelfRequest) {
+      await waitForPendingBookProgressSave();
+      if (request !== shelfRequest) return;
+      const before = books();
+      const res = await sipApi.listBooks();
+      if (request !== shelfRequest) return;
+      if (before !== books()) continue;
+      books.set(res.books);
+      if (res.bookServer) bookServer.set(res.bookServer);
+      void reloadWeReadStatus();
+      void reloadWebDavStatus();
+      return;
+    }
   } catch (e) {
-    notify(`加载书架失败：${String(e)}`, "error");
+    if (request === shelfRequest) notify(`加载书架失败：${String(e)}`, "error");
   } finally {
-    booksLoading.set(false);
+    if (request === shelfRequest) booksLoading.set(false);
   }
 }
 
@@ -444,7 +482,7 @@ export function getLegadoBookBlockReason(detail: BookDetailPayload): string | nu
   return null;
 }
 
-async function verifyBookFile(detail: BookDetailPayload) {
+export async function verifyBookFile(detail: BookDetailPayload) {
   // 详情也会返回本地文件已被移动的书籍。在线书源校验 manifest 200，本地书读一个字节。
   const url = new URL(detail.bookUrl);
   if (detail.book.format === "legado") {
@@ -521,7 +559,7 @@ export async function openBookReader(
     bookQuickPrompts.set(detail.prompts);
     return true;
   } catch (e) {
-    if (reqSeq === openBookReqSeq && (!beforeNavigate || activeChannel() === origin)) {
+    if (reqSeq === openBookReqSeq && activeChannel() === (beforeNavigate ? origin : channel)) {
       notify(`打开书籍失败：${String(e)}`, "error");
     }
     return false;
@@ -654,7 +692,7 @@ export async function importLocalBookFolder() {
     await reloadBooks();
     void loadHighlights();
     const skipped = result.skipped ? `，跳过 ${result.skipped} 本` : "";
-    notify(`已导入 Sip 本地书架 ${result.imported} 本${skipped}，共匹配微信读书 ${result.stitched} 本`);
+    notify(`已导入 Sip 本地书架 ${result.imported} 本${skipped}，微信读书同名候选 ${result.stitched} 本`);
     return true;
   } catch (e) {
     notify(`本地导入失败：${String(e)}`, "error");
@@ -800,6 +838,34 @@ export async function deleteCustomFont(id: string): Promise<boolean> {
     notify(t("fonts.cleanupFailed", { error: String(e) }), "error");
   }
   return true;
+}
+
+export function resolveBookReadMode(
+  app: BookAppearance,
+  bookId?: string | null
+): "paginated" | "scroll" {
+  const perBook = bookId ? app.bookReadModes?.[bookId] : undefined;
+  if (perBook === "scroll" || perBook === "paginated") return perBook;
+  return app.readMode === "scroll" ? "scroll" : "paginated";
+}
+
+export async function setBookReadMode(
+  bookId: string | null | undefined,
+  mode: "paginated" | "scroll"
+) {
+  if (!bookId) {
+    await updateBookAppearance({ readMode: mode });
+    return;
+  }
+  const nextModes: Record<string, "paginated" | "scroll"> = {
+    ...(bookAppearance().bookReadModes ?? {}),
+    [bookId]: mode,
+  };
+  await updateBookAppearance({ bookReadModes: nextModes });
+}
+
+export async function setDefaultBookReadMode(mode: "paginated" | "scroll") {
+  await updateBookAppearance({ readMode: mode });
 }
 
 export async function updateBookAppearance(patch: Partial<BookAppearance>) {

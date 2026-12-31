@@ -281,6 +281,7 @@ pub(super) fn parse(
             position_order: items.len() as f64,
             external_id: format!("obs_managed:{id}"),
             color_updated_at: 0,
+            range_updated_at: 0,
         });
     }
     (doc_note, items)

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: BookshelfView、应用存储和本地合成书籍。用 setLocale 固定中文断言。
- * [OUTPUT]: 提供三档窗口的续读和新书样本。模拟书源延迟、空结果与失败。为书架测试挂载窗口，记录首屏实际读取过书名的书籍数。
+ * [INPUT]: BookshelfView、应用存储和本地合成书籍。加载默认界面主题。用 setLocale 固定中文断言。
+ * [OUTPUT]: 下载后刷新沿用合成微信书架。模拟书单变更、目录重试和文件读取失败。模拟坚果云多目录、同步范围与检查结果。合成公共目录、版本下载与模型原名。模拟离线书目的按需安装。模拟精选书下载与书架刷新。提供三档窗口的续读和新书样本。模拟书源延迟、空结果与失败。为书架测试挂载窗口，记录首屏实际读取过书名的书籍数。
  * [POS]: 只在测试入口替换发现、微信读书、单书策略和存储请求，生产入口不导入它。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,18 +9,29 @@ import "../src/store/firstTouch";
 import "../src/store/briefingVideo";
 import { mount, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
+import { applySipAppearance } from "../src/utils/tokens";
 import { setLocale } from "nsh/i18n";
 import { BookshelfView } from "../src/components/BookshelfView";
+import { BookPluginManagerModal } from "../src/components/BookPluginManagerModal";
 import { BookSourceManagerModal } from "../src/components/BookSourceManagerModal";
 import { WebDavBrowserModal } from "../src/components/WebDavBrowserModal";
-import { books, weReadStatus } from "../src/store/bookStore";
+import { books, weReadStatus, weReadBooks } from "../src/store/bookStore";
 import { posterDraft } from "../src/store/appStore";
 import { sipApi } from "../src/api/client";
 import type { BookItem, WeReadStatus, HighlightItem, WebDavStatus } from "../src/types";
 
 // 原生宿主按本机语言启动。让中文断言与无头测试一致。
 setLocale("zh-CN");
+applySipAppearance();
 
+let plans:Record<string,string>={}
+sipApi.shelfLists=async <T,>(body:Record<string,unknown>)=>{
+  const changes=(body.changes||{}) as Record<string,string>
+  const undo=Object.fromEntries(Object.keys(changes).map(k=>[k,plans[k]||'']))
+  plans={...plans,...changes}
+  for(const key of Object.keys(plans))if(!plans[key])delete plans[key]
+  return {values:plans,undo,rev:"receipt"} as T
+}
 const seen = new Set<string>();
 const stats = signal("");
 const shelf = Array.from({ length: 923 }, (_, i) => ({
@@ -53,6 +64,8 @@ weReadStatus.set({
   keySource: "saved",
   lastSyncAt: 0,
 } satisfies WeReadStatus);
+// 下载触发 reloadBooks。状态回读必须沿用本窗口的合成书架，避免空库覆盖已关联版本。
+sipApi.getWeReadStatus = async () => weReadStatus()!;
 books.set(
   Array.from(
     { length: 2000 },
@@ -75,8 +88,84 @@ books.set(
       }) as BookItem,
   ),
 );
+sipApi.getBookDetail=async id=>({
+  book:books().find(b=>b.id===id)!,bookUrl:'http://127.0.0.1/book/'+id
+} as Awaited<ReturnType<typeof sipApi.getBookDetail>>)
+globalThis.fetch=async url=>new Response('x',{status:(String(url).endsWith('/book/local0')||String(url).endsWith('/book/from-opds'))?206:404})
 let loads = 0;
 let visits = 0;
+const wrCalls = signal(0);
+let wrOfflineOnce = true;
+sipApi.wereadCatalog = async (params) => {
+  wrCalls.update((n) => n + 1);
+  if (params.action === "search") {
+    if (params.query === "offline" && wrOfflineOnce) {
+      wrOfflineOnce = false;
+      throw new Error("微信读书暂时无法访问");
+    }
+    return {
+      items: [
+        {
+          id: "wr-s-1",
+          title: "微信搜索 " + params.query,
+          author: "搜索作者",
+          cover: "",
+          intro: "匿名搜索命中简介",
+          category: "社科",
+          rating: 880,
+          readingCount: 321,
+          publisher: "测试出版社",
+          rank: 1,
+        },
+      ],
+      hasMore: false,
+      nextOffset: 1,
+      total: 1,
+    };
+  }
+  const offset = params.offset ?? 0;
+  if (offset > 0) {
+    return {
+      items: [
+        {
+          id: "330002",
+          title: "置身事内",
+          author: "兰小欢",
+          cover: "",
+          intro: "中国政府与经济发展",
+          category: "经济理财",
+          rating: 910,
+          readingCount: 2800,
+          publisher: "上海人民出版社",
+          rank: 2,
+        },
+      ],
+      hasMore: false,
+      nextOffset: offset + 1,
+      total: 2,
+    };
+  }
+  const isRising = params.category === "rising";
+  return {
+    items: [
+      {
+        id: isRising ? "330101" : "330001",
+        title: isRising ? "飙升榜示例书" : "三体全集（全三册）",
+        author: isRising ? "新锐作者" : "刘慈欣",
+        cover: "",
+        intro: isRising ? "飙升榜测试简介" : "科幻巨著",
+        category: isRising ? "文学" : "文学-科幻",
+        rating: isRising ? 895 : 930,
+        readingCount: isRising ? 1500 : 5000,
+        publisher: isRising ? "人民文学出版社" : "重庆出版社",
+        rank: 1,
+      },
+    ],
+    hasMore: !isRising,
+    nextOffset: 1,
+    total: isRising ? 1 : 2,
+  };
+};
 sipApi.hackerbooksFetch = async (kind) => ({
   data: kind === "books" ? [
     { id: "OL1W", t: "静态书目 " + ++loads, q: 1, a: [] },
@@ -92,7 +181,59 @@ async function searchBooks(query: string) {
     { id: query, title: "书目 " + query, author: "作者", format: "epub", coverUrl: "", pageUrl: "" },
   ] };
 }
-sipApi.gutenbergSearch = searchBooks;
+sipApi.gutenbergSearch = async q => q === "Pride and Prejudice"
+  ? { results:[{ id:"1342", title:q, author:"Austen, Jane, 1775-1817", format:"epub", coverUrl:"", pageUrl:"" }] }
+  : searchBooks(q);
+const catalogs = [{ id:"fireside", name:"Fireside Folio", url:"https://firesidefolio.com/opds/catalog",
+  enabled:true, username:"", createdAt:0 }];
+sipApi.listBookPlugins = async () => ({ plugins:[], opdsCatalogs:catalogs.slice() });
+sipApi.discoverLocalOpds = async () => ({found:[]});
+sipApi.testOpdsCatalog = async () => ({ok:true,entryCount:1,hasSearch:true});
+sipApi.saveOpdsCatalog = async cat => {
+  catalogs.push({...catalogs[0],id:cat.name,url:cat.url,name:cat.name});
+  return sipApi.listBookPlugins();
+};
+let firstRecovery = true;
+sipApi.searchOpdsCatalog = async (id,term) => {
+  if (term === "recover" && firstRecovery) {
+    firstRecovery = false;
+    throw "合成目录超时";
+  }
+  return {
+  results: id === "fireside" && (term === "Pride and Prejudice" || term === "Lost in Translation" || term === "云端书 0" || term === "recover") ? [{
+    id:"a",title:term,authors:["Jane Austen"],language:"English",sourceId:id,sourceKind:"opds",
+    sourceName:"Fireside Folio",format:"epub",downloadUrl:"https://firesidefolio.com/opds/catalog/get/se-a/epub",
+    year:"",publisher:"",coverUrl:"",description:"",size:"",
+  }] : []
+  };
+};
+sipApi.downloadOpdsBook = async file => {
+  if (file.id !== "fireside" || !file.downloadUrl.endsWith("/se-a/epub")) throw new Error("错误的书库");
+  savedPick = {id:"from-opds",title:file.title,fileName:"a.epub",format:"epub",sourceTag:"local"} as BookItem;
+  return {book:savedPick};
+};
+let savedPick: BookItem | undefined;
+sipApi.gutenbergDownload = async (id, title, author) => {
+  savedPick = {
+    id: "downloaded-" + id, title, author, sourceTag: "gutenberg", format: "epub",
+    fileName: title + " (Gutenberg " + id + ").epub",
+  } as BookItem;
+  return { book: savedPick };
+};
+sipApi.pickLocalFolder=async ()=>({path:'/synthetic'})
+sipApi.shelfFolders=async ()=>[{folder:'分组甲',path:'a.epub'},{folder:'分组甲',path:'b.epub'}]
+let failedOnce=false
+sipApi.importBookPath=async path=>{
+  if(path==='b.epub'&&!failedOnce){failedOnce=true;throw new Error('请重试第二本')}
+  return {book:books()[path==='a.epub'?0:1]}
+}
+sipApi.listBooks = async () => ({
+  books: savedPick ? [savedPick, ...books().filter(b => b.id !== savedPick!.id)] : books(),
+  bookServer: null!,
+});
+sipApi.gutenbergCatalogStatus = async () => ({ count: 0, busy: false });
+sipApi.installGutenbergCatalog = async () => ({ count: 78572 });
+sipApi.bookAliases = async q => ({ aliases: q === "合成外文书" ? ["Lost in Translation"] : [] });
 sipApi.qiaomuEbookStatus = async () => ({ activated: true });
 sipApi.qiaomuEbookSearch = searchBooks;
 sipApi.listBookSources = async () => ({
@@ -184,6 +325,8 @@ let mockWebDav: WebDavStatus = {
   },
 };
 sipApi.getWebDavStatus = async () => mockWebDav;
+sipApi.discoverWebDav = async () => ({ rooms:[{name:"sip", marked:true},{name:"SipBooks",marked:false}] });
+sipApi.checkWebDav = async ({action}) => action==="start"?{id:"sample",time:1}:{pending:false,received:75,cleaned:true};
 sipApi.testWebDav = async () => ({
   ok: true,
   latencyMs: 42,
@@ -213,6 +356,7 @@ sipApi.saveWebDavConfig = async (payload) => {
     config: {
       ...mockWebDav.config,
       enabled: payload.enabled ?? mockWebDav.config.enabled,
+      scopes: payload.scopes ?? mockWebDav.config.scopes,
       mode: nextMode,
       localFolder: nextLocal,
       localFolderLabel: payload.localFolderLabel ?? mockWebDav.config.localFolderLabel,
@@ -335,6 +479,7 @@ mount(() => (
   <Window id="main" title="Sip" defaultSize={{ width: 1150, height: 800 }}>
     <BookshelfView />
     <BookSourceManagerModal />
+    <BookPluginManagerModal />
     <WebDavBrowserModal />
     <View
       onPress={() => {
@@ -344,6 +489,8 @@ mount(() => (
       testID="reads"
     >
       <Text>读取 {stats()}</Text>
+      <Text testID="wr-calls">微信榜请求 {wrCalls()}</Text>
+      <Text>{weReadBooks()[0]?.localBookId||''}</Text>
     </View>
     <Text>
       {posterDraft()?.quoteOrig} / {posterDraft()?.episodeTitle}

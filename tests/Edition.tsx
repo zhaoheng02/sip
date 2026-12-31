@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 测试宿主控制写入失败与精编回包的顺序。Walk 挂载隔离的 SipShell。测试存储指定原生请求的延迟与失败。
+ * [INPUT]: 可注入合成书架并记录读取次数。测试宿主控制写入失败与精编回包的顺序。Walk 挂载隔离的 SipShell。测试存储指定原生请求的延迟与失败。
  * [OUTPUT]: 测试存储记录反馈次数与载荷。可延迟写入并拒绝首次反馈。模拟登录过期、精编断线、换篇期间补译与首批缺句。固定两期简报、聚合消息与三篇中文长文。模拟旧版重复标题和往期翻页。
  * [POS]: Edition.test 从随机漫步进入今日细品。所有简报读写都止于此文件。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -42,6 +42,15 @@ function edition(date: string): DailyBriefingPayload {
     })),
   };
 }
+let shelfReads = 0;
+sipApi.readingShelf = async () => {
+  if (!await Storage.getItem("issue.shelf")) return {recent: [], short: []};
+  await Storage.setItem("issue.shelfReads", String(++shelfReads));
+  return {
+    recent: [{id: "a", title: "前日读到的章节", book: true}],
+    short: [{id: "b", title: "潮汐观察手记", minutes: 12}],
+  };
+};
 let filled = false;
 let swapped = false;
 sipApi.getDailyBriefing=async (params) => {
@@ -109,9 +118,12 @@ sipApi.markBriefingItemsRead=async (ids,read=true)=>{
 sipApi.getArticle=async (id)=>{
   if (await Storage.getItem("issue.article-error")) throw new Error("正文暂时不可用");
   const item=edition(today).deepReads.find(entry=>entry.id===id);
+  const longBody = (await Storage.getItem("issue.long"))
+    ? Array.from({ length: 40 }, (_, i) => `<p>第 ${i + 1} 段：落日穿过一丛芦苇，在水面上留下一条细长的光带，微风吹动岸边草木，让人静下心来慢慢阅读这一整篇长文。</p>`).join("")
+    : "<p>落日穿过一丛芦苇，在水面上留下一条细长的光带。</p>";
   return {article:{id,origin:"personal",sourceName:"自然笔记",sourceId:"source",isRead:true,
     link:"",publishedTs:1,title:item?.title || "河岸边的故事",summary:item?.hook || "",
-    contentHtml:"<p>落日穿过一丛芦苇，在水面上留下一条细长的光带。</p>",
+    contentHtml:longBody,
     isBookmarked:false,hasRewrite:false,hasTranslation:false} as RssArticle};
 };
 let events = 0;

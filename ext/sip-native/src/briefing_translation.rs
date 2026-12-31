@@ -5,7 +5,10 @@
 use super::{
     DailyBriefingPayload as Edition, RssArticle, SipState, has_cjk, overlay_live_read_state,
 };
-use crate::{ambient_brain::strip_markup_and_urls, walk_translation::cache_key};
+use crate::{
+    ambient_brain::strip_markup_and_urls,
+    walk_translation::{cache_key_for, effective_translation_target},
+};
 use anyhow::Result;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -265,11 +268,12 @@ where
 
 pub(super) async fn fill(state: &SipState, p: &mut Edition, online: bool) {
     local_articles(state, p);
+    let target = effective_translation_target(state);
     let mut todo: Vec<String> = Vec::new();
     {
         let conn = state.subcast.db.lock();
         visit(p, |text| {
-            let hit = db::tr_get(&conn, &cache_key(text))
+            let hit = db::tr_get(&conn, &cache_key_for(text, target))
                 .ok()
                 .flatten()
                 .filter(|s| has_cjk(s));
@@ -283,7 +287,7 @@ pub(super) async fn fill(state: &SipState, p: &mut Edition, online: bool) {
         return;
     }
     let translated = batches(todo, |texts| async move {
-        translate::translate_lines(&texts, "zh-CN").await
+        translate::translate_lines(&texts, target).await
     })
     .await;
     if translated.is_empty() {
@@ -293,7 +297,7 @@ pub(super) async fn fill(state: &SipState, p: &mut Edition, online: bool) {
     let conn = state.subcast.db.lock();
     if let Ok(tx) = conn.unchecked_transaction() {
         for (text, zh) in translated {
-            let _ = db::tr_put(&tx, &cache_key(&text), &zh);
+            let _ = db::tr_put(&tx, &cache_key_for(&text, target), &zh);
         }
         let _ = tx.commit();
     }
@@ -331,6 +335,7 @@ pub(super) async fn cached(
 mod tests {
     use super::*;
     use crate::test_state::make_test_state;
+    use crate::walk_translation::cache_key;
     use serde_json::json;
 
     fn sample() -> Edition {

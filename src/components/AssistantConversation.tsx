@@ -1,49 +1,49 @@
 /**
- * [INPUT]: assistantLinks 生成站内预览地址。assistantThinking 提供等待文案。aiErrorAction 识别登录与配置问题。AssistantChatRow 为问题带回原句。assistantNextStep 选择原句追问。assistantPickReason 为展示、复制和朗读提供推荐理由。助理聊天记录、流式回复、推荐反馈和会话滚动控制器。
- * [OUTPUT]: 显示工具调用的实际结果摘要。主动短聊从本机资料卡打开出处和字幕起点。练习只插在指定消息之后。推荐反馈使用卡片右上角图标。问题上方保留完整引文。收起引文后回到问题。出处可展开答题时使用的前后文。回到对话时保留各段的展开状态。已完成与流式回复、提问气泡与原句引用统一跟随独立助理排版与主题样式，消除流式结束跳变。展示回复、选读、观点对照和生成状态。原卡展示续读原句和对读问题。双出处按原段顺序编号。中断时保留可读片段、原文入口和恢复动作。朗读和复制带上出处。
+ * [INPUT]: AssistantBookCard 按本机权限展开依据。threadLedger 提供发送键。assistantSessionId 隔离交互卡片。assistantMarkdown 提供排版与站内链接。assistantThinking 提供等待文案。aiErrorAction 识别登录与配置问题。AssistantChatRow 为问题带回原句。assistantNextStep 选择原句追问。assistantPickReason 为展示、复制和朗读提供推荐理由。助理聊天记录、流式回复、推荐反馈和会话滚动控制器。
+ * [OUTPUT]: 按发送键上报消息位置。回答末尾显示可展开的来源。显示工具调用的实际结果摘要。主动短聊从本机资料卡打开出处和字幕起点。练习只插在指定消息之后。推荐反馈使用卡片右上角图标。问题上方保留完整引文。收起引文后回到问题。出处可展开答题时使用的前后文。回到对话时保留各段的展开状态。已完成与流式回复、提问气泡与原句引用统一跟随独立助理排版与主题样式，消除流式结束跳变。转发用户气泡复制/填回/重试与内联图片重画回调。展示回复、选读、观点对照和生成状态。原卡展示续读原句和对读问题。双出处按原段顺序编号。中断时保留可读片段、原文入口和恢复动作。朗读和复制带上出处。
  * [POS]: 学习助理的聊天内容，独立于导航、首访及学习卡。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Clipboard, colorScheme, computed, Image, openUrl, signal, Text, View, type JSX, type ViewRef } from "nsh";
-import { type AssistantChatRow, activeAssistantPersona, assistantBusy, assistantHeartbeatBusy, assistantMessages, assistantNextStep, assistantStatusText, assistantStreamMessageId, assistantStreamText, refreshAssistantNextStep } from "../store/assistant";
-import { companionPrefs, episodes, notify, openAiProviderSettings, sipSettings, type AssistantDensity } from "../store/appStore";
+import { Clipboard, computed, Image, openUrl, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import type { TextViewSelectionEvent } from "nsh/base";
+import { AssistantBookCard } from "./AssistantBookCard";
+import { assistantConfig, type AssistantChatRow, assistantSessionId, activeAssistantPersona, assistantBusy, assistantHeartbeatBusy, assistantMessages, assistantNextStep, assistantStatusText, assistantStreamMessageId, assistantStreamText, refreshAssistantNextStep, resolveAssistantPendingAction } from "../store/assistant";
+import { companionPrefs, episodes, notify, openAiProviderSettings, sipSettings } from "../store/appStore";
+import { sendKeyOf } from "../utils/threadLedger";
 import { classifyAiError } from "../utils/aiErrorAction";
 import { recommendationKey, savePreference, savingPreference } from "../store/recommendation";
 import type { AssistantPickCard, AssistantResourceRef, AssistantStudy } from "../types";
 import { assistantAnswerText, passageStudy, singlePickQuestionKey } from "../utils/assistantNextStep";
 import { localizedPick } from "../utils/assistantPickReason";
 import {
-  type AssistantMediaTimestampContext,
   isRawFeedUrl,
-  prepareAssistantMarkdown,
   resolveAssistantMessageMediaContext,
 } from "../utils/assistantLinks";
 import { resolveAssistantAvatarSource } from "../utils/assistantPersonas";
 import { pickAssistantThinkingLine } from "../utils/assistantThinking";
 import { resolveFontFamily } from "../utils/fonts";
-import { formatClock, formatDuration } from "../utils/format";
+import { formatDuration } from "../utils/format";
 import { resolvedUiLocale, t } from "../utils/i18n";
-import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
+import { SIP_ACCENT } from "../utils/tokens";
 import { SipButton } from "./SipButton";
+import { SipSpinner } from "./SipArt";
 import { SipTooltip } from "./SipTooltip";
 import { createStudyExcerpt, StudyExcerptToggle } from "./AssistantExcerpt";
 import { AssistantRelatedPassage, type AssistantRelatedPassageSession, createAssistantRelatedPassage } from "./AssistantRelatedPassage";
+import { AssistantMemorySources } from "./AssistantMemorySources";
 import { AssistantResourceCards } from "./AssistantResourceCards";
+import { AssistantToolCallsBar } from "./AssistantToolCallsBar";
+import { assistantTextStyles, prepareMessageLinks } from "./assistantMarkdown";
 import { AiArtifactMessage } from "./AiArtifactCard";
 import { AiStreamCaret } from "./AiChatEmptyIntro";
 import { AiAnswerActionBar, AiThinkingPill, type ChatAutoScrollController } from "./AiChatPrimitives";
 import { AiUserMessageBubble } from "./AiUserMessageBubble";
+import type { AiImageArtifactData } from "../utils/imageArtifacts";
 import { BookOpen, Check, EyeOff, Heart, Ico, RotateCcw, Rss, Tv } from "./Icons";
 
 // 记住本轮的证据对象。相同文章在不同回答中可独立展开，清空历史后自动释放。
 const openContexts = new WeakSet<NonNullable<AssistantPickCard["sourceContext"]>>();
 const brokenPickCovers = signal<Record<string, boolean>>({});
-
-const ASSISTANT_DENSITY_PRESETS: Record<AssistantDensity, { lineHeight: number; paraSpacing: number; letterSpacing: number }> = {
-  compact: { lineHeight: 1.58, paraSpacing: 0.55, letterSpacing: 0 },
-  comfortable: { lineHeight: 1.74, paraSpacing: 0.85, letterSpacing: 0 },
-  relaxed: { lineHeight: 1.92, paraSpacing: 1.15, letterSpacing: 0.35 },
-};
 
 // 展开的是这次回答采用的前后文。右侧入口仍然打开书库中的当前版本。
 function StudySource(props: { card: AssistantPickCard; open: () => void; number?: number }) {
@@ -111,6 +111,7 @@ function StudySource(props: { card: AssistantPickCard; open: () => void; number?
 
 export function AssistantConversation(props: {
   chatScroll: ChatAutoScrollController;
+  selectSource?: (target: string, messageId?: string) => Promise<void>;
   onLink: (url: string, title?: string) => unknown;
   onOpenPick: (card: AssistantPickCard) => unknown;
   onOpenRef?: (ref: AssistantResourceRef) => unknown;
@@ -119,7 +120,12 @@ export function AssistantConversation(props: {
   onDiscuss: (prompt: string, study?: AssistantStudy) => unknown;
   hasDraft: () => boolean;
   onRecover: (row: AssistantChatRow) => unknown;
-  onMessageLayout: (id: string, y: number) => void;
+  onContinue?: (row: AssistantChatRow) => unknown;
+  onReusePrompt?: (text: string) => void;
+  onRetryPrompt?: (text: string) => void;
+  onOpenImageRedraw?: (image: AiImageArtifactData) => void;
+  onSelectionChange?: (event: TextViewSelectionEvent) => void;
+  onMessageLayout: (key: string, y: number) => void;
   studyAfter: () => string | null;
   renderStudy: () => JSX.Element;
 }) {
@@ -134,68 +140,7 @@ export function AssistantConversation(props: {
     return -1;
   });
 
-  const assistantMarkdownStyles = computed(() => {
-    const prefs = companionPrefs();
-    const d = ASSISTANT_DENSITY_PRESETS[prefs.assistantDensity];
-    const fs = prefs.assistantFontSize;
-    const ff = resolveFontFamily(prefs.assistantFont);
-    const pal = activeThemePalette(colorScheme());
-    return {
-      root: {
-        fontSize: fs,
-        lineHeight: Math.round(fs * d.lineHeight),
-        fontFamily: ff,
-        letterSpacing: d.letterSpacing,
-      },
-      paragraph: {
-        marginBottom: Math.round(fs * d.paraSpacing),
-      },
-      heading: {
-        fontFamily: ff,
-        marginTop: Math.round(fs * 0.9),
-        marginBottom: Math.round(fs * 0.35),
-      },
-      heading1: { fontSize: Math.round(fs * 1.28), lineHeight: Math.round(fs * 1.68) },
-      heading2: { fontSize: Math.round(fs * 1.16), lineHeight: Math.round(fs * 1.55) },
-      heading3: { fontSize: Math.round(fs * 1.07), lineHeight: Math.round(fs * 1.46) },
-      blockquote: {
-        borderLeftWidth: 0,
-        borderWidth: 0,
-        backgroundColor: pal.list,
-        color: pal.muted,
-        borderRadius: 10,
-        paddingLeft: 13,
-        paddingRight: 13,
-        paddingTop: 9,
-        paddingBottom: 9,
-        marginTop: 6,
-        marginBottom: Math.round(fs * d.paraSpacing),
-      },
-      link: {
-        color: SIP_ACCENT.link(colorScheme()),
-      },
-      code: {
-        backgroundColor: pal.card,
-        paddingHorizontal: 4,
-        paddingVertical: 1,
-        borderRadius: 4,
-      },
-      codeBlock: {
-        backgroundColor: pal.list,
-        borderWidth: 1,
-        borderColor: pal.border,
-        borderRadius: 8,
-        padding: 10,
-        marginTop: 6,
-        marginBottom: Math.round(fs * d.paraSpacing),
-      },
-      rule: {
-        borderTopColor: pal.border,
-        marginTop: 12,
-        marginBottom: 12,
-      },
-    };
-  });
+  const assistantMarkdownStyles = computed(assistantTextStyles);
 
   function asRec(card: AssistantPickCard) {
     return {
@@ -239,6 +184,10 @@ export function AssistantConversation(props: {
   }
 
   function renderPickCard(card: AssistantPickCard, question: string, messageId: string, canSuggest: boolean, sourceNumber?: number) {
+    if (card.reasonCode === "book_advice") {
+      return <AssistantBookCard card={card} open={props.onOpenPick} link={props.onLink}
+        personal={() => assistantConfig().learningHistoryEnabled !== false && !assistantConfig().privateSessions?.includes(assistantSessionId())} />;
+    }
     if (card.actionKind === "study_source") {
       return <StudySource card={card} open={() => void props.onOpenPick(card)} number={sourceNumber} />;
     }
@@ -459,6 +408,11 @@ export function AssistantConversation(props: {
       <View class="gap-1">
         <View class="flex-row items-center flex-wrap gap-2">
           <Text class="text-[12px] text-muted-foreground">{status()}</Text>
+          <If when={pending.reason === "stopped" && !pending.intent && Boolean(msg.content.trim()) && Boolean(props.onContinue)}>
+            <SipButton testID={"assistant-continue-" + msg.id} size="xs" variant="primary"
+              label={() => t("assistant.continueAnswer")} disabled={assistantBusy}
+              onPress={() => props.onContinue?.(msg)} />
+          </If>
           <SipButton testID={"assistant-recover-" + msg.id} size="xs" variant="secondary"
             label={action} icon={pending.intent ? RotateCcw : undefined} disabled={assistantBusy}
             onPress={() => props.onRecover(msg)} />
@@ -486,41 +440,6 @@ export function AssistantConversation(props: {
     { id: "copy" },
   ]);
 
-  function prepareMessageLinks(
-    raw: string,
-    streaming: boolean,
-    mediaContext?: AssistantMediaTimestampContext
-  ) {
-    return prepareAssistantMarkdown(raw, {
-      streaming,
-      mediaContext,
-      bareFeedLabel: t("assistant.linkBareFeedLabel"),
-      formatHint: (classified, title) => {
-        if (classified.type === "preview") {
-          if (classified.target.kind === "media") return t("assistant.linkHintPreviewMedia", { title });
-          if (classified.target.kind === "social") return t("assistant.linkHintPreviewSocial", { title });
-          return t("assistant.linkHintPreviewRss", { title });
-        }
-        if (classified.type === "discover_book") {
-          return t("assistant.linkHintDiscoverBook", { title });
-        }
-        if (classified.type === "play_media") {
-          return t("assistant.linkHintPlayMedia", {
-            time: formatClock(classified.seconds),
-            title: title || "",
-          });
-        }
-        if (classified.type === "open") {
-          if (classified.kind === "media") return t("assistant.linkHintOpenMedia", { title });
-          if (classified.kind === "book") return t("assistant.linkHintOpenBook", { title });
-          if (classified.kind === "highlight") return t("assistant.linkHintOpenHighlight", { title });
-          return t("assistant.linkHintOpenArticle", { title });
-        }
-        return t("assistant.linkHintPreviewArticle", { title });
-      },
-    });
-  }
-
   const preparedStream = computed(() => {
     if (!assistantBusy()) return null;
     const text = assistantStreamText();
@@ -540,9 +459,13 @@ export function AssistantConversation(props: {
         content={() => msg.content}
         sourceQuote={() => msg.studyQuote}
         fullSourceQuote
+        onReuse={props.onReusePrompt}
+        onRetry={props.onRetryPrompt}
+        retryDisabled={assistantBusy}
         fontSize={() => Math.max(13, companionPrefs().assistantFontSize - 1)}
         lineHeight={() => Math.round(Math.max(13, companionPrefs().assistantFontSize - 1) * 1.6)}
         fontFamily={() => resolveFontFamily(companionPrefs().assistantFont)}
+        onSourceToggle={() => chatScroll.pauseForJump()}
         onSourceFold={() => chatScroll.scrollToTurn(index(), false)}
       />;
     }
@@ -588,24 +511,7 @@ export function AssistantConversation(props: {
         </View>
 
         <View class="pl-8 gap-2.5">
-          <If when={Boolean(msg.toolCalls && msg.toolCalls.length > 0)}>
-            <View class="flex-row flex-wrap gap-1.5">
-              {(msg.toolCalls ?? []).map((tc) => (
-                <View class="flex-row items-center gap-1 rounded-md border border-border bg-secondary/60 px-2 py-0.5">
-                  <Ico
-                    icon={Check}
-                    size={10.5}
-                    class={tc.ok ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"}
-                  />
-                  <Text class="text-[11px] text-muted-foreground">
-                    {tc.summary && tc.summary !== tc.label
-                      ? `${tc.label} · ${tc.summary}`
-                      : tc.label}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          </If>
+          <AssistantToolCallsBar calls={() => msg.toolCalls ?? []} />
 
           <If when={Boolean(msg.content)}>
             <AiArtifactMessage
@@ -613,12 +519,15 @@ export function AssistantConversation(props: {
               selectable
               cardScope={{
                 surface: "assistant",
-                scopeId: "main",
+                scopeId: assistantSessionId(),
                 messageId: msg.id,
                 sourceTitle: speakerName,
                 preview: Boolean(msg.interruption),
               }}
               onDiscussItem={(prompt) => props.onDiscuss(prompt)}
+              discussDisabled={() => assistantBusy()}
+              onOpenImageRedraw={props.onOpenImageRedraw}
+              onSelectionChange={props.onSelectionChange}
               onLinkPress={({ url }) => {
                 const entry = preparedMsg().links.get(url);
                 void props.onLink(entry?.rawUrl ?? url, entry?.title);
@@ -645,6 +554,86 @@ export function AssistantConversation(props: {
               onPlayRef={(ref) => props.onPlayRef?.(ref)}
             />
           </If>
+          <If when={Boolean(msg.pendingActions?.length)}>
+            <View class="gap-2 pt-0.5">
+              {(msg.pendingActions ?? []).map((action) => {
+                const busyKey = `${msg.id}:${action.id}`;
+                const acting = signal<"confirm" | "cancel" | null>(null);
+                const run = async (decision: "confirm" | "cancel") => {
+                  if (acting()) return;
+                  acting.set(decision);
+                  try {
+                    await resolveAssistantPendingAction(msg.id, action.id, decision);
+                  } finally {
+                    acting.set(null);
+                  }
+                };
+                return (
+                  <View
+                    testID={`assistant-pending-action-${busyKey}`}
+                    class="rounded-xl border border-border bg-secondary/45 px-3.5 py-2.5 gap-2"
+                  >
+                    <View class="gap-0.5">
+                      <View class="flex-row items-center gap-1.5">
+                        <Text class="text-[11px] font-semibold text-muted-foreground">
+                          {t("assistant.pendingActionTitle")}
+                        </Text>
+                        <Text class="text-[11px] text-muted-foreground">· {action.label}</Text>
+                      </View>
+                      <Text class="text-[13px] font-medium leading-[19px] text-foreground">
+                        {action.summary}
+                      </Text>
+                    </View>
+                    <If
+                      when={action.status === "pending"}
+                      else={
+                        <View class="flex-row items-center gap-1.5">
+                          <If when={action.status === "confirmed"}>
+                            <Ico icon={Check} size={12} class="text-emerald-600 dark:text-emerald-400" />
+                          </If>
+                          <Text
+                            class={
+                              action.status === "failed"
+                                ? "text-[12px] text-red-600 dark:text-red-400"
+                                : "text-[12px] text-muted-foreground"
+                            }
+                          >
+                            {action.status === "confirmed"
+                              ? t("assistant.pendingActionDone", { summary: action.resultSummary || action.label })
+                              : action.status === "cancelled"
+                                ? t("assistant.pendingActionCancelled")
+                                : t("assistant.pendingActionFailed", { summary: action.resultSummary || "" })}
+                          </Text>
+                        </View>
+                      }
+                    >
+                      <View class="flex-row items-center justify-end gap-2">
+                        <SipButton
+                          testID={`assistant-action-cancel-${action.id}`}
+                          size="xs"
+                          variant="secondary"
+                          loading={() => acting() === "cancel"}
+                          disabled={() => Boolean(acting())}
+                          label={() => t("assistant.pendingActionCancel")}
+                          onPress={() => void run("cancel")}
+                        />
+                        <SipButton
+                          testID={`assistant-action-confirm-${action.id}`}
+                          size="xs"
+                          variant="primary"
+                          loading={() => acting() === "confirm"}
+                          loadingLabel={t("assistant.pendingActionConfirming")}
+                          disabled={() => Boolean(acting())}
+                          label={() => t("assistant.pendingActionConfirm")}
+                          onPress={() => void run("confirm")}
+                        />
+                      </View>
+                    </If>
+                  </View>
+                );
+              })}
+            </View>
+          </If>
           <If when={Boolean(picks?.length)}>
             <View class="gap-2 pt-0.5">
               {(picks ?? []).map((card, i) => renderPickCard(
@@ -654,6 +643,9 @@ export function AssistantConversation(props: {
             </View>
           </If>
 
+          <If when={!!msg.memorySources && !msg.interruption}>
+            <AssistantMemorySources onLink={props.onLink} id={msg.id} sources={msg.memorySources ?? []} select={props.selectSource} />
+          </If>
           <If when={!msg.interruption} else={interruptionControls(msg)}>
             <AiAnswerActionBar
               modelLabel={() => msg.model || (msg.kind === "heartbeat_summary" ? t("assistant.localReview") : t("assistant.localSelection"))}
@@ -682,7 +674,7 @@ export function AssistantConversation(props: {
           }}
           onLayout={(e) => {
             chatScroll.onTurnLayout(idx(), e);
-            props.onMessageLayout(msg().sendKey || msg().id, e.bounds.origin.y);
+            props.onMessageLayout(sendKeyOf(msg()), e.bounds.origin.y);
             if (idx() === latestUserIdx()) chatScroll.onAnchorLayout(e);
           }}
         >
@@ -705,7 +697,7 @@ export function AssistantConversation(props: {
                 const live = assistantStatusText().trim();
                 if (live) return live;
                 return pickAssistantThinkingLine({
-                  personaId: activeAssistantPersona().id,
+                  personaId: activeAssistantPersona().templateId || activeAssistantPersona().id,
                   mode: "chat",
                   elapsedSec: sec,
                   seed,
@@ -744,12 +736,13 @@ export function AssistantConversation(props: {
                 selectable
                 cardScope={{
                   surface: "assistant",
-                  scopeId: "main",
+                  scopeId: assistantSessionId(),
                   messageId: assistantStreamMessageId() || "stream",
                   sourceTitle: activeAssistantPersona().name,
                   preview: true,
                 }}
                 onDiscussItem={(prompt) => props.onDiscuss(prompt)}
+                onOpenImageRedraw={props.onOpenImageRedraw}
                 onLinkPress={({ url }) => {
                   const entry = preparedStream()?.links.get(url);
                   void props.onLink(entry?.rawUrl ?? url, entry?.title);
@@ -767,6 +760,14 @@ export function AssistantConversation(props: {
                 styles={assistantMarkdownStyles()}
                 class="text-foreground"
               />
+              <If when={Boolean(assistantStatusText().trim())}>
+                <View testID="assistant-stream-status" class="flex-row items-center gap-1.5 pt-2">
+                  <SipSpinner size={12} />
+                  <Text class="text-[12px] text-muted-foreground">
+                    {assistantStatusText().trim()}
+                  </Text>
+                </View>
+              </If>
             </View>
           </View>
         </If>
@@ -780,7 +781,7 @@ export function AssistantConversation(props: {
           testID="assistant-picking-pill"
           label={(sec, seed) =>
             pickAssistantThinkingLine({
-              personaId: activeAssistantPersona().id,
+              personaId: activeAssistantPersona().templateId || activeAssistantPersona().id,
               mode: "picks",
               elapsedSec: sec,
               seed,

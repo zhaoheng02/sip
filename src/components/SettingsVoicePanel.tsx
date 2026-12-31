@@ -1,10 +1,13 @@
 /**
- * [INPUT]: desktopFiles 提供本机路径或文件操作文案。recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。SettingsSegmentedTabs 与 SettingsSecretField 提供子标签切换与已保存密钥安全态。depends on nsh primitives (AudioPlayer, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, ttsCatalog (TTS_VOICE_CATALOG, persistTtsProfile, ttsPreviewTextForVoice), Icons, SipArt (SipSpinner), SipButton, SipTooltip
- * [OUTPUT]: exports SettingsVoicePanel (ASR + TTS sub-tabs), SettingsAsrSection (local/cloud tabbed switcher), and SettingsTtsSection with state hydration, saved-key masking, click-to-preview voice chips with sequence-token cancellation, and automatic persistence on ready engines
- * [POS]: Mounted as Settings › 语音与朗读 inside SettingsView
+ * [INPUT]: providerKeys 选择服务的密钥入口。desktopFiles 提供本机路径或文件操作文案。recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。SettingsSegmentedTabs 与 SettingsSecretField 提供子标签切换与已保存密钥安全态。depends on nsh primitives (AudioPlayer, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, ttsCatalog (TTS_VOICE_CATALOG, persistTtsProfile, ttsPreviewTextForVoice), Icons, SipArt (SipSpinner), SipButton, SipTooltip
+ * [OUTPUT]: 下载或导入 NeuTTS 后启用。倍速交给播放器。 所有引擎共用朗读高亮偏好。 DeepSeek 和 M5 试听只在播放器应用倍速。exports SettingsVoicePanel (ASR + TTS sub-tabs), SettingsAsrSection (local/cloud tabbed switcher), and SettingsTtsSection with state hydration, saved-key masking, click-to-preview voice chips with sequence-token cancellation, and automatic persistence on ready engines
+ * [POS]: 本机模型选择、下载与删除交给 LocalVoiceModels。Mounted as Settings › 语音与朗读 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { LocalVoiceModels } from "./LocalVoiceModels";
+import { NeuDownload } from "./NeuDownload";
 import { toFileUrl } from "../utils/desktopFiles";
+import { safeDisposeAudioPlayer } from "../utils/safeAudioDispose";
 import { AudioPlayer, cleanup, computed, effect, openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -15,17 +18,20 @@ import {
   unifiedSettings,
 } from "../store/appStore";
 import { COHERE_ID, recognition } from "../store/transcription";
+import { asrKeyUrl } from "../utils/providerKeys";
 import { SIP_ACCENT } from "../utils/tokens";
 import { t } from "../utils/i18n";
 import {
-  loadSystemVoices, systemVoices, resolveActiveTtsProfile,
-  persistTtsProfile,
+  speechHighlight, saveSpeechOption, loadSystemVoices, systemVoices, resolveActiveTtsProfile,
+  persistTtsProfile, localModels, localVoices, localVoiceFor,
   TTS_VOICE_CATALOG,
-  ttsPreviewTextForVoice,
+  ttsPreviewTextForVoice, ttsRecommendation, ttsVoiceId,
   type TtsVoiceOption,
 } from "../utils/ttsCatalog";
 import { Check, Cloud, Cpu, Download, ExternalLink, Ico, Mic, PenLine, Square, Volume2 } from "./Icons";
-import { SettingsSecretField, SettingsSegmentedTabs } from "./SettingsPrimitives";
+import { normalizeRate, RateMenu } from "./PlaybackControls";
+import { ttsSupportsSpeedAbove2 } from "../utils/ttsController";
+import { SettingsSwitchRow, SettingsSecretField, SettingsSegmentedTabs } from "./SettingsPrimitives";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipTooltip } from "./SipTooltip";
@@ -289,7 +295,7 @@ export function SettingsAsrSection() {
                         <Ico
                           icon={Check}
                           size={11}
-                          class={active() ? "text-emerald-300" : "text-emerald-600"}
+                          class={active() ? "text-primary-foreground" : SIP_ACCENT.icon}
                         />
                       </If>
                     </View>
@@ -310,6 +316,7 @@ export function SettingsAsrSection() {
             >
               <SettingsSecretField
                 testID="asr-api-key-field"
+                keyUrl={() => asrKeyUrl(selectedCloudAsr())}
                 label={`${activeAsrPreset()?.name ?? selectedCloudAsr()} API Key`}
                 hasSavedKey={() => Boolean(activeAsrPreset()?.hasKey)}
                 editing={() => editingAsrKey()}
@@ -490,6 +497,8 @@ export function SettingsAsrSection() {
 }
 
 export function SettingsTtsSection() {
+  const localModel = signal("");
+  const m5Label = () => t("m5.label");
   const sub = computed(() => (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>);
   const selectedEngine = signal<string>("edge");
   const selectedVoice = signal<string>("zh-CN-YunxiNeural");
@@ -514,6 +523,7 @@ export function SettingsTtsSection() {
     const engine = profile.engine === "macos" ? "system" : profile.engine;
     selectedEngine.set(engine);
     selectedVoice.set(profile.voice);
+    if (engine === "local") localModel.set(profile.model ?? "");
     if (engine === "system") loadSystemVoices();
     if (typeof s.ttsRate === "number" && s.ttsRate > 0) {
       ttsRate.set(s.ttsRate);
@@ -525,13 +535,9 @@ export function SettingsTtsSection() {
   function stopPreview() {
     previewSeq += 1;
     if (previewAudio) {
-      try {
-        previewAudio.pause();
-        previewAudio.dispose();
-      } catch {
-        // ignore
-      }
+      const old = previewAudio;
       previewAudio = null;
+      safeDisposeAudioPlayer(old);
     }
     previewBusy.set(false);
     playingPreview.set(false);
@@ -550,6 +556,14 @@ export function SettingsTtsSection() {
     unifiedSettings()?.ttsPresets?.find((t) => t.id === selectedEngine())
   );
 
+  const rankedPresets = computed(() => (unifiedSettings()?.ttsPresets ?? [])
+    .filter(p => p.id !== "local" && p.id !== "neutts")
+    .sort((a, b) => ttsRecommendation(a.id) - ttsRecommendation(b.id)));
+  const keyHint = () => {
+    const source = activePreset()?.keySource;
+    return source === "model" ? t("speech.modelKey") : source === "asr" ? t("speech.asrKey")
+      : source === "tts" ? t("speech.dedicated") : t("speech.needKey");
+  };
   const engineReady = computed(() => {
     const p = activePreset();
     if (!p) return false;
@@ -566,11 +580,34 @@ export function SettingsTtsSection() {
       if (selected && !top.includes(selected)) top.unshift(selected);
       return top.map((voice) => ({ id: voice.id, label: `${voice.name} · ${voice.lang}` }));
     }
+    if (selectedEngine() === "local") return localVoices(localModel());
     const cat = activeCatalog();
     if (cat && cat.voices.length > 0) return cat.voices;
     const def = activePreset()?.voice;
     return def ? [{ id: def, label: `默认音色 (${def})` }] : [];
   });
+
+  async function importNeu() {
+    try {
+      const result = await sipApi.importNeuTts();
+      if (!result) return;
+      unifiedSettings.set(result);
+      pickEngine("neutts");
+    } catch { notify(t("neu.failed"), "error"); }
+  }
+
+  function selectLocal(id: string) {
+    if (id === "neutts") { pickEngine(id); return; }
+    stopPreview();
+    const saved = (sub().ttsServices as Record<string, { voice?: string }> | undefined)?.local;
+    const voice = localVoiceFor(id, saved?.voice);
+    localModel.set(id);
+    selectedEngine.set("local");
+    selectedVoice.set(voice);
+    ttsKeyInput.set("");
+    editingTtsKey.set(false);
+    void autoSaveTts("local", voice, ttsRate());
+  }
 
   function pickEngine(id: string) {
     stopPreview();
@@ -579,12 +616,13 @@ export function SettingsTtsSection() {
     const savedVoice = ttsServices[id]?.voice;
     const p = unifiedSettings()?.ttsPresets?.find((t) => t.id === id);
     if (typeof savedVoice === "string" && savedVoice) {
-      selectedVoice.set(savedVoice);
+      selectedVoice.set(ttsVoiceId(id, savedVoice));
     } else {
       selectedVoice.set(p?.voice || "");
     }
     if (id === "system") loadSystemVoices();
     ttsKeyInput.set("");
+    if (id === "m5" || id === "neutts") void autoSaveTts(id, selectedVoice(), ttsRate());
     editingTtsKey.set(false);
   }
 
@@ -598,7 +636,7 @@ export function SettingsTtsSection() {
           engine,
           voice: voice.trim() || p.voice,
           protocol: p.protocol,
-          model: p.model,
+          model: engine === "local" ? localModel() : p.model,
           baseUrl: p.baseUrl,
           resource: p.resource ?? undefined,
         },
@@ -616,7 +654,7 @@ export function SettingsTtsSection() {
     }
   }
 
-  async function saveTtsSettings() {
+  async function saveTtsSettings(useSharedKey?: boolean) {
     const u = unifiedSettings();
     if (!u || saving()) return;
     saving.set(true);
@@ -633,12 +671,15 @@ export function SettingsTtsSection() {
           ...prevServices,
           [id]: {
             ...(prevServices[id] ?? {}),
+            ...(id === "local" ? { model: localModel() } : {}),
             voice: selectedVoice().trim(),
+            ...(id === "deepseek" && (useSharedKey !== undefined || ttsKeyInput().trim())
+              ? { useSharedKey: useSharedKey ?? false } : {}),
           },
         },
       };
       const payload: Parameters<typeof sipApi.saveSettings>[0] = { subcast: nextSubcast };
-      if (ttsKeyInput().trim()) {
+      if (useSharedKey === undefined && ttsKeyInput().trim()) {
         payload.apiKey = { provider: `tts.${id}`, key: ttsKeyInput().trim() };
       }
       const saved = await sipApi.saveSettings(payload);
@@ -660,7 +701,10 @@ export function SettingsTtsSection() {
     const engine = selectedEngine();
     const p = activePreset();
     const targetVoice = voiceId.trim() || p?.voice || "";
-    const rate = rateOverride ?? ttsRate();
+    const rate = normalizeRate(rateOverride ?? ttsRate());
+    const localRate = (engine === "local" && localModel() === "pokka") || engine === "neutts" || engine === "m5" || engine === "deepseek";
+    const synthRate = localRate ? 1 : rate > 2 ? 1.5 : 1;
+    const playRate = localRate ? Math.min(2, rate) : rate > 2 ? Math.min(2, rate / 1.5) : rate;
     previewTargetVoice.set(targetVoice);
     previewBusy.set(true);
     try {
@@ -668,15 +712,15 @@ export function SettingsTtsSection() {
         engine,
         protocol: p?.protocol,
         voice: targetVoice,
-        model: p?.model,
+        model: engine === "local" ? localModel() : p?.model,
         baseUrl: p?.baseUrl,
         resource: p?.resource ?? undefined,
-        rate,
+        rate: synthRate,
         text: ttsPreviewTextForVoice(engine, targetVoice),
       });
       if (mySeq !== previewSeq) return;
       const fileUrl = toFileUrl(res.path);
-      const audio = new AudioPlayer(fileUrl, { rate: 1 });
+      const audio = new AudioPlayer(fileUrl, { rate: Math.max(0.5, Math.min(2.0, playRate)) });
       previewAudio = audio;
       audio.on("end", () => {
         if (mySeq !== previewSeq) return;
@@ -690,12 +734,7 @@ export function SettingsTtsSection() {
       });
       await audio.play();
       if (mySeq !== previewSeq) {
-        try {
-          audio.pause();
-          audio.dispose();
-        } catch {
-          // ignore
-        }
+        safeDisposeAudioPlayer(audio);
         return;
       }
       previewBusy.set(false);
@@ -726,12 +765,13 @@ export function SettingsTtsSection() {
   }
 
   function onPickRate(rate: number) {
+    const normalized = normalizeRate(rate);
     const wasPlaying = playingPreview();
-    ttsRate.set(rate);
+    ttsRate.set(normalized);
     if (engineReady()) {
-      void autoSaveTts(selectedEngine(), selectedVoice().trim(), rate);
+      void autoSaveTts(selectedEngine(), selectedVoice().trim(), normalized);
       if (wasPlaying) {
-        void playVoicePreview(selectedVoice().trim() || activePreset()?.voice || "", rate);
+        void playVoicePreview(selectedVoice().trim() || activePreset()?.voice || "", normalized);
       }
     }
   }
@@ -751,7 +791,7 @@ export function SettingsTtsSection() {
           <View class="flex-row items-center gap-2 flex-1">
             <Ico icon={Volume2} size={14} class={SIP_ACCENT.icon} />
             <Text class="text-[14px] font-semibold text-foreground">朗读引擎</Text>
-            <Text class="text-[12px] text-muted-foreground">· 推荐免费的 Edge 在线语音</Text>
+            <Text class="text-[12px] text-muted-foreground">{t("speech.recommend")}</Text>
           </View>
           <SipButton
             label={() => (playingPreview() ? "停止试听" : "试听朗读")}
@@ -764,13 +804,32 @@ export function SettingsTtsSection() {
           />
         </View>
 
+        <SettingsSwitchRow title={t("speech.highlight")} testID="speech-highlight" checked={speechHighlight}
+          onToggle={() => void saveSpeechOption({sipSpeechHighlight:!speechHighlight()}).catch(() => notify(t("speech.failed"),"error"))} />
+        <NeuDownload manual={importNeu} enabled={(voice) => {
+          stopPreview();
+          selectedEngine.set("neutts");
+          selectedVoice.set(voice);
+          ttsKeyInput.set("");
+          editingTtsKey.set(false);
+        }} />
+        <If when={!!unifiedSettings()?.localTts?.supported || !!unifiedSettings()?.ttsPresets.some(p => p.id === "neutts")}>
+          <LocalVoiceModels current={() => selectedEngine() === "local" ? localModel() : selectedEngine()}
+            select={selectLocal} removed={(id) => {
+              if (selectedEngine() === "local" ? localModel() === id : selectedEngine() === id) {
+                pickEngine("system");
+                localModel.set("");
+              }
+            }} />
+        </If>
         {/* Engine Chips */}
         <View class="flex-row flex-wrap gap-1.5">
-          <Each of={unifiedSettings()?.ttsPresets ?? []}>
+          <Each of={rankedPresets()}>
             {(t) => {
               const active = () => selectedEngine() === t().id;
               return (
                 <View
+                  testID={`tts-engine-${t().id}`}
                   onPress={() => pickEngine(t().id)}
                   role="button"
                   style={{ cursor: "pointer" }}
@@ -787,13 +846,13 @@ export function SettingsTtsSection() {
                         : "text-[12px] text-muted-foreground"
                     }
                   >
-                    {t().name}
+                    {t().id === "m5" ? m5Label() : t().name}
                   </Text>
-                  <If when={!t().needsKey || t().hasKey}>
+                  <If when={t().id !== "m5" && (!t().needsKey || t().hasKey)}>
                     <Ico
                       icon={Check}
                       size={11}
-                      class={active() ? "text-emerald-300" : "text-emerald-600"}
+                      class={active() ? "text-primary-foreground" : SIP_ACCENT.icon}
                     />
                   </If>
                 </View>
@@ -807,7 +866,7 @@ export function SettingsTtsSection() {
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-1.5 flex-1">
               <Text class="text-[12px] font-semibold text-muted-foreground">
-                音色与语速（{activePreset()?.name ?? selectedEngine()}）
+                音色与语速（{selectedEngine() === "local" ? localModels().find(m => m.id === localModel())?.label : activePreset()?.name ?? selectedEngine()}）
               </Text>
               <Text class="text-[11px] text-muted-foreground/80">
                 {engineReady() ? "· 点击音色即可试听" : "· 配置密钥后点击音色可试听"}
@@ -841,6 +900,7 @@ export function SettingsTtsSection() {
             <View class="flex-row flex-wrap gap-1.5">
               <Each of={voiceSuggestions()}>
                 {(v) => {
+                  const voiceLabel = () => (selectedEngine() === "neutts" || selectedEngine() === "m5") ? v().label : v().id;
                   const isSelected = () => selectedVoice() === v().id;
                   const isLoading = () => previewBusy() && previewTargetVoice() === v().id;
                   const isPlaying = () => playingPreview() && previewTargetVoice() === v().id;
@@ -853,11 +913,11 @@ export function SettingsTtsSection() {
                         <SipTooltip
                           label={() =>
                             isPlaying()
-                              ? `点击停止试听 · ${v().id}`
+                              ? `点击停止试听 · ${voiceLabel()}`
                               : isLoading()
-                                ? `正在合成试听 · ${v().id}`
+                                ? `正在合成试听 · ${voiceLabel()}`
                                 : engineReady()
-                                  ? `点击试听并选用 · ${v().id}`
+                                  ? `点击试听并选用 · ${voiceLabel()}`
                                   : `音色 ID: ${v().id}`
                           }
                         />
@@ -897,66 +957,74 @@ export function SettingsTtsSection() {
           </If>
 
           <View class="flex-row items-center gap-3">
-            <View class="flex-1 gap-1">
-              <Text class="text-[11px] text-muted-foreground">自定义音色 ID</Text>
-              <View class="rounded-lg border border-border bg-card px-3 py-1.5">
-                <Input
-                  value={selectedVoice()}
-                  placeholder="输入音色 ID（支持复刻音色）"
-                  onChange={(e) => selectedVoice.set(e.value)}
-                  class="text-[12px] text-foreground"
-                />
+            <If when={selectedEngine() !== "local" && selectedEngine() !== "neutts" && selectedEngine() !== "m5" && selectedEngine() !== "deepseek"}>
+              <View class="flex-1 gap-1">
+                <Text class="text-[11px] text-muted-foreground">自定义音色 ID</Text>
+                <View class="rounded-lg border border-border bg-card px-3 py-1.5">
+                  <Input
+                    value={selectedVoice()}
+                    placeholder="输入音色 ID（支持复刻音色）"
+                    onChange={(e) => selectedVoice.set(e.value)}
+                    class="text-[12px] text-foreground"
+                  />
+                </View>
               </View>
-            </View>
+            </If>
             <View class="gap-1">
               <Text class="text-[11px] text-muted-foreground">默认语速</Text>
-              <View class="flex-row items-center gap-1">
-                <Each of={[0.85, 1.0, 1.15, 1.3, 1.5]}>
-                  {(r) => (
-                    <View
-                      onPress={() => onPickRate(r())}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class={
-                        ttsRate() === r()
-                          ? "rounded-md border border-transparent bg-primary px-2 py-1 items-center justify-center active:opacity-75"
-                          : "rounded-md border border-border bg-card hover:bg-accent px-2 py-1 items-center justify-center active:opacity-75"
-                      }
-                    >
-                      <Text
-                        class={
-                          ttsRate() === r()
-                            ? "text-[11px] font-mono text-primary-foreground"
-                            : "text-[11px] font-mono text-muted-foreground"
-                        }
-                      >
-                        {r()}x
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
+              <RateMenu
+                testID="settings-tts-rate"
+                reading
+                above={false}
+                align="start"
+                rate={ttsRate}
+                change={onPickRate}
+                capHint={() =>
+                  ttsRate() > 2 && !ttsSupportsSpeedAbove2(selectedEngine(), selectedEngine() === "local" ? localModel() : undefined)
+                    ? "当前音色内核最高 2.0×"
+                    : null
+                }
+              />
             </View>
           </View>
 
           <If when={Boolean(activePreset()?.needsKey)}>
-            <SettingsSecretField
-              testID="tts-api-key-field"
-              label="朗读密钥"
-              hasSavedKey={() => Boolean(activePreset()?.hasKey)}
-              editing={() => editingTtsKey()}
-              onToggleEdit={(v) => editingTtsKey.set(v)}
-              value={() => ttsKeyInput()}
-              onChange={(v) => ttsKeyInput.set(v)}
-              placeholder={() => "留空使用同名模型的密钥"}
-            />
+            <View class="gap-2">
+              <View class="flex-row items-center flex-wrap gap-2">
+                <Text class="text-[12px] text-muted-foreground">{keyHint()}</Text>
+                <If when={Boolean(activeCatalog()?.keyUrl)}>
+                  <SipButton testID="tts-get-key" label={t("speech.getKey")} size="xs" variant="secondary"
+                    onPress={() => { const url = activeCatalog()?.keyUrl; if (url) void openUrl(url); }} />
+                </If>
+                <If when={Boolean(activeCatalog()?.docsUrl)}>
+                  <SipButton testID="tts-docs" label={t("speech.setup")} size="xs" variant="ghost"
+                    onPress={() => { const cat = activeCatalog(); const url = cat?.setupUrl || cat?.docsUrl; if (url) void openUrl(url); }} />
+                </If>
+                <If when={selectedEngine() === "deepseek" && activePreset()?.hasDedicatedKey &&
+                    (activePreset()?.hasSharedKey || activePreset()?.keySource !== "tts")}>
+                  <SipButton testID="tts-switch-key" size="xs" variant="secondary" loading={saving}
+                    label={() => activePreset()?.keySource === "tts" ? t("speech.reuse") : t("speech.useDedicated")}
+                    onPress={() => { stopPreview(); void saveTtsSettings(activePreset()?.keySource === "tts"); }} />
+                </If>
+              </View>
+              <SettingsSecretField
+                testID="tts-api-key-field"
+                label="朗读密钥"
+                hasSavedKey={() => activePreset()?.keySource === "tts" || (activePreset()?.keySource === undefined && Boolean(activePreset()?.hasKey))}
+                editing={() => editingTtsKey()}
+                onToggleEdit={(v) => editingTtsKey.set(v)}
+                value={() => ttsKeyInput()}
+                onChange={(v) => ttsKeyInput.set(v)}
+                placeholder={() => t("speech.placeholder")}
+              />
+            </View>
           </If>
 
           <View class="flex-row items-center justify-end gap-3">
             <If when={autoSavedNotice()}>
               <View class="flex-row items-center gap-1">
-                <Ico icon={Check} size={12} class="text-emerald-600 dark:text-emerald-400" />
-                <Text class="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400">
+                <Ico icon={Check} size={12} class={SIP_ACCENT.icon} />
+                <Text class={`text-[11.5px] font-medium ${SIP_ACCENT.text}`}>
                   已自动保存
                 </Text>
               </View>
@@ -967,7 +1035,7 @@ export function SettingsTtsSection() {
               size="md"
               variant="primary"
               loading={saving}
-              onPress={saveTtsSettings}
+              onPress={() => saveTtsSettings()}
             />
           </View>
         </View>

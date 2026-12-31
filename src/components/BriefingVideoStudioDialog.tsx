@@ -1,13 +1,13 @@
 /**
  * [INPUT]: briefingVideo 提供当期作品与制片任务。BriefingRestyle 只在确认后交回风格。
- * [OUTPUT]: 放映室播放与定位原文。切换版本、重做单镜、换画幅、重绘和导出发布资料。
+ * [OUTPUT]: 放映室播放与定位原文。成片随弹窗显隐与版本切换卸载重挂，切离推荐页自动关窗。切换版本、重做单镜、换画幅、重绘和导出发布资料。
  * [POS]: 每次打开重绘面板时绑定原片。关闭或切换作品、页签后，旧回执不关闭新面板。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Clipboard, computed, Image, linkedSignal, Scroll, signal, Text, Video, View } from "nsh";
+import { Clipboard, computed, effect, Image, linkedSignal, Scroll, signal, Text, Video, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
-import { notify } from "../store/appStore";
+import { activeChannel, notify } from "../store/appStore";
 import {
   briefingVideoByDate,
   briefingVideoJobsByDate,
@@ -94,6 +94,15 @@ export function BriefingVideoStudioDialog(props: BriefingVideoStudioDialogProps)
     if (!v) return true;
     return v.aspectRatio === "9:16" || v.aspectRatio === "3:4" || v.height > v.width;
   };
+
+  let prevChannel = activeChannel();
+  effect(() => {
+    const ch = activeChannel();
+    if (ch !== prevChannel) {
+      prevChannel = ch;
+      if (briefingVideoStudioOpen()) closeBriefingVideoStudio();
+    }
+  });
 
   const activeScene = computed<BriefingVideoSceneDetail | null>(() => {
     const v = activeVariant();
@@ -395,16 +404,21 @@ export function BriefingVideoStudioDialog(props: BriefingVideoStudioDialogProps)
               class="rounded-2xl border border-border bg-black/95 overflow-hidden items-center justify-center"
               style={{ height: 348 }}
             >
-              <Video
-                src={activeVariant()?.mp4Url ?? ""}
-                poster={activeVariant()?.posterUrl || undefined}
-                controls={true}
-                paused={true}
-                style={{
-                  width: isPortrait() ? 200 : "100%",
-                  height: isPortrait() ? 344 : 344,
-                }}
-              />
+              <Each of={briefingVideoStudioOpen() && activeVariant() ? [activeVariant()!] : []}>
+                {(variant) => (
+                  <Video
+                    testID="briefing-studio-video"
+                    src={variant().mp4Url ?? ""}
+                    poster={variant().posterUrl || undefined}
+                    controls={true}
+                    paused={true}
+                    style={{
+                      width: isPortrait() ? 200 : "100%",
+                      height: isPortrait() ? 344 : 344,
+                    }}
+                  />
+                )}
+              </Each>
             </View>
 
             {/* Interactive Chapter Pills */}

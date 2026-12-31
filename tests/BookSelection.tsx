@@ -1,17 +1,17 @@
 /**
  * [INPUT]: 真实电子书工作区、合成 EPUB 和 PDF 书籍、受控查词和翻译请求。
- * [OUTPUT]: 记录画布跳转和 PDF 重排命令。记录每次请求的选文、引擎和目标语言。按测试步骤完成或拒绝慢请求。
+ * [OUTPUT]: 核对选文期间的空格翻页保护。记录画布跳转和 PDF 重排命令。记录每次请求的选文、引擎和目标语言。按测试步骤完成或拒绝慢请求。
  * [POS]: 隔离用户书库、生词和划线。测试从画布事件进入工作区。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import "../src/store/firstTouch";
 import "../src/store/briefingVideo";
-import { mount, nativeComponent, signal, Storage, Text, View, type WebViewProps, type WebViewRef } from "nsh";
+import { keymap, mount, nativeComponent, signal, Storage, Text, View, type WebViewProps, type WebViewRef } from "nsh";
 import { Window } from "nsh/desktop";
 import { sipApi } from "../src/api/client";
 import { BookReaderWorkspace } from "../src/components/BookReaderWorkspace";
-import { highlights, inspectorVisible } from "../src/store/appStore";
-import { activeBookDetail, bookAppearance, books, DEFAULT_BOOK_APPEARANCE } from "../src/store/bookStore";
+import { highlights, inspectorVisible, sipSettings, unifiedSettings } from "../src/store/appStore";
+import { triggerBookReaderNav, activeBookDetail, bookAppearance, books, DEFAULT_BOOK_APPEARANCE } from "../src/store/bookStore";
 import { highlightColor } from "../src/store/selection";
 import type { BookItem, BookLookupResponse, HighlightItem, VocabBookResponse } from "../src/types";
 
@@ -41,6 +41,7 @@ function TestCanvas(props: WebViewProps) {
         const message = JSON.parse(raw);
         if (message.type === "navigate") void Storage.setItem("fixture.jump", raw);
         if (message.type === "setPdfViewMode") void Storage.setItem("fixture.pdfLayout", message.mode);
+        if (message.type === "setAppearance") void Storage.setItem("fixture.appearance", JSON.stringify(message.appearance));
       },
     } as WebViewRef);
   }
@@ -115,12 +116,26 @@ sipApi.deleteHighlight = async id => {
   return { ok: true };
 };
 sipApi.saveBookProgress = async () => ({ ok: true });
+sipApi.saveBookAppearance = async next => ({ appearance: next });
+sipApi.saveSettings = async payload => {
+  if (payload?.sip?.inspectorWidth !== undefined) {
+    await Storage.setItem("fixture.savedInspectorWidth", String(payload.sip.inspectorWidth));
+  }
+  const cur = unifiedSettings();
+  return {
+    providers: [],
+    subcast: {},
+    ...cur,
+    sip: { ...sipSettings(), ...payload?.sip },
+  } as Awaited<ReturnType<typeof sipApi.saveSettings>>;
+};
 
 function seedBookHighlights(items: HighlightItem[]) {
   highlights.set(items);
   books.update(list => list.map(b => ({ ...b, highlightCount: items.filter(i => i.sourceId === b.id && i.sourceKind === "book").length })));
 }
 
+keymap.bind("space", () => triggerBookReaderNav("next"), { when: "notEditing" });
 mount(() => <Window id="main" title="书内选文测试" defaultSize={{ width: 1080, height: 720 }}>
   <View class="flex-1">
     <View class="flex-row flex-wrap gap-3">

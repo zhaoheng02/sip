@@ -1,0 +1,96 @@
+{
+  "repo": "bgub/pokka",
+  "revision": "b446ce463298e0b45565b8885c6ab5d74b5e141e",
+  "files": [
+    {
+      "path": "pokka-mini-web/assets/LICENSES.md",
+      "size": 1659,
+      "sha256": "2aced9f3ec5c13760b577ca004a8031d8acff3d08f4fc4f380eebbae7539962a"
+    },
+    {
+      "path": "pokka-mini-web/assets/READINGS-LICENSES.txt",
+      "size": 2691,
+      "sha256": "8b7ba498bd23943bc21c371ff73086cb40c43b8261a3012d3488975e7a368b53"
+    },
+    {
+      "path": "pokka-mini-web/assets/en_gb.json.gz",
+      "size": 1425942,
+      "sha256": "d428710d59953a0025471750112ba8c60f2e9c355d6127cc3341d49097242a55"
+    },
+    {
+      "path": "pokka-mini-web/assets/en_pos.bin.gz",
+      "size": 1289314,
+      "sha256": "27a7d8252ec54e0d1606bc749c2bb6ca30bd135a6b5ca90b1f0f3fdc8dd636e0"
+    },
+    {
+      "path": "pokka-mini-web/assets/en_us.json.gz",
+      "size": 1347651,
+      "sha256": "321b89f9cb51f374bee52c06d29a12af8bace6319266568d37c61185163f99b0"
+    },
+    {
+      "path": "pokka-mini-web/assets/fr_ipa.json.gz",
+      "size": 1087353,
+      "sha256": "48d90776a0cbcf27e947a4a48f24c73117ae3a2aba37d53ea1568740a9e3dae9"
+    },
+    {
+      "path": "pokka-mini-web/assets/ru_stress.json.gz",
+      "size": 2319790,
+      "sha256": "c90d5eb5144d828b1ba92b423ead39d18c765eef3060e3345f5afb5688539901"
+    },
+    {
+      "path": "pokka-mini-web/assets/zh_phrases.json.gz",
+      "size": 1803247,
+      "sha256": "b96fcd897a3e9c58260b51afbac017f6c9994fb1e1851205fc45f6a199a97837"
+    },
+    {
+      "path": "pokka-mini-web/config.json",
+      "size": 1702,
+      "sha256": "b099ff2ad39f5595ed681a8be4f52d6856ae11370274215a71c04dc0dd1fbbc2"
+    },
+    {
+      "path": "pokka-mini-web/frontend-pin.json",
+      "size": 22034,
+      "sha256": "a3079a793bba5eaf3c02d3e2b0283503d0d7a0dc83861bd37286e7e7d1cd40b1"
+    },
+    {
+      "path": "pokka-mini-web/model.safetensors",
+      "size": 131976892,
+      "sha256": "b65389f1f7c9a39b5e8f106338a94b5dafd85c57dfc103f948d949a899d7f393"
+    },
+    {
+      "path": "pokka-mini-web/tokenizer-v5.json",
+      "size": 961201,
+      "sha256": "631b948cc618319785a833f1d210b2d4c4278e7a2690cc0d559578e771036b46"
+    },
+    {
+      "path": "pokka-mini-web/voices/ATTRIBUTION.md",
+      "size": 7961,
+      "sha256": "17b1ce618419fe2aa438b66138e4d65997b3bfd3c0bc01f5ea571c72f81e836a"
+    },
+    {
+      "path": "pokka-mini-web/voices/presets/en-gb-f.safetensors",
+      "size": 8608,
+      "sha256": "a751f195ef83bce4785d766a00def0a60134a8dc4699115de21ad01098ae3497"
+    },
+    {
+      "path": "pokka-mini-web/voices/presets/en-us-f.safetensors",
+      "size": 8608,
+      "sha256": "be449ded6dae9556589dde9accdc56328596982e68df619246ee73a526fd2989"
+    },
+    {
+      "path": "pokka-mini-web/voices/presets/en-us-m.safetensors",
+      "size": 7112,
+      "sha256": "c6087d75fbc9541d9a7697be533c83bc1f32cb2960104d879ecab9a6cdc207f5"
+    },
+    {
+      "path": "pokka-mini-web/voices/presets/zh.safetensors",
+      "size": 8584,
+      "sha256": "ac9671f4f53fc58dc59d0d48b495043d9fea882678dc3a10547a15b78a501b2f"
+    },
+    {
+      "path": "pokka-mini-web/voices/voices.json",
+      "size": 19620,
+      "sha256": "59790571d77d2a0755769f8ffa9c86dd56fbc0e2f5da89b153944ced31081058"
+    }
+  ]
+}

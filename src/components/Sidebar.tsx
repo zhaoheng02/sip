@@ -1,14 +1,15 @@
 /**
- * [INPUT]: updaterPhase 切换更新操作，进度条独立刷新。书架拖入与主面板共用入库逻辑。savedTotal 汇总本地收藏数。SidebarHeader 承载字标、搜索与栏目历史。appStore 提供栏目开关与明暗/主题切换函数。SidebarSubscriptions 承担「订阅」区（跨模态分组、四维排序、拖拽重排、来源分支与多本地 Obsidian 文件夹）。SIP_THEMES 提供五套主题快捷菜单。SipTooltip 提供折叠导航栏与顶部/底部图标的自定义提示。
- * [OUTPUT]: 抽屉编辑完成后返回原面板。导航行公开选中状态与名称。覆盖列表时只关闭侧栏，不改变常规折叠偏好。提供订阅列表共用的滚动视口。探索发现和电子书架分列两组。电子书架隐藏角标。剪藏与导入通过 `isClipsHubChannel` 高亮并右键直达全部/文章/音视频。Sidebar 提供每日阅读、3 项聚合书房（电子书架/收藏/知识本）、订阅区委托及左下角设置/明暗切换。语言决定字标。
+ * [INPUT]: PluginArtwork 绘制用户所选插件图标。NavAccent 只在新选中栏目时滑入底色。updaterPhase 切换更新操作，进度条独立刷新。书架拖入与主面板共用入库逻辑。savedTotal 汇总本地收藏数。SidebarHeader 与 XiaowaiLogo 承载顶部小歪主助理入口、字标、搜索与栏目历史。appStore 提供栏目开关与明暗/主题切换函数。SidebarSubscriptions 承担「订阅」区（跨模态分组、四维排序、拖拽重排、来源分支与多本地 Obsidian 文件夹）。SIP_THEMES 提供四套主题快捷菜单。SipTooltip 提供折叠导航栏与顶部/底部图标的自定义提示。
+ * [OUTPUT]: 抽屉编辑完成后返回原面板。折叠栏顶部 24pt 标志与展开栏顶部 22pt 标志均作为小歪主助理入口（sidebar-xiaowai-rail / sidebar-xiaowai），既有当前助理头像与点击行为保持不变。导航行公开选中状态与名称。覆盖列表时只关闭侧栏，不改变常规折叠偏好。提供订阅列表共用的滚动视口。探索发现和电子书架分列两组。「最近浏览」默认隐藏，开启后位于探索发现下方并使用 Kubai 动态 `history` 图标。电子书架隐藏角标。剪藏与导入通过 `isClipsHubChannel` 高亮并右键直达全部/文章/音视频。Sidebar 提供每日阅读、可折叠「书房」（电子书架/剪藏与导入/收藏/知识本/随机漫步）、独立可折叠「插件」分组（右上角 `+` 直达插件市场与折叠箭头，容纳已固定插件与 Kubai 动态 `blocks` 图标的「插件市场」入口）、订阅区委托及精简左下角（设置/编辑侧栏/后台任务/明暗切换，已移除底部插件图标）。语言决定字标。
  * [POS]: SipShell 左栏。书架接收文件拖入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { NavAccent } from "./ActionMotion";
 import { SIP_ACCENT, SIP_BACKDROP, SIP_LAYOUT, SIP_THEMES } from "../utils/tokens";
-import { colorScheme, computed, effect, Image, locale, Scroll, signal, Text, View } from "nsh";
+import { colorScheme, computed, effect, Image, locale, Scroll, signal, Storage, Text, View } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
 import {
-  activeAssistantPersona,
+  sidebarPersona as activeAssistantPersona, inXiaowai,
   assistantPersonaModalOpen,
   assistantSidebarLabel,
   assistantUnreadCount,
@@ -29,6 +30,7 @@ import {
   highlights,
   importLocalMediaViaPicker,
   mediaCollections,
+  notify,
   obsidianSources,
   openClipsHub,
   openDiscoverPage,
@@ -71,6 +73,7 @@ import {
   restoreStarterLibrary,
 } from "../store/bookStore";
 import { showImportedBook } from "./shelfSession";
+import { openComicBrowser } from "../store/comicStore";
 import { restartToApplyUpdate, updaterPhase, updaterState } from "../store/updater";
 import {
   failedActivityCount,
@@ -78,7 +81,19 @@ import {
   runningActivityCount,
 } from "../store/activity";
 import { SipSpinner } from "./SipArt";
-import { Ico } from "./Icons";
+import { PluginPortrait } from "./PluginArtwork";
+import { ChevronDown, ChevronRight, Ico, Plus } from "./Icons";
+import {
+  openPluginCatalog,
+  openPluginSettings,
+  pluginDisplayName,
+  pluginIcon,
+  sidebarCatalogPlugins,
+  sidebarComicPlugins,
+  sidebarFeedPlugins,
+  updatePluginSidebarPrefs,
+} from "../store/pluginStore";
+import { openHistoryHub } from "../store/historyStore";
 import type { BrowseDirection } from "../store/navigation";
 import { SidebarHeader } from "./SidebarHeader";
 import { t } from "../utils/i18n";
@@ -89,16 +104,48 @@ import { showFolderDialog } from "./SettingsObsidianPanel";
 import { PlatformIcon } from "./PlatformIcon";
 import { SidebarEditCheckRow } from "./SidebarEditRow";
 import { SidebarSubscriptions } from "./SidebarSubscriptions";
-import { SipBrewLogo } from "./SipArt";
 import { SipTooltip } from "./SipTooltip";
+import { XiaowaiLogo } from "./XiaowaiLogo";
+
+const STUDY_SECTION_COLLAPSED_KEY = "sip_sidebar_study_collapsed";
+const PLUGINS_SECTION_COLLAPSED_KEY = "sip_sidebar_plugins_collapsed";
 
 export function Sidebar(props: { width?: number; onDismiss?: () => void; navigate: (direction: BrowseDirection) => void }) {
   const personalTreeOpen = signal(false);
   const booksTreeOpen = signal(false);
+  const studySectionOpen = signal(true);
+  const pluginsSectionOpen = signal(true);
   const bookFileDragOver = signal(false);
   const themeBtnHovered = signal(false);
   const editBtnHovered = signal(false);
   const activityBtnHovered = signal(false);
+
+  void Storage.getItem(STUDY_SECTION_COLLAPSED_KEY)
+    .then((v) => {
+      if (v === "1") studySectionOpen.set(false);
+    })
+    .catch(() => {});
+  void Storage.getItem(PLUGINS_SECTION_COLLAPSED_KEY)
+    .then((v) => {
+      if (v === "1") pluginsSectionOpen.set(false);
+    })
+    .catch(() => {});
+
+  function toggleStudySection() {
+    const next = !studySectionOpen();
+    studySectionOpen.set(next);
+    void Storage.setItem(STUDY_SECTION_COLLAPSED_KEY, next ? "0" : "1").catch(() => {});
+  }
+
+  function togglePluginsSection() {
+    const next = !pluginsSectionOpen();
+    pluginsSectionOpen.set(next);
+    void Storage.setItem(PLUGINS_SECTION_COLLAPSED_KEY, next ? "0" : "1").catch(() => {});
+  }
+
+  function openPluginMarketplace(tab: "browse" | "installed" | "build" = "browse") {
+    void selectChannel({ mode: "plugins", tab, label: t("plugins.title") });
+  }
 
   let lastEscTick = escapeDismissTick();
   effect(() => {
@@ -142,6 +189,7 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
   function NavRow(props: {
     testID?: string;
     label: string | (() => string);
+    plugin?: () => import("../types").InstalledPluginV2;
     icon?: string;
     kubai?: KubaiIconName | (() => KubaiIconName);
     active: () => boolean;
@@ -173,19 +221,25 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
             : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2.5 py-1 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
         }
       >
+        <NavAccent active={props.active}/>
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <View style={{ flexShrink: 0, width: 17, height: 17 }} class="items-center justify-center">
             <If
               when={Boolean(props.kubai)}
               else={
-                <If when={props.icon}>
-                  {(ic) => (
-                    <Ico
-                      icon={ic()}
-                      size={14}
-                      class={props.active() ? SIP_ACCENT.text : "text-muted-foreground"}
-                    />
-                  )}
+                <If when={props.plugin !== undefined} else={
+                  <If when={props.icon}>
+                    {(ic) => (
+                      <Ico
+                        icon={ic()}
+                        size={14}
+                        class={props.active() ? SIP_ACCENT.text : "text-muted-foreground"}
+                      />
+                    )}
+                  </If>
+                }>
+                  <PluginPortrait id={props.plugin!().manifest.id} category={props.plugin!().manifest.category}
+                    icon={pluginIcon(props.plugin!())} size={17} />
                 </If>
               }
             >
@@ -233,6 +287,7 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
   }
 
   function RailIconBtn(props: {
+    plugin?: () => import("../types").InstalledPluginV2;
     icon?: string;
     kubai?: KubaiIconName | (() => KubaiIconName);
     label: string;
@@ -261,17 +316,23 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
             : "rounded-xl border border-transparent hover:bg-accent active:opacity-75 items-center justify-center"
         }
       >
+        <NavAccent active={props.active} compact/>
         <If
           when={Boolean(props.kubai)}
           else={
-            <If when={props.icon}>
-              {(ic) => (
-                <Ico
-                  icon={ic()}
-                  size={16}
-                  class={props.active() ? SIP_ACCENT.text : "text-muted-foreground"}
-                />
-              )}
+            <If when={props.plugin !== undefined} else={
+              <If when={props.icon}>
+                {(ic) => (
+                  <Ico
+                    icon={ic()}
+                    size={16}
+                    class={props.active() ? SIP_ACCENT.text : "text-muted-foreground"}
+                  />
+                )}
+              </If>
+            }>
+              <PluginPortrait id={props.plugin!().manifest.id} category={props.plugin!().manifest.category}
+                icon={pluginIcon(props.plugin!())} size={19} />
             </If>
           }
         >
@@ -299,15 +360,11 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
           <View class="w-full items-center">
             <View desktop={{ windowDrag: true }} class="w-full" style={{ height: SIP_LAYOUT.TITLEBAR_SAFE_H }} />
             <View class="items-center gap-2 pb-3 border-b border-border w-full">
-              <View
-                onPress={() => sidebarCollapsed.set(false)}
-                role="button"
-                tooltip={<SipTooltip label={() => t("common.expandSidebar")} placement="right" />}
-                style={{ cursor: "pointer" }}
-                class="active:opacity-75"
-              >
-                <SipBrewLogo size={24} />
-              </View>
+              <XiaowaiLogo
+                size={24}
+                testID="sidebar-xiaowai-rail"
+                tooltipPlacement="right"
+              />
               <RailIconBtn
                 testID="sidebar-expand-btn"
                 kubai="sidebar"
@@ -335,7 +392,7 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
                 tooltip={<SipTooltip label={() => assistantSidebarLabel()} placement="right" />}
                 style={{ width: 36, height: 36, cursor: "pointer" }}
                 class={
-                  activeChannel().mode === "assistant"
+                  activeChannel().mode === "assistant" && !inXiaowai()
                     ? "rounded-xl bg-card border border-border items-center justify-center shadow-sm"
                     : "rounded-xl border border-transparent hover:bg-accent active:opacity-75 items-center justify-center"
                 }
@@ -380,6 +437,16 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
                 label={t("nav.discover")}
                 active={() => activeChannel().mode === "discover"}
                 onPress={() => openDiscoverPage()}
+              />
+            </If>
+            <If when={isSidebarModuleVisible(sipSettings(), "history")}>
+              <RailIconBtn
+                testID="sidebar-collapsed-history-btn"
+                kubai="history"
+                label={t("nav.visitHistory")}
+                shortcut="Mod+Y"
+                active={() => activeChannel().mode === "history"}
+                onPress={() => void openHistoryHub()}
               />
             </If>
             <If when={hasVisibleTopNav(sipSettings()) && hasVisibleStudySection(sipSettings())}>
@@ -435,6 +502,42 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
             <If when={hasVisibleTopNav(sipSettings()) || hasVisibleStudySection(sipSettings())}>
               <View class="w-6 my-1 border-t border-border" />
             </If>
+            <If when={sidebarComicPlugins().length > 0}>
+              <RailIconBtn
+                kubai={sidebarComicPlugins().length === 1 ? undefined : "book"}
+                plugin={() => sidebarComicPlugins()[0]}
+                label={
+                  sidebarComicPlugins().length === 1
+                    ? pluginDisplayName(sidebarComicPlugins()[0])
+                    : t("plugins.comicsNav")
+                }
+                active={() =>
+                  activeChannel().mode === "comics" || activeChannel().mode === "comic-reader"
+                }
+                onPress={() => openComicBrowser()}
+              />
+            </If>
+            <Each of={sidebarCatalogPlugins()}>
+              {(plugin) => (
+                <RailIconBtn
+                  plugin={plugin}
+                  label={pluginDisplayName(plugin())}
+                  active={() => {
+                    const ch = activeChannel();
+                    return ch.mode === "plugin-catalog" && ch.pluginId === plugin().manifest.id;
+                  }}
+                  onPress={() => openPluginCatalog(plugin())}
+                />
+              )}
+            </Each>
+            <RailIconBtn
+              testID="sidebar-collapsed-plugins-btn"
+              kubai="blocks"
+              label={t("plugins.title")}
+              active={() => activeChannel().mode === "plugins"}
+              onPress={() => openPluginMarketplace("browse")}
+            />
+            <View class="w-6 my-1 border-t border-border" />
             <If when={isSidebarModuleVisible(sipSettings(), "social")}>
               <RailIconBtn
                 kubai="message-circle"
@@ -533,6 +636,7 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
             <SidebarHeader
               navigate={props.navigate}
               collapse={() => props.onDismiss ? props.onDismiss() : sidebarCollapsed.set(true)}
+              onAfterOpenXiaowai={props.onDismiss}
             />
           </If>
         </View>
@@ -609,6 +713,17 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
                     onToggle={() =>
                       void updateSipTypography({
                         showDiscover: !isSidebarModuleVisible(sipSettings(), "discover"),
+                      })
+                    }
+                  />
+                  <SidebarEditCheckRow
+                    testID="sidebar-edit-history"
+                    label={t("nav.visitHistory")}
+                    kubai="history"
+                    checked={() => isSidebarModuleVisible(sipSettings(), "history")}
+                    onToggle={() =>
+                      void updateSipTypography({
+                        showHistory: !isSidebarModuleVisible(sipSettings(), "history"),
                       })
                     }
                   />
@@ -757,10 +872,10 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
                     }
                     role="button"
                     accessibilityLabel={assistantSidebarLabel()}
-                    accessibilityState={{ selected: activeChannel().mode === "assistant" }}
+                    accessibilityState={{ selected: activeChannel().mode === "assistant" && !inXiaowai() }}
                     style={{ paddingLeft: 10, cursor: "pointer" }}
                     class={
-                      activeChannel().mode === "assistant"
+                      activeChannel().mode === "assistant" && !inXiaowai()
                         ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-sip-dot/[0.065] dark:bg-sip-dot/[0.13] border border-transparent pr-2.5 py-1 active:opacity-80"
                         : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2.5 py-1 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
                     }
@@ -778,7 +893,7 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
                       </View>
                       <Text
                         class={
-                          activeChannel().mode === "assistant"
+                          activeChannel().mode === "assistant" && !inXiaowai()
                             ? "line-clamp-1 text-[13.5px] leading-[20px] font-semibold text-foreground flex-1 min-w-0"
                             : "line-clamp-1 text-[13.5px] leading-[20px] font-medium text-foreground/80 flex-1 min-w-0"
                         }
@@ -851,233 +966,520 @@ export function Sidebar(props: { width?: number; onDismiss?: () => void; navigat
                     onPress={() => openDiscoverPage()}
                   />
                 </If>
+                <If when={isSidebarModuleVisible(sipSettings(), "history")}>
+                  <NavRow
+                    testID="sidebar-history-btn"
+                    label={() => t("nav.visitHistory")}
+                    kubai="history"
+                    active={() => activeChannel().mode === "history"}
+                    onContextMenu={(e) =>
+                      void Menu.popup(
+                        [
+                          { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("history") },
+                          { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
+                        ],
+                        e.pagePosition
+                      )
+                    }
+                    onPress={() => void openHistoryHub()}
+                  />
+                </If>
               </View>
             </If>
 
             {/* 书房 */}
             <If when={hasVisibleStudySection(sipSettings())}>
               <View class="gap-0.5">
-                <Text class="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground">
-                  {t("nav.study")}
-                </Text>
-                <If when={isSidebarModuleVisible(sipSettings(), "bookshelf")}>
+                <View class="flex-row items-center justify-between pl-2.5 pr-2 pb-1">
                   <View
-                    testID="sidebar-bookshelf-drop"
-                    onFileDragEnter={() => bookFileDragOver.set(true)}
-                    onFileDragLeave={() => bookFileDragOver.set(false)}
-                    onFileDrop={(e) => {
-                      bookFileDragOver.set(false);
-                      void (async () => {
-                        const imported = await importDroppedBooks(e);
-                        if (imported.firstBook) {
-                          showImportedBook(books().findIndex((b) => b.id === imported.firstBook!.id));
-                        }
-                        if (imported.added === 1 && imported.firstBook) {
-                          await openBookReader(imported.firstBook.id);
-                        } else if (imported.added > 1) {
-                          openBookshelf("all");
-                        }
-                      })();
-                    }}
-                    class={
-                      bookFileDragOver()
-                        ? "rounded-lg border border-sip-dot/30 bg-sip-dot/[0.08]"
-                        : "rounded-lg border border-transparent"
-                    }
+                    role="button"
+                    onPress={toggleStudySection}
+                    style={{ cursor: "pointer" }}
+                    class="flex-1 min-w-0 py-0.5"
                   >
-                    <NavRow
-                      testID="sidebar-bookshelf-btn"
-                      label={() => (bookFileDragOver() ? t("nav.dropToImportBooks") : t("nav.bookshelf"))}
-                      kubai="book-open"
-                      active={() => {
-                        const ch = activeChannel();
-                        return (
-                          (ch.mode === "books" && (!ch.filter || ch.filter === "all")) ||
-                          ch.mode === "book-reader"
-                        );
+                    <Text class="text-[11px] font-semibold tracking-wider text-muted-foreground hover:text-foreground">
+                      {t("nav.study")}
+                    </Text>
+                  </View>
+                  <View
+                    testID="sidebar-study-toggle-btn"
+                    role="button"
+                    accessibilityLabel={studySectionOpen() ? t("nav.collapseStudy") : t("nav.expandStudy")}
+                    accessibilityState={{ expanded: studySectionOpen() }}
+                    tooltip={<SipTooltip label={() => (studySectionOpen() ? t("nav.collapseSection") : t("nav.expandSection"))} />}
+                    onPress={toggleStudySection}
+                    style={{ cursor: "pointer" }}
+                    class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
+                  >
+                    <Ico
+                      icon={studySectionOpen() ? ChevronDown : ChevronRight}
+                      size={12}
+                      class="text-muted-foreground"
+                    />
+                  </View>
+                </View>
+                <If when={studySectionOpen()}>
+                  <If when={isSidebarModuleVisible(sipSettings(), "bookshelf")}>
+                    <View
+                      testID="sidebar-bookshelf-drop"
+                      onFileDragEnter={() => bookFileDragOver.set(true)}
+                      onFileDragLeave={() => bookFileDragOver.set(false)}
+                      onFileDrop={(e) => {
+                        bookFileDragOver.set(false);
+                        void (async () => {
+                          const imported = await importDroppedBooks(e);
+                          if (imported.firstBook) {
+                            showImportedBook(books().findIndex((b) => b.id === imported.firstBook!.id));
+                          }
+                          if (imported.added === 1 && imported.firstBook) {
+                            await openBookReader(imported.firstBook.id);
+                          } else if (imported.added > 1) {
+                            openBookshelf("all");
+                          }
+                        })();
                       }}
+                      class={
+                        bookFileDragOver()
+                          ? "rounded-lg border border-sip-dot/30 bg-sip-dot/[0.08]"
+                          : "rounded-lg border border-transparent"
+                      }
+                    >
+                      <NavRow
+                        testID="sidebar-bookshelf-btn"
+                        label={() => (bookFileDragOver() ? t("nav.dropToImportBooks") : t("nav.bookshelf"))}
+                        kubai="book-open"
+                        active={() => {
+                          const ch = activeChannel();
+                          return (
+                            (ch.mode === "books" && (!ch.filter || ch.filter === "all")) ||
+                            ch.mode === "book-reader"
+                          );
+                        }}
+                        onContextMenu={(e) => {
+                          const items: MenuItem[] = [
+                            { label: t("nav.importLocalBooks"), onSelect: () => void importBooksViaPicker() },
+                            { label: t("nav.addFromCalibre"), onSelect: () => calibreModalOpen.set(true) },
+                            { label: t("nav.discoverBooks"), onSelect: () => openDiscoverPage("books") },
+                            { type: "separator" },
+                            {
+                              label: booksTreeOpen() ? t("nav.collapseReadingList") : t("nav.expandReadingList"),
+                              onSelect: () => booksTreeOpen.update((v) => !v),
+                            },
+                            { label: t("nav.restoreStarterBooks"), onSelect: () => void restoreStarterLibrary() },
+                            { type: "separator" },
+                            { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("bookshelf") },
+                            { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
+                          ];
+                          void Menu.popup(items, e.pagePosition);
+                        }}
+                        onPress={() => openBookshelf("all")}
+                      />
+                    </View>
+                    {/* Opt-in collapsible Currently Reading list (hidden by default to keep Sidebar calm) */}
+                    <If when={booksTreeOpen() && readingBooks().length > 0}>
+                      <View class="gap-0.5 pl-1">
+                        <Each of={readingBooks().slice(0, 3)}>
+                          {(bk) => (
+                            <NavRow
+                              label={bk().title}
+                              kubai="book"
+                              indent={1}
+                              badge={() => `${Math.round((bk().progressFraction || 0) * 100)}%`}
+                              active={() => {
+                                const ch = activeChannel();
+                                return ch.mode === "book-reader" && ch.bookId === bk().id;
+                              }}
+                              onPress={() => void openBookReader(bk().id)}
+                            />
+                          )}
+                        </Each>
+                      </View>
+                    </If>
+                  </If>
+                  <If when={isSidebarModuleVisible(sipSettings(), "clips")}>
+                    <NavRow
+                      testID="sidebar-clips-btn"
+                      label={t("nav.clipsAndImports")}
+                      kubai="inbox-arrow-down"
+                      active={isClipsActive}
+                      badge={() => (totalClipsCount() > 0 ? String(totalClipsCount()) : "")}
                       onContextMenu={(e) => {
                         const items: MenuItem[] = [
-                          { label: t("nav.importLocalBooks"), onSelect: () => void importBooksViaPicker() },
-                          { label: t("nav.addFromCalibre"), onSelect: () => calibreModalOpen.set(true) },
-                          { label: t("nav.discoverBooks"), onSelect: () => openDiscoverPage("books") },
+                          {
+                            label: "全部",
+                            onSelect: () => void openClipsHub({ kind: "all" }),
+                          },
+                          {
+                            label: "文章",
+                            onSelect: () => void openClipsHub({ kind: "articles" }),
+                          },
+                          {
+                            label: "音视频",
+                            onSelect: () => void openClipsHub({ kind: "media" }),
+                          },
                           { type: "separator" },
                           {
-                            label: booksTreeOpen() ? t("nav.collapseReadingList") : t("nav.expandReadingList"),
-                            onSelect: () => booksTreeOpen.update((v) => !v),
+                            label: "添加本地 / Obsidian 文件夹…",
+                            onSelect: () => showFolderDialog(),
                           },
-                          { label: t("nav.restoreStarterBooks"), onSelect: () => void restoreStarterLibrary() },
+                          {
+                            label: "粘贴视频 / 播客链接导入…",
+                            onSelect: () => openDiscoverPage("media"),
+                          },
+                          {
+                            label: "导入本地音视频…",
+                            onSelect: () => void importLocalMediaViaPicker("managed"),
+                          },
                           { type: "separator" },
-                          { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("bookshelf") },
+                          { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("clips") },
                           { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
                         ];
                         void Menu.popup(items, e.pagePosition);
                       }}
-                      onPress={() => openBookshelf("all")}
+                      onPress={() => void openClipsHub()}
                     />
-                  </View>
-                  {/* Opt-in collapsible Currently Reading list (hidden by default to keep Sidebar calm) */}
-                  <If when={booksTreeOpen() && readingBooks().length > 0}>
-                    <View class="gap-0.5 pl-1">
-                      <Each of={readingBooks().slice(0, 3)}>
-                        {(bk) => (
-                          <NavRow
-                            label={bk().title}
-                            kubai="book"
-                            indent={1}
-                            badge={() => `${Math.round((bk().progressFraction || 0) * 100)}%`}
-                            active={() => {
-                              const ch = activeChannel();
-                              return ch.mode === "book-reader" && ch.bookId === bk().id;
-                            }}
-                            onPress={() => void openBookReader(bk().id)}
-                          />
-                        )}
-                      </Each>
-                    </View>
                   </If>
-                </If>
-                <If when={isSidebarModuleVisible(sipSettings(), "clips")}>
-                  <NavRow
-                    testID="sidebar-clips-btn"
-                    label={t("nav.clipsAndImports")}
-                    kubai="inbox-arrow-down"
-                    active={isClipsActive}
-                    badge={() => (totalClipsCount() > 0 ? String(totalClipsCount()) : "")}
-                    onContextMenu={(e) => {
-                      const items: MenuItem[] = [
-                        {
-                          label: "全部",
-                          onSelect: () => void openClipsHub({ kind: "all" }),
-                        },
-                        {
-                          label: "文章",
-                          onSelect: () => void openClipsHub({ kind: "articles" }),
-                        },
-                        {
-                          label: "音视频",
-                          onSelect: () => void openClipsHub({ kind: "media" }),
-                        },
-                        { type: "separator" },
-                        {
-                          label: "添加本地 / Obsidian 文件夹…",
-                          onSelect: () => showFolderDialog(),
-                        },
-                        {
-                          label: "粘贴视频 / 播客链接导入…",
-                          onSelect: () => openDiscoverPage("media"),
-                        },
-                        {
-                          label: "导入本地音视频…",
-                          onSelect: () => void importLocalMediaViaPicker("managed"),
-                        },
-                        { type: "separator" },
-                        { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("clips") },
-                        { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
-                      ];
-                      void Menu.popup(items, e.pagePosition);
-                    }}
-                    onPress={() => void openClipsHub()}
-                  />
-                </If>
-                <If when={isSidebarModuleVisible(sipSettings(), "saved")}>
-                  <NavRow
-                    testID="sidebar-saved-btn"
-                    label={() => t("nav.saved")}
-                    kubai="bookmark"
-                    badge={() => savedTotal() ? String(savedTotal()) : ""}
-                    active={() =>
-                      activeChannel().mode === "bookmarks" || activeChannel().mode === "x_bookmarks"
-                    }
-                    onContextMenu={(e) => {
-                      const items: (MenuItem | false)[] = [
-                        {
-                          label: t("nav.savedArticles"),
-                          onSelect: () => void openSavedHub("bookmarks"),
-                        },
-                        {
-                          label: t("nav.savedMedia"),
-                          onSelect: () => void openSavedHub("media"),
-                        },
-                        sipSettings().showXBookmarks !== false && {
-                          label: t("nav.xBookmarks"),
-                          onSelect: () => void selectChannel({ mode: "x_bookmarks", label: t("nav.xBookmarks") }),
-                        },
-                        { type: "separator" },
-                        {
-                          label: t("nav.xBookmarksSyncSettings"),
-                          onSelect: () => openSettingsPage("x_bookmarks"),
-                        },
-                        { type: "separator" },
-                        { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("saved") },
-                        { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
-                      ];
-                      void Menu.popup(items, e.pagePosition);
-                    }}
-                    onPress={() => void openSavedHub()}
-                  />
-                </If>
-                <If when={isSidebarModuleVisible(sipSettings(), "knowledge")}>
-                  <NavRow
-                    testID="sidebar-knowledge-btn"
-                    label={() => t("nav.knowledgeHub")}
-                    kubai="book-text"
-                    badge={() => {
-                      if (sipSettings().showVocab && dueVocabCount() > 0) {
-                        return String(dueVocabCount());
+                  <If when={isSidebarModuleVisible(sipSettings(), "saved")}>
+                    <NavRow
+                      testID="sidebar-saved-btn"
+                      label={() => t("nav.saved")}
+                      kubai="bookmark"
+                      badge={() => savedTotal() ? String(savedTotal()) : ""}
+                      active={() =>
+                        activeChannel().mode === "bookmarks" || activeChannel().mode === "x_bookmarks"
                       }
-                      if (sipSettings().showHighlights && highlights().length > 0) {
-                        return String(highlights().length);
-                      }
-                      return "";
-                    }}
-                    active={() => {
-                      const m = activeChannel().mode;
-                      return m === "highlights" || m === "vocab" || m === "stats";
-                    }}
-                    onContextMenu={(e) => {
-                      const items: (MenuItem | false)[] = [
-                        sipSettings().showHighlights && {
-                          label: t("nav.highlights"),
-                          onSelect: () => void openKnowledgeHub("highlights"),
-                        },
-                        sipSettings().showVocab && {
-                          label: t("nav.vocab"),
-                          onSelect: () => void openKnowledgeHub("vocab"),
-                        },
-                        sipSettings().showStats !== false && {
-                          label: t("nav.stats"),
-                          onSelect: () => void openKnowledgeHub("stats"),
-                        },
-                        { type: "separator" },
-                        { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("knowledge") },
-                        { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
-                      ];
-                      void Menu.popup(items, e.pagePosition);
-                    }}
-                    onPress={() => void openKnowledgeHub()}
-                  />
-                </If>
-                <If when={isSidebarModuleVisible(sipSettings(), "walk")}>
-                  <NavRow
-                    testID="sidebar-walk-btn"
-                    label={() => t("nav.walk")}
-                    kubai="shuffle"
-                    active={() => activeChannel().mode === "walk"}
-                    onContextMenu={(e) =>
-                      void Menu.popup(
-                        [
-                          { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("walk") },
+                      onContextMenu={(e) => {
+                        const items: (MenuItem | false)[] = [
+                          {
+                            label: t("nav.savedArticles"),
+                            onSelect: () => void openSavedHub("bookmarks"),
+                          },
+                          {
+                            label: t("nav.savedMedia"),
+                            onSelect: () => void openSavedHub("media"),
+                          },
+                          sipSettings().showXBookmarks !== false && {
+                            label: t("nav.xBookmarks"),
+                            onSelect: () => void selectChannel({ mode: "x_bookmarks", label: t("nav.xBookmarks") }),
+                          },
+                          { type: "separator" },
+                          {
+                            label: t("nav.xBookmarksSyncSettings"),
+                            onSelect: () => openSettingsPage("x_bookmarks"),
+                          },
+                          { type: "separator" },
+                          { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("saved") },
                           { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
-                        ],
-                        e.pagePosition
-                      )
-                    }
-                    onPress={() => void selectChannel({ mode: "walk", label: t("nav.walk") })}
-                  />
+                        ];
+                        void Menu.popup(items, e.pagePosition);
+                      }}
+                      onPress={() => void openSavedHub()}
+                    />
+                  </If>
+                  <If when={isSidebarModuleVisible(sipSettings(), "knowledge")}>
+                    <NavRow
+                      testID="sidebar-knowledge-btn"
+                      label={() => t("nav.knowledgeHub")}
+                      kubai="book-text"
+                      badge={() => {
+                        if (sipSettings().showVocab && dueVocabCount() > 0) {
+                          return String(dueVocabCount());
+                        }
+                        if (sipSettings().showHighlights && highlights().length > 0) {
+                          return String(highlights().length);
+                        }
+                        return "";
+                      }}
+                      active={() => {
+                        const m = activeChannel().mode;
+                        return m === "highlights" || m === "vocab" || m === "stats";
+                      }}
+                      onContextMenu={(e) => {
+                        const items: (MenuItem | false)[] = [
+                          sipSettings().showHighlights && {
+                            label: t("nav.highlights"),
+                            onSelect: () => void openKnowledgeHub("highlights"),
+                          },
+                          sipSettings().showVocab && {
+                            label: t("nav.vocab"),
+                            onSelect: () => void openKnowledgeHub("vocab"),
+                          },
+                          sipSettings().showStats !== false && {
+                            label: t("nav.stats"),
+                            onSelect: () => void openKnowledgeHub("stats"),
+                          },
+                          { type: "separator" },
+                          { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("knowledge") },
+                          { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
+                        ];
+                        void Menu.popup(items, e.pagePosition);
+                      }}
+                      onPress={() => void openKnowledgeHub()}
+                    />
+                  </If>
+                  <If when={isSidebarModuleVisible(sipSettings(), "walk")}>
+                    <NavRow
+                      testID="sidebar-walk-btn"
+                      label={() => t("nav.walk")}
+                      kubai="shuffle"
+                      active={() => activeChannel().mode === "walk"}
+                      onContextMenu={(e) =>
+                        void Menu.popup(
+                          [
+                            { label: "从侧栏隐藏", onSelect: () => void hideSidebarModule("walk") },
+                            { label: "编辑侧栏…", onSelect: enterSidebarEditMode },
+                          ],
+                          e.pagePosition
+                        )
+                      }
+                      onPress={() => void selectChannel({ mode: "walk", label: t("nav.walk") })}
+                    />
+                  </If>
                 </If>
               </View>
             </If>
+
+            {/* 插件 */}
+            <View testID="sidebar-plugins-section" class="gap-0.5">
+              <View class="flex-row items-center justify-between pl-2.5 pr-2 pb-1">
+                <View
+                  role="button"
+                  onPress={togglePluginsSection}
+                  style={{ cursor: "pointer" }}
+                  class="flex-1 min-w-0 py-0.5"
+                >
+                  <Text class="text-[11px] font-semibold tracking-wider text-muted-foreground hover:text-foreground">
+                    {t("nav.plugins")}
+                  </Text>
+                </View>
+                <View class="flex-row items-center gap-0.5">
+                  <View
+                    testID="sidebar-plugins-add-btn"
+                    role="button"
+                    accessibilityLabel={t("nav.openPluginMarket")}
+                    tooltip={<SipTooltip label={() => t("nav.openPluginMarket")} />}
+                    onPress={() => openPluginMarketplace("browse")}
+                    onContextMenu={(e) =>
+                      void Menu.popup(
+                        [
+                          {
+                            label: t("plugins.tabs.browse"),
+                            onSelect: () => openPluginMarketplace("browse"),
+                          },
+                          {
+                            label: t("plugins.tabs.installed"),
+                            onSelect: () => openPluginMarketplace("installed"),
+                          },
+                          { type: "separator" },
+                          {
+                            label: t("plugins.openSettings"),
+                            onSelect: () => openSettingsPage("plugins"),
+                          },
+                        ],
+                        e.pagePosition,
+                      )
+                    }
+                    style={{ cursor: "pointer" }}
+                    class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
+                  >
+                    <Ico icon={Plus} size={12} class="text-muted-foreground" />
+                  </View>
+                  <View
+                    testID="sidebar-plugins-toggle-btn"
+                    role="button"
+                    accessibilityLabel={pluginsSectionOpen() ? t("nav.collapsePlugins") : t("nav.expandPlugins")}
+                    accessibilityState={{ expanded: pluginsSectionOpen() }}
+                    tooltip={<SipTooltip label={() => (pluginsSectionOpen() ? t("nav.collapseSection") : t("nav.expandSection"))} />}
+                    onPress={togglePluginsSection}
+                    style={{ cursor: "pointer" }}
+                    class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
+                  >
+                    <Ico
+                      icon={pluginsSectionOpen() ? ChevronDown : ChevronRight}
+                      size={12}
+                      class="text-muted-foreground"
+                    />
+                  </View>
+                </View>
+              </View>
+              <If when={pluginsSectionOpen()}>
+                <If when={sidebarComicPlugins().length > 0}>
+                  <NavRow
+                    testID="sidebar-comics-btn"
+                    label={() =>
+                      sidebarComicPlugins().length === 1
+                        ? pluginDisplayName(sidebarComicPlugins()[0])
+                        : t("plugins.comicsNav")
+                    }
+                    kubai={sidebarComicPlugins().length === 1 ? undefined : "book"}
+                    plugin={() => sidebarComicPlugins()[0]}
+                    active={() => {
+                      const ch = activeChannel();
+                      return ch.mode === "comics" || ch.mode === "comic-reader";
+                    }}
+                    onContextMenu={(e) => {
+                      const first = sidebarComicPlugins()[0];
+                      void Menu.popup(
+                        [
+                          ...(first
+                            ? [
+                                {
+                                  label: t("plugins.sidebar.renameAndConfig"),
+                                  onSelect: () => openPluginSettings(first),
+                                },
+                                {
+                                  label: t("plugins.sidebar.hideFromSidebar"),
+                                  onSelect: () =>
+                                    void updatePluginSidebarPrefs(first, { visible: false }).then(() =>
+                                      notify(
+                                        t("plugins.sidebar.hiddenToast", {
+                                          name: pluginDisplayName(first),
+                                        }),
+                                      ),
+                                    ),
+                                },
+                                { type: "separator" as const },
+                              ]
+                            : []),
+                          {
+                            label: t("plugins.title"),
+                            onSelect: () => openPluginMarketplace("installed"),
+                          },
+                        ],
+                        e.pagePosition,
+                      );
+                    }}
+                    onPress={() => openComicBrowser()}
+                  />
+                </If>
+                <If when={sidebarCatalogPlugins().length > 0}>
+                  <Each of={sidebarCatalogPlugins()}>
+                    {(plugin) => (
+                      <NavRow
+                        testID={`sidebar-plugin-catalog-${plugin().manifest.id}`}
+                        label={() => pluginDisplayName(plugin())}
+                        plugin={plugin}
+                        active={() => {
+                          const ch = activeChannel();
+                          return ch.mode === "plugin-catalog" && ch.pluginId === plugin().manifest.id;
+                        }}
+                        onContextMenu={(e) =>
+                          void Menu.popup(
+                            [
+                              {
+                                label: t("plugins.sidebar.renameAndConfig"),
+                                onSelect: () => openPluginSettings(plugin()),
+                              },
+                              {
+                                label: t("plugins.sidebar.hideFromSidebar"),
+                                onSelect: () =>
+                                  void updatePluginSidebarPrefs(plugin(), { visible: false }).then(() =>
+                                    notify(
+                                      t("plugins.sidebar.hiddenToast", {
+                                        name: pluginDisplayName(plugin()),
+                                      }),
+                                    ),
+                                  ),
+                              },
+                              { type: "separator" },
+                              {
+                                label: t("plugins.title"),
+                                onSelect: () => openPluginMarketplace("installed"),
+                              },
+                            ],
+                            e.pagePosition,
+                          )
+                        }
+                        onPress={() => openPluginCatalog(plugin())}
+                      />
+                    )}
+                  </Each>
+                </If>
+                <If when={sidebarFeedPlugins().length > 0}>
+                  <Each of={sidebarFeedPlugins()}>
+                    {(plugin) => (
+                      <NavRow
+                        testID={`sidebar-plugin-feed-${plugin().manifest.id}`}
+                        label={() => pluginDisplayName(plugin())}
+                        plugin={plugin}
+                        active={() => {
+                          const ch = activeChannel();
+                          return (
+                            ch.mode === "personal" &&
+                            ch.feedId === `plugin-${plugin().manifest.id}`
+                          );
+                        }}
+                        onContextMenu={(e) =>
+                          void Menu.popup(
+                            [
+                              {
+                                label: t("plugins.sidebar.renameAndConfig"),
+                                onSelect: () => openPluginSettings(plugin()),
+                              },
+                              {
+                                label: t("plugins.sidebar.hideFromSidebar"),
+                                onSelect: () =>
+                                  void updatePluginSidebarPrefs(plugin(), { visible: false }).then(() =>
+                                    notify(
+                                      t("plugins.sidebar.hiddenToast", {
+                                        name: pluginDisplayName(plugin()),
+                                      }),
+                                    ),
+                                  ),
+                              },
+                              { type: "separator" },
+                              {
+                                label: t("plugins.title"),
+                                onSelect: () => openPluginMarketplace("installed"),
+                              },
+                            ],
+                            e.pagePosition,
+                          )
+                        }
+                        onPress={() =>
+                          void selectChannel({
+                            mode: "personal",
+                            feedId: `plugin-${plugin().manifest.id}`,
+                            label: pluginDisplayName(plugin()),
+                          })
+                        }
+                      />
+                    )}
+                  </Each>
+                </If>
+                <NavRow
+                  testID="sidebar-plugins-market-btn"
+                  label={() => t("nav.pluginMarket")}
+                  kubai="blocks"
+                  active={() => activeChannel().mode === "plugins"}
+                  onContextMenu={(e) =>
+                    void Menu.popup(
+                      [
+                        {
+                          label: t("plugins.tabs.browse"),
+                          onSelect: () => openPluginMarketplace("browse"),
+                        },
+                        {
+                          label: t("plugins.tabs.installed"),
+                          onSelect: () => openPluginMarketplace("installed"),
+                        },
+                        {
+                          label: t("plugins.tabs.build"),
+                          onSelect: () => openPluginMarketplace("build"),
+                        },
+                        { type: "separator" },
+                        {
+                          label: t("plugins.openSettings"),
+                          onSelect: () => openSettingsPage("plugins"),
+                        },
+                      ],
+                      e.pagePosition,
+                    )
+                  }
+                  onPress={() => openPluginMarketplace("browse")}
+                />
+              </If>
+            </View>
 
             {/* 订阅 */}
             <SidebarSubscriptions personalTreeOpen={personalTreeOpen} />

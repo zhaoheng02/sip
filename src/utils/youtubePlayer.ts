@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on no external modules; pure YouTube embed URL/HTML builders, embed preference heuristic, message parser, and native failover helpers
- * [OUTPUT]: exports YoutubeStreamMode, YOUTUBE_EMBED_FALLBACK_ORIGIN, isValidYoutubeId, toLocalhostUrl, shouldPreferEmbed, isYoutubeBotCheckError, nextNativeStreamMode, buildYoutubeEmbedUrl, buildYoutubeEmbedHtml, parseYoutubeEmbedMessage, buildYoutubeCmdScript, youtubeErrorMessage
+ * [OUTPUT]: exports YoutubeStreamMode, YOUTUBE_EMBED_FALLBACK_ORIGIN, isValidYoutubeId, toLocalhostUrl, shouldPreferEmbed, isYoutubeBotCheckError, nextNativeStreamMode, buildYoutubeEmbedUrl, buildYoutubeEmbedHtml, parseYoutubeEmbedMessage, buildYoutubeCmdScript (incl. pre-ready destroy teardown), youtubeErrorMessage
  * [POS]: Shared YouTube playback helper for MediaWorkspace (localhost /yt-embed chrome-free shield + bidirectional YT.Player bridge + native stream cascade)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -59,28 +59,24 @@ export function buildYoutubeEmbedUrl(
   videoId: string,
   startSec: number,
   autoplay: boolean,
-  rate: number,
-  initMuted = false
+  rate: number
 ): string {
   const cleanBase = toLocalhostUrl(baseUrl).replace(/\/+$/, "");
   const clampedStart = Math.max(0, Math.floor(Number.isFinite(startSec) ? startSec : 0));
   const clampedRate = Math.min(2, Math.max(0.5, Number.isFinite(rate) ? rate : 1));
-  return `${cleanBase}/yt-embed?v=${encodeURIComponent(videoId)}&start=${clampedStart}&autoplay=${autoplay ? "1" : "0"}&rate=${clampedRate}${initMuted ? "&muted=1" : ""}`;
+  return `${cleanBase}/yt-embed?v=${encodeURIComponent(videoId)}&start=${clampedStart}&autoplay=${autoplay ? "1" : "0"}&rate=${clampedRate}`;
 }
 
 export function buildYoutubeEmbedHtml(
   videoId: string,
   startSec: number,
   autoplay = true,
-  rate = 1,
-  initMuted = false
+  rate = 1
 ): string {
   const safeId = isValidYoutubeId(videoId) ? videoId : "";
   const clampedStart = Math.max(0, Math.floor(Number.isFinite(startSec) ? startSec : 0));
   const clampedRate = Math.min(2, Math.max(0.5, Number.isFinite(rate) ? rate : 1));
   const autoNum = autoplay ? 1 : 0;
-  const initVol = initMuted ? 0 : 100;
-  const muteStr = initMuted ? "1" : "0";
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -114,10 +110,10 @@ export function buildYoutubeEmbedHtml(
   var readyTimer = null;
   var autoplayTimer = null;
   var desiredRate = RATE;
-  var desiredVol = ${initVol};
-  var desiredMuted = ${initMuted ? "true" : "false"};
+  var desiredVol = 100;
+  var desiredMuted = false;
   var seekGuardUntil = 0;
-  var seekTarget = 0;
+  var seekTargetSec = 0;
 
   function post(payload) {
     try {
@@ -131,7 +127,6 @@ export function buildYoutubeEmbedHtml(
     try {
       if (player && typeof player.setOption === "function") {
         player.setOption("captions", "track", {});
-        player.setOption("cc", "track", {});
       }
       if (player && typeof player.unloadModule === "function") {
         player.unloadModule("captions");
@@ -180,7 +175,6 @@ export function buildYoutubeEmbedHtml(
       modestbranding: "1",
       cc_load_policy: "0",
       iv_load_policy: "3",
-      mute: "${muteStr}",
       autoplay: AUTOPLAY ? "1" : "0",
       start: String(Math.max(0, Math.floor(START_SEC))),
       origin: origin,
@@ -191,7 +185,7 @@ export function buildYoutubeEmbedHtml(
 
     readyTimer = setTimeout(function() {
       if (!ready && !disposed) post({ type: "error", code: "timeout" });
-    }, 12000);
+    }, 20000);
 
     if (!window.YT || !window.YT.Player) {
       post({ type: "error", code: "api-load" });
@@ -225,16 +219,15 @@ export function buildYoutubeEmbedHtml(
               hideCaptions();
               var ct = player.getCurrentTime();
               var d = Number(player.getDuration()) || 0;
-              if (Date.now() < seekGuardUntil && Math.abs(ct - seekTarget) > 1.5) return;
               if (typeof ct === "number" && isFinite(ct) && (started || ct > 0)) {
+                if (seekGuardUntil > Date.now() && Math.abs(ct - seekTargetSec) > 1.5) return;
                 post({ type: "time", currentTime: ct, duration: d });
               }
             } catch (_) {}
-          }, 200);
+          }, 250);
         },
         onApiChange: function() {
-          if (disposed) return;
-          hideCaptions();
+          if (!disposed) hideCaptions();
         },
         onStateChange: function(e) {
           if (disposed) return;
@@ -296,7 +289,12 @@ export function buildYoutubeEmbedHtml(
   }
 
   window.__sipYtCmd = function(cmd) {
-    if (!cmd || !player || !ready || disposed) return;
+    if (!cmd || disposed) return;
+    if (cmd.type === "destroy") {
+      teardown();
+      return;
+    }
+    if (!player || !ready) return;
     try {
       switch (cmd.type) {
         case "play": player.playVideo(); break;
@@ -304,7 +302,7 @@ export function buildYoutubeEmbedHtml(
         case "seek":
           var sec = Math.max(0, Number(cmd.seconds) || 0);
           START_SEC = sec;
-          seekTarget = sec;
+          seekTargetSec = sec;
           seekGuardUntil = Date.now() + 650;
           player.seekTo(sec, true);
           break;
@@ -336,6 +334,10 @@ export function buildYoutubeEmbedHtml(
     clearTimers();
     try { if (player && typeof player.destroy === "function") player.destroy(); } catch (_) {}
     player = null;
+    try {
+      var root = document.getElementById("yt-root");
+      if (root) root.innerHTML = "";
+    } catch (_) {}
   }
   window.addEventListener("pagehide", teardown);
   window.addEventListener("beforeunload", teardown);
@@ -413,6 +415,7 @@ export function parseYoutubeEmbedMessage(raw: string): YoutubeEmbedEvent | null 
 export type YoutubeEmbedCmd =
   | { type: "play" }
   | { type: "pause" }
+  | { type: "destroy" }
   | { type: "seek"; seconds: number }
   | { type: "setRate"; rate: number }
   | { type: "setVolume"; volume: number; muted: boolean }

@@ -7,7 +7,7 @@
 use std::fmt::Write;
 
 pub(crate) const ITEM_LIMIT: usize = 50;
-const BYTE_LIMIT: usize = 10 * 1024 * 1024;
+const BYTE_LIMIT: usize = 16 * 1024 * 1024;
 
 pub(crate) struct FeedBuffer {
     bytes: Vec<u8>,
@@ -33,7 +33,7 @@ impl FeedBuffer {
                 return Ok(Some(xml));
             }
         }
-        anyhow::ensure!(chunk.len() <= available, "订阅源内容超过 10 MB 限制");
+        anyhow::ensure!(chunk.len() <= available, "订阅源内容超过 16 MB 限制");
         Ok(None)
     }
 

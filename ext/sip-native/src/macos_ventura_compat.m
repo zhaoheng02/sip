@@ -1,6 +1,6 @@
 /**
  * [INPUT]: macOS AppKit (NSApplication, NSView, NSWindow, NSScreen, NSMenuItem, NSWorkspace), QuartzCore (CACurrentMediaTime), and Objective-C runtime (objc/runtime.h, objc/message.h).
- * [OUTPUT]: Objective-C +load compatibility shim (and explicit C symbol sip_macos_install_ventura_compat) restoring macOS 14 Sonoma AppKit/QuartzCore selectors on macOS 13 Ventura: -[NSView displayLinkWithTarget:selector:], -[NSWindow displayLinkWithTarget:selector:], full CADisplayLink surface with automatic sleep/wake & screen-change rebinding plus zero-idle-CPU stall-recovery timer, and -[NSApplication activate].
+ * [OUTPUT]: Hardened V2 Objective-C +load compatibility shim (and explicit C symbol sip_macos_install_ventura_compat) restoring macOS 14 Sonoma AppKit/QuartzCore selectors on macOS 13 Ventura: -[NSView displayLinkWithTarget:selector:], -[NSWindow displayLinkWithTarget:selector:], occlusion-aware zero-background-wakeup CADisplayLink polyfill with weak target safety and exponential-backoff sleep/wake recovery, NSMenuItem sectionHeader/badge shims, and -[NSApplication activate].
  * [POS]: Zero-overhead runtime polyfill compiled into libsip_macos_cookies.a; completely inert on macOS 14+ where native selectors already exist.
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,7 +17,7 @@ typedef struct {
 } SipCAFrameRateRange;
 
 @interface SipVenturaDisplayLink : NSObject {
-    id _target;
+    __weak id _target;
     SEL _selector;
     __weak NSView *_hostView;
     __weak NSWindow *_hostWindow;
@@ -31,6 +31,7 @@ typedef struct {
     CFTimeInterval _lastHardwareTickTime;
     CFTimeInterval _lastFallbackTimestamp;
     CFTimeInterval _lastRebuildAttemptTime;
+    NSUInteger _consecutiveRebuilds;
 }
 - (instancetype)initWithView:(NSView *)view
                       window:(NSWindow *)window
@@ -58,6 +59,7 @@ typedef struct {
         _lastHardwareTickTime = now;
         _lastFallbackTimestamp = now;
         _lastRebuildAttemptTime = 0.0;
+        _consecutiveRebuilds = 0;
 
         [self _sipCreateInnerScreenLink:[self _sipResolveScreen]];
         [self _sipRegisterObservers];
@@ -72,13 +74,30 @@ typedef struct {
     return 60.0;
 }
 
-- (NSScreen *)_sipResolveScreen {
-    NSWindow *win = [_hostView window] ?: _hostWindow;
-    if (win && !_hostWindow) {
+- (NSWindow *)_sipResolveWindow {
+    NSView *v = _hostView;
+    NSWindow *win = v ? [v window] : nil;
+    if (win) {
         _hostWindow = win;
+        return win;
     }
-    NSScreen *scr = [win screen] ?: [NSScreen mainScreen] ?: [[NSScreen screens] firstObject];
-    return scr;
+    return _hostWindow;
+}
+
+- (BOOL)_sipIsWindowVisible {
+    NSWindow *win = [self _sipResolveWindow];
+    if (!win) {
+        return [NSApp isActive];
+    }
+    if ([win isMiniaturized] || ![win isVisible]) {
+        return NO;
+    }
+    return ([win occlusionState] & NSWindowOcclusionStateVisible) != 0;
+}
+
+- (NSScreen *)_sipResolveScreen {
+    NSWindow *win = [self _sipResolveWindow];
+    return [win screen] ?: [NSScreen mainScreen] ?: [[NSScreen screens] firstObject];
 }
 
 - (void)_sipCreateInnerScreenLink:(NSScreen *)screen {
@@ -114,9 +133,14 @@ typedef struct {
 - (void)_sipRebuildScreenLinkForced:(BOOL)forced {
     if (_invalidated) return;
     if (![NSThread isMainThread]) {
+        __weak SipVenturaDisplayLink *weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self _sipRebuildScreenLinkForced:forced];
+            [weakSelf _sipRebuildScreenLinkForced:forced];
         });
+        return;
+    }
+    if (!_target) {
+        [self invalidate];
         return;
     }
     NSScreen *resolved = [self _sipResolveScreen];
@@ -143,7 +167,7 @@ typedef struct {
                name:NSWindowDidChangeScreenNotification
              object:nil];
     [nc addObserver:self
-           selector:@selector(_sipHandleWindowScreenNotification:)
+           selector:@selector(_sipHandleWindowOcclusionNotification:)
                name:NSWindowDidChangeOcclusionStateNotification
              object:nil];
     NSNotificationCenter *wsNc = [[NSWorkspace sharedWorkspace] notificationCenter];
@@ -161,22 +185,47 @@ typedef struct {
 - (void)_sipHandleScreenOrWakeNotification:(NSNotification *)note {
     (void)note;
     if (_invalidated) return;
-    [self _sipRebuildScreenLinkForced:YES];
+    _consecutiveRebuilds = 0;
+    _lastHardwareTickTime = CACurrentMediaTime();
+    if ([self _sipIsWindowVisible]) {
+        [self _sipRebuildScreenLinkForced:YES];
+    } else {
+        [self _sipSyncWatchdogTimer];
+    }
 }
 
 - (void)_sipHandleWindowScreenNotification:(NSNotification *)note {
     if (_invalidated) return;
-    NSWindow *win = [_hostView window] ?: _hostWindow;
+    NSWindow *win = [self _sipResolveWindow];
     if (win && note.object && note.object != win) {
         return;
     }
+    _consecutiveRebuilds = 0;
     [self _sipRebuildScreenLinkForced:NO];
+}
+
+- (void)_sipHandleWindowOcclusionNotification:(NSNotification *)note {
+    if (_invalidated) return;
+    NSWindow *win = [self _sipResolveWindow];
+    if (win && note.object && note.object != win) {
+        return;
+    }
+    _lastHardwareTickTime = CACurrentMediaTime();
+    _consecutiveRebuilds = 0;
+    if ([self _sipIsWindowVisible]) {
+        NSScreen *resolved = [self _sipResolveScreen];
+        if (!_innerScreenLink || (resolved && resolved != _boundScreen)) {
+            [self _sipCreateInnerScreenLink:resolved];
+        }
+    }
+    [self _sipSyncWatchdogTimer];
 }
 
 - (void)_sipEnsureWatchdogInstalledOnRunLoop:(NSRunLoop *)runloop mode:(NSRunLoopMode)mode {
     if (_invalidated) return;
     if (!_watchdogTimer) {
-        double interval = 1.0 / [self _sipTargetHz];
+        // Low-overhead 15Hz stall monitor (passive when NSScreenDisplayLink is ticking or window is occluded)
+        double interval = 1.0 / 15.0;
         __weak SipVenturaDisplayLink *weakSelf = self;
         _watchdogTimer = [NSTimer timerWithTimeInterval:interval
                                                 repeats:YES
@@ -188,7 +237,7 @@ typedef struct {
             }
             [strongSelf _sipHandleWatchdogTick:timer];
         }];
-        [_watchdogTimer setTolerance:(interval * 0.25)];
+        [_watchdogTimer setTolerance:0.03];
     }
     [runloop addTimer:_watchdogTimer forMode:mode];
     [self _sipSyncWatchdogTimer];
@@ -196,10 +245,10 @@ typedef struct {
 
 - (void)_sipSyncWatchdogTimer {
     if (!_watchdogTimer) return;
-    if (_invalidated || _paused || _registeredModes.count == 0) {
+    if (_invalidated || _paused || _registeredModes.count == 0 || ![self _sipIsWindowVisible]) {
         [_watchdogTimer setFireDate:[NSDate distantFuture]];
     } else {
-        double delay = _innerScreenLink ? 0.05 : (1.0 / [self _sipTargetHz]);
+        double delay = _innerScreenLink ? 0.25 : (1.0 / [self _sipTargetHz]);
         [_watchdogTimer setFireDate:[NSDate dateWithTimeIntervalSinceNow:delay]];
     }
 }
@@ -207,10 +256,12 @@ typedef struct {
 - (void)_sipFireTargetTick {
     id strongTarget = _target;
     SEL sel = _selector;
-    if (strongTarget && sel) {
-        void (*fire)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
-        fire(strongTarget, sel, self);
+    if (!strongTarget || !sel) {
+        [self invalidate];
+        return;
     }
+    void (*fire)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
+    fire(strongTarget, sel, self);
 }
 
 - (void)_sipHandleScreenTick:(id)sender {
@@ -219,24 +270,30 @@ typedef struct {
     CFTimeInterval now = CACurrentMediaTime();
     _lastHardwareTickTime = now;
     _lastFallbackTimestamp = now;
+    _consecutiveRebuilds = 0;
     [self _sipFireTargetTick];
 }
 
 - (void)_sipHandleWatchdogTick:(NSTimer *)timer {
     (void)timer;
-    if (_invalidated || _paused) {
+    if (_invalidated || _paused || ![self _sipIsWindowVisible]) {
         [self _sipSyncWatchdogTimer];
         return;
     }
-    CFTimeInterval now = CACurrentMediaTime();
-    // If hardware NSScreenDisplayLink is alive and ticked within 85ms, stay completely passive.
-    if (_innerScreenLink != nil && (now - _lastHardwareTickTime) <= 0.085) {
+    if (!_target) {
+        [self invalidate];
         return;
     }
-    // Hardware display link stalled (e.g. display sleep/wake, screen swap, or occluded window needing a frame):
-    // deliver fallback frame immediately so NSH UI never freezes, and periodically self-heal the screen link.
+    CFTimeInterval now = CACurrentMediaTime();
+    // If hardware NSScreenDisplayLink ticked within 250ms, remain completely passive (zero CPU).
+    if (_innerScreenLink != nil && (now - _lastHardwareTickTime) <= 0.25) {
+        return;
+    }
     _lastFallbackTimestamp = now;
-    if ((now - _lastRebuildAttemptTime) > 1.0) {
+    // Exponential backoff (3s -> 6s -> 12s -> 24s) to prevent NSScreenDisplayLink churn
+    double backoff = 3.0 * (double)(1ULL << (_consecutiveRebuilds < 3 ? _consecutiveRebuilds : 3));
+    if ((now - _lastRebuildAttemptTime) >= backoff) {
+        _consecutiveRebuilds += 1;
         [self _sipRebuildScreenLinkForced:YES];
     }
     [self _sipFireTargetTick];
@@ -273,6 +330,7 @@ typedef struct {
     _paused = paused;
     if (!paused && wasPaused) {
         _lastHardwareTickTime = CACurrentMediaTime();
+        _consecutiveRebuilds = 0;
         NSScreen *resolved = [self _sipResolveScreen];
         if (!_innerScreenLink || (resolved && resolved != _boundScreen)) {
             [self _sipCreateInnerScreenLink:resolved];
@@ -317,7 +375,7 @@ typedef struct {
 
 - (CFTimeInterval)timestamp {
     CFTimeInterval now = CACurrentMediaTime();
-    if (_innerScreenLink && (now - _lastHardwareTickTime) <= 0.085 &&
+    if (_innerScreenLink && (now - _lastHardwareTickTime) <= 0.25 &&
         [_innerScreenLink respondsToSelector:@selector(timestamp)]) {
         CFTimeInterval (*fn)(id, SEL) = (CFTimeInterval (*)(id, SEL))objc_msgSend;
         CFTimeInterval ts = fn(_innerScreenLink, @selector(timestamp));
@@ -328,7 +386,7 @@ typedef struct {
 
 - (CFTimeInterval)duration {
     CFTimeInterval now = CACurrentMediaTime();
-    if (_innerScreenLink && (now - _lastHardwareTickTime) <= 0.085 &&
+    if (_innerScreenLink && (now - _lastHardwareTickTime) <= 0.25 &&
         [_innerScreenLink respondsToSelector:@selector(duration)]) {
         CFTimeInterval (*fn)(id, SEL) = (CFTimeInterval (*)(id, SEL))objc_msgSend;
         CFTimeInterval d = fn(_innerScreenLink, @selector(duration));
@@ -339,7 +397,7 @@ typedef struct {
 
 - (CFTimeInterval)targetTimestamp {
     CFTimeInterval now = CACurrentMediaTime();
-    if (_innerScreenLink && (now - _lastHardwareTickTime) <= 0.085 &&
+    if (_innerScreenLink && (now - _lastHardwareTickTime) <= 0.25 &&
         [_innerScreenLink respondsToSelector:@selector(targetTimestamp)]) {
         CFTimeInterval (*fn)(id, SEL) = (CFTimeInterval (*)(id, SEL))objc_msgSend;
         CFTimeInterval tts = fn(_innerScreenLink, @selector(targetTimestamp));

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: desktopPlatform 统一系统识别。uiTypography 提供界面中英混排字体栈与缩放。depends on colorScheme, setColorScheme, setFontScale, setTheme, signal, type Theme from "nsh"
- * [OUTPUT]: exports 5 built-in 4-char UI themes (SIP_THEMES, default 霜银琥珀 frost-amber), SipThemeId, SipColorMode, applySipAppearance, reactive currentThemeId/currentColorMode/currentUiTypography/activeThemePalette, reactive SIP_ACCENT, `sip-companion` whisper-faint companion surface token, SIP_LAYOUT geometry tokens (including COLLAPSED_RAIL_W: 80), and SIP_BACKDROP vibrancy presets
+ * [OUTPUT]: article 区分文章纸色和界面底色。 exports 4 built-in 4-char UI themes (SIP_THEMES, default 霜银琥珀 frost-amber), SipThemeId, SipColorMode, applySipAppearance, reactive currentThemeId/currentColorMode/currentUiTypography/activeThemePalette, reactive SIP_ACCENT, `sip-companion` whisper-faint companion surface token, SIP_LAYOUT geometry tokens (including COLLAPSED_RAIL_W: 80), and SIP_BACKDROP vibrancy presets
  * [POS]: Single source of truth for Sip's multi-theme color system, Light/Dark appearance switching, cross-column baseline geometry, and macOS vibrancy
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -23,8 +23,7 @@ export type SipThemeId =
   | "frost-amber"
   | "pure-ink"
   | "cloud-indigo"
-  | "bone-seal"
-  | "celadon-rain";
+  | "bone-seal";
 
 export type SipColorMode = "system" | "light" | "dark";
 
@@ -33,6 +32,7 @@ export const DEFAULT_SIP_COLOR_MODE: SipColorMode = "system";
 
 export interface SipThemePalette {
   paper: string;
+  article: string;
   companion: string;
   list: string;
   card: string;
@@ -85,6 +85,7 @@ function mapPaletteToCssVars(p: SipThemePalette, isDark: boolean): Record<string
     "sidebar-ring": p.accentDot,
     "sip-accent": p.accentText,
     "sip-dot": p.accentDot,
+    "sip-article": p.article,
     "sip-companion": p.companion,
   };
 }
@@ -121,12 +122,13 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
     id: "frost-amber",
     name: "霜银琥珀",
     subtitle: "Cool Zinc · Amber",
-    description: "冷锌银灰 × 细品琥珀橙，清透克制带一点温润",
+    description: "银灰侧栏，琥珀色标记。文章默认用淡暖白。",
     isDefault: true,
     light: {
       paper: "#FFFFFF",
-      companion: "#FAFBFC",
-      list: "#F6F7F9",
+      article: "#FAF9F6",
+      companion: "#FAFAFB",
+      list: "#F5F5F7",
       card: "#EFF1F5",
       border: "#EAEEF4",
       ink: "#14161A",
@@ -138,6 +140,7 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
     },
     dark: {
       paper: "#0F1115",
+      article: "#0F1115",
       companion: "#12151A",
       list: "#15181E",
       card: "#1C2028",
@@ -154,9 +157,10 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
     id: "pure-ink",
     name: "素纸纯墨",
     subtitle: "Swiss Monochrome",
-    description: "瑞士纯黑白灰，零彩色干扰，把色彩留给封面",
+    description: "黑白界面与纯白书页，适合阅读图文。",
     light: {
       paper: "#FFFFFF",
+      article: "#FFFFFF",
       companion: "#FAFAFA",
       list: "#F5F5F5",
       card: "#ECECEC",
@@ -170,6 +174,7 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
     },
     dark: {
       paper: "#0E0E0E",
+      article: "#0E0E0E",
       companion: "#111111",
       list: "#141414",
       card: "#1C1C1C",
@@ -186,9 +191,10 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
     id: "cloud-indigo",
     name: "云石深靛",
     subtitle: "Graphite · Indigo",
-    description: "原生冷银石墨 × 深海出版靛蓝，精密锐利",
+    description: "浅雾蓝纸面，深靛色标记。",
     light: {
       paper: "#FFFFFF",
+      article: "#F4F6FB",
       companion: "#FAFBFD",
       list: "#F4F6F9",
       card: "#EBEEF3",
@@ -202,6 +208,7 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
     },
     dark: {
       paper: "#0D1017",
+      article: "#0D1017",
       companion: "#10141C",
       list: "#131822",
       card: "#1B2230",
@@ -218,9 +225,10 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
     id: "bone-seal",
     name: "骨瓷朱印",
     subtitle: "Porcelain · Crimson Seal",
-    description: "温润骨瓷暖白 × 官窑朱砂正红，书卷气而不发黄",
+    description: "米色纸面，朱红色标记。",
     light: {
       paper: "#FAF9F5",
+      article: "#F8F3EA",
       companion: "#F7F5F0",
       list: "#F3F1EB",
       card: "#EAE7DF",
@@ -234,6 +242,7 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
     },
     dark: {
       paper: "#131211",
+      article: "#131211",
       companion: "#161513",
       list: "#1A1816",
       card: "#23201E",
@@ -244,38 +253,6 @@ export const SIP_THEMES: readonly SipThemePreset[] = [
       accentDot: "#F4728A",
       btnBg: "#F5F3EE",
       btnFg: "#131211",
-    },
-  }),
-  definePreset({
-    id: "celadon-rain",
-    name: "雨霁天青",
-    subtitle: "Mineral Celadon",
-    description: "极淡矿物青瓷 × 墨玉松青，长文久读更护眼",
-    light: {
-      paper: "#FFFFFF",
-      companion: "#F9FBFA",
-      list: "#F2F6F4",
-      card: "#E8EEEC",
-      border: "#E7EEEC",
-      ink: "#121A18",
-      muted: "#4D5D58",
-      accentText: "#175E56",
-      accentDot: "#1C6B5F",
-      btnBg: "#121A18",
-      btnFg: "#FFFFFF",
-    },
-    dark: {
-      paper: "#0E1312",
-      companion: "#111615",
-      list: "#141A18",
-      card: "#1C2422",
-      border: "#212B29",
-      ink: "#EEF3F1",
-      muted: "#91A39E",
-      accentText: "#45BDAA",
-      accentDot: "#45BDAA",
-      btnBg: "#EEF3F1",
-      btnFg: "#0E1312",
     },
   }),
 ] as const;

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (Clipboard, effect, openUrl, Picker, signal, Text, View), nsh/base (Input), nsh/desktop (Menu), sipApi, appStore (notify, selectChannel), xBookmarks store, SettingsPrimitives (SettingsSwitchRow), SocialPlatformSubsCard, PlatformIcon, SipButton, and Icons
- * [OUTPUT]: exports SocialXTab unifying X account login, inline X creator subscriptions, X Bookmarks sync & rules, and progressively disclosed Official X API v2 (default-preferred with toggle) + legacy compat options
+ * [OUTPUT]: 同步与测试相邻。退出账号单独放在底部。exports SocialXTab unifying X account login, inline X creator subscriptions, X Bookmarks sync & rules, and progressively disclosed Official X API v2 (default-preferred with toggle) + legacy compat options
  * [POS]: Primary [ X ] platform tab inside SettingsSocialPanel
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -291,18 +291,23 @@ export function SocialXTab(props: {
     void Menu.popup([
       {
         label: props.testingPlatform() === "x" ? "正在测试连接…" : "测试连接",
+        symbol: "network",
         onSelect: () => void props.onRunTest(),
       },
       {
-        label: "切换 X 账号",
-        onSelect: () => props.onOpenLogin(),
-      },
-      {
         label: "同步最近 5 页书签",
+        symbol: "arrow.triangle.2.circlepath",
         onSelect: () => void runNativeSync(5),
       },
       {
+        label: "切换 X 账号",
+        symbol: "person.2",
+        onSelect: () => props.onOpenLogin(),
+      },
+      { type: "separator" },
+      {
         label: "退出当前账号",
+        symbol: "rectangle.portrait.and.arrow.right",
         onSelect: () => void props.onLogout().then(() => refreshXStatus(false)),
       },
     ]);

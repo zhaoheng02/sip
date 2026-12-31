@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 本机工具更新仅由设置页手动发起。SIP_ACCENT 提供品牌橙。depends on nsh primitives (cleanup, Clipboard, computed, openUrl, Picker, signal, Text, View), sipApi, appStore, agentUpdates store, AgentPoolStatus, Icons, SipButton, SipTooltip
- * [OUTPUT]: exports SettingsAiAgents local CLI Agent discovery (23 CLIs), concurrency cap (1..6), live pool status & reset, smart release-feed update check & inline upgrade controls, Picker-First custom executable path overrides, login-command quick copy, and collapsible supported CLI catalog
+ * [OUTPUT]: exports SettingsAiAgents local CLI Agent discovery (24 CLIs), concurrency cap (1..6), live pool status & reset, smart release-feed update check & inline upgrade controls, Picker-First custom executable path overrides, login-command quick copy, and collapsible supported CLI catalog
  * [POS]: Mounted as Section 1 inside SettingsAiPanel
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

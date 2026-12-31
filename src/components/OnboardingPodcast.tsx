@@ -6,6 +6,7 @@
  */
 import { AudioPlayer, Canvas, cleanup, effect, keymap, signal, Text, View } from "nsh";
 import { isWindowsPlatform } from "../utils/desktopPlatform";
+import { safeDisposeAudioPlayer } from "../utils/safeAudioDispose";
 import sample from "../../assets/sip-agents.mp3";
 import { Ico, Pause, Play, RotateCcw } from "./Icons";
 import { SipSpinner } from "./SipArt";
@@ -38,7 +39,7 @@ export function PodcastSample(props: { active: () => boolean }) {
   function release() {
     const old = player;
     player = null;
-    old?.dispose();
+    safeDisposeAudioPlayer(old);
   }
   cleanup(release);
 

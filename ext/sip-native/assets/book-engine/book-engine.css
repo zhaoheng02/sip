@@ -159,6 +159,21 @@ html, body {
   color: transparent;
 }
 
+/* Official PDF.js endOfContent anchor prevents whole-page selection jumps across line gaps */
+.sip-pdf-text-layer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: -1;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sip-pdf-text-layer .endOfContent.active {
+  top: 0;
+}
+
 .sip-pdf-highlight-layer {
   position: absolute;
   inset: 0;
@@ -169,8 +184,7 @@ html, body {
 .sip-pdf-hl-rect {
   position: absolute;
   border-radius: 2px;
-  pointer-events: auto;
-  cursor: pointer;
+  pointer-events: none;
   mix-blend-mode: multiply;
 }
 
@@ -183,6 +197,8 @@ html, body {
   border: 1.5px dashed var(--sip-accent);
   border-radius: 4px;
   opacity: 0.55;
+  pointer-events: auto;
+  cursor: pointer;
 }
 
 .sip-pdf-region-marquee {
@@ -203,9 +219,17 @@ html, body {
 
 .sip-pdf-tts-rect {
   position: absolute;
-  border-radius: 3px;
-  background: rgba(233, 111, 26, 0.2);
-  box-shadow: inset 0 -2px 0 rgba(233, 111, 26, 0.55);
+  border-radius: 0;
+  padding: 0 0 2px 0;
+  margin: 0;
+  box-sizing: content-box;
+  background: transparent;
+  box-shadow: inset 0 -2px 0 #E96F1A;
+}
+
+:root[data-theme="dark"] .sip-pdf-tts-rect {
+  background: transparent;
+  box-shadow: inset 0 -2px 0 #FFA45C;
 }
 
 .sip-pdf-link-layer {
@@ -353,6 +377,109 @@ html, body {
   padding: 10px 20px;
   background: var(--sip-bg);
   border-bottom: 1px solid var(--sip-border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sip-pdf-bi-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.sip-pdf-bi-progress-fill {
+  height: 100%;
+  width: 0%;
+  opacity: 0;
+  background: var(--sip-accent);
+  transition: width 0.22s ease, opacity 0.18s ease;
+}
+
+.sip-pdf-bi-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 5px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  vertical-align: -1px;
+  animation: sip-pdf-bi-spin 0.72s linear infinite;
+}
+
+@keyframes sip-pdf-bi-spin {
+  to { transform: rotate(360deg); }
+}
+
+.sip-pdf-bi-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.sip-pdf-bi-skel-line {
+  display: block;
+  height: 13px;
+  width: 100%;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--sip-ui) 25%, rgba(128, 128, 128, 0.14) 50%, var(--sip-ui) 75%);
+  background-size: 220% 100%;
+  animation: sip-pdf-bi-shimmer 1.35s ease-in-out infinite;
+}
+
+@keyframes sip-pdf-bi-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+.sip-pdf-bi-status-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.sip-pdf-bi-status-row:empty {
+  display: none;
+}
+
+.sip-pdf-bi-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--sip-border);
+  background: var(--sip-ui);
+  color: var(--sip-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sip-pdf-bi-status-ready {
+  border-color: var(--sip-accent);
+  color: var(--sip-accent);
+  background: rgba(233, 111, 26, 0.08);
+  cursor: pointer;
+}
+
+.sip-pdf-bi-status-ready:hover {
+  background: rgba(233, 111, 26, 0.15);
+}
+
+.sip-pdf-bi-fade-in {
+  animation: sip-pdf-bi-fade 0.18s ease;
+}
+
+@keyframes sip-pdf-bi-fade {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
 }
 
 .sip-pdf-bi-info {
@@ -405,6 +532,8 @@ html, body {
   color: var(--sip-muted);
   padding-bottom: 6px;
   border-bottom: 1px solid var(--sip-border);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sip-pdf-bi-link-btn {
@@ -451,12 +580,16 @@ html, body {
   line-height: 1.68;
   color: var(--sip-muted);
   margin-bottom: 6px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .sip-pdf-bi-zh {
   font-size: 15px;
   line-height: 1.78;
   color: var(--sip-text);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .sip-pdf-bi-zh.sip-pdf-bi-pending {
@@ -481,6 +614,8 @@ html, body {
   right: 10px;
   opacity: 0;
   transition: opacity 0.14s ease;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sip-pdf-bi-block:hover .sip-pdf-bi-actions {
@@ -555,6 +690,8 @@ html, body {
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--sip-muted);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* KaTeX MathML Formula Display */
@@ -593,6 +730,8 @@ html, body {
   font-size: 12.5px;
   border-top: 1.5px solid var(--sip-text);
   border-bottom: 1.5px solid var(--sip-text);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .sip-pdf-bi-table th,
@@ -615,117 +754,6 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-/* Inline Document Glossary Drawer */
-.sip-pdf-glossary-panel {
-  width: 100%;
-  max-width: 780px;
-  margin: 8px auto 0;
-  padding: 12px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--sip-border);
-  background: var(--sip-ui);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.sip-pdf-glossary-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--sip-muted);
-}
-
-.sip-pdf-glossary-notice {
-  color: #15803d;
-  font-weight: 600;
-}
-
-.sip-pdf-glossary-add {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sip-pdf-glossary-input,
-.sip-pdf-glossary-inline-input {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--sip-border);
-  background: var(--sip-bg);
-  color: var(--sip-text);
-  font-size: 12px;
-  outline: none;
-}
-
-.sip-pdf-glossary-input:focus,
-.sip-pdf-glossary-inline-input:focus {
-  border-color: var(--sip-accent);
-}
-
-.sip-pdf-glossary-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.sip-pdf-glossary-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 8px;
-  background: var(--sip-bg);
-  border: 1px solid var(--sip-border);
-  font-size: 12px;
-}
-
-.sip-pdf-glossary-en {
-  color: var(--sip-muted);
-}
-
-.sip-pdf-glossary-arrow {
-  color: var(--sip-muted);
-  font-size: 11px;
-}
-
-.sip-pdf-glossary-zh {
-  border: none;
-  background: transparent;
-  color: var(--sip-text);
-  font-weight: 600;
-  cursor: pointer;
-  padding: 0 2px;
-  border-radius: 4px;
-}
-
-.sip-pdf-glossary-zh:hover {
-  background: rgba(233, 111, 26, 0.12);
-}
-
-.sip-pdf-glossary-del {
-  border: none;
-  background: transparent;
-  color: var(--sip-muted);
-  cursor: pointer;
-  font-size: 13px;
-  line-height: 1;
-  padding: 0 2px;
-}
-
-.sip-pdf-glossary-del:hover {
-  color: #b91c1c;
-}
-
-.sip-pdf-glossary-empty {
-  font-size: 12px;
-  color: var(--sip-muted);
 }
 
 /* Auto Cross-Reference Hotspots */
@@ -1065,6 +1093,69 @@ html, body {
   z-index: 3;
 }
 
+/* True Multi-Chapter Continuous Waterfall Scroll Reader */
+.sip-waterfall-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-anchor: none;
+  background: var(--sip-bg);
+}
+
+.sip-waterfall-track {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 28px 28px 96px;
+}
+
+.sip-wf-section {
+  position: relative;
+  width: 100%;
+}
+
+.sip-wf-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 28px 0 24px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sip-wf-divider-line {
+  flex: 1;
+  max-width: 120px;
+  height: 1px;
+  background: var(--sip-border);
+  opacity: 0.7;
+}
+
+.sip-wf-divider-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sip-muted);
+  opacity: 0.45;
+}
+
+.sip-wf-frame-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.sip-wf-iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
 /* Highlight styles & inline note bubble badge */
 .sip-pdf-hl-underline {
   background: transparent !important;
@@ -1080,30 +1171,26 @@ html, body {
   border-radius: 0 !important;
 }
 
-.sip-note-badge {
-  position: absolute;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--sip-hl-stroke, #D97706);
-  color: #FFFFFF;
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-  pointer-events: auto;
-  z-index: 6;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
-  opacity: 0.92;
-  transition: opacity 0.14s ease;
+.sip-pdf-hl-rect.sip-pdf-hl-has-note:not(.sip-pdf-hl-underline):not(.sip-pdf-hl-wavy) {
+  border-bottom: 1.5px dotted var(--sip-hl-stroke, #D97706);
+  border-radius: 2px 2px 0 0;
 }
 
-.sip-note-badge:hover {
-  opacity: 1;
+.sip-pdf-hl-underline.sip-pdf-hl-has-note,
+.sip-pdf-hl-wavy.sip-pdf-hl-has-note {
+  background-color: color-mix(in srgb, var(--sip-hl-stroke, #D97706) 11%, transparent) !important;
+}
+
+.sip-pdf-hl-note-end::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -2.5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--sip-hl-stroke, #D97706);
+  pointer-events: none;
 }
 
 /* Floating opaque note tooltip (no left vertical accent bar) */

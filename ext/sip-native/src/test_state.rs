@@ -1,5 +1,5 @@
 //! [INPUT]: 独立临时目录、Tokio 和三座本地数据库。
-//! [OUTPUT]: 不查询系统账户。make_test_state 提供独立的 SipState 和标题快照。
+//! [OUTPUT]: 隔离实时转写缓存。不查询系统账户。make_test_state 提供独立的 SipState 和标题快照。
 //! [POS]: 供问答、翻译和 WebDAV 测试共用。只在测试构建中加载。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{book_db::BookDb, book_server::BookAssetServer, rss_db::RssDb, state::SipState};
@@ -34,6 +34,7 @@ pub(crate) fn make_test_state(dir: &Path) -> SipState {
         book_server,
         subcast,
         tasks: Arc::new(Mutex::new(HashMap::new())),
+        live_transcripts: Arc::new(Mutex::new(HashMap::new())),
         streams: Arc::new(Mutex::new(HashMap::new())),
         stream_statuses: Arc::new(Mutex::new(HashMap::new())),
         translate_handles: Arc::new(Mutex::new(HashMap::new())),

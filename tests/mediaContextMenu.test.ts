@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 中文菜单断言先固定 zh-CN。depends on expect, test from "nsh/test", MenuItem from "nsh/desktop", and helpers from "../src/utils/mediaContextMenu"
- * [OUTPUT]: 验证单一视频下载项和本地导出入口。verifies resolveCleanPublicMediaUrl proxy unwrapping/filtering, buildImageContextMenu, buildVideoContextMenu, and buildEpisodeMediaContextMenu across local files, YouTube/Bilibili timestamped links, and podcast audio
+ * [OUTPUT]: 验证分 P 与时间参数并存。验证单一视频下载项和本地导出入口。verifies resolveCleanPublicMediaUrl proxy unwrapping/filtering, buildImageContextMenu, buildVideoContextMenu, and buildEpisodeMediaContextMenu across local files, YouTube/Bilibili timestamped links, and podcast audio
  * [POS]: Unit test suite for zero-clutter native media right-click context menus
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,6 +13,7 @@ import {
   buildImageContextMenu,
   buildVideoContextMenu,
   resolveCleanPublicMediaUrl,
+  resolveWatchUrl,
 } from "../src/utils/mediaContextMenu";
 
 import { applySipUiLanguage } from "../src/utils/i18n";
@@ -22,6 +23,14 @@ applySipUiLanguage("zh-CN");
 function labels(items: MenuItem[]): string[] {
   return items.map((item) => ("type" in item && item.type === "separator" ? "---" : "label" in item ? item.label ?? "" : ""));
 }
+
+test("播放器和菜单保留 B 站分 P 与时间，第一段沿用原链接", () => {
+  const base = "https://www.bilibili.com/video/BV1xx411c7mD";
+  expect(resolveWatchUrl("bili:BV1xx411c7mD")).toBe(base);
+  expect(resolveWatchUrl("bili:BV1xx411c7mD:p1", 5)).toBe(base + "?t=5");
+  expect(resolveWatchUrl("bili:BV1xx411c7mD:p12")).toBe(base + "?p=12");
+  expect(resolveWatchUrl("bili:BV1xx411c7mD:p2", 45.7)).toBe(base + "?p=2&t=45");
+});
 
 test("resolveCleanPublicMediaUrl unwraps local proxy shells and blocks non-public schemes", () => {
   expect(

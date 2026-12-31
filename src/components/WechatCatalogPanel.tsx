@@ -21,11 +21,9 @@ import { SipButton } from "./SipButton";
 export function WechatCatalogPanel(props: {
   items: () => DiscoveryItem[];
   dajialaConfigured: () => boolean;
-  mpConfigured?: () => boolean;
   renderFreeCard: (item: DiscoveryItem) => any;
 }) {
-  const canSearchAccounts = () => Boolean(props.mpConfigured?.()) || props.dajialaConfigured();
-  const freeAccountSearch = () => Boolean(props.mpConfigured?.());
+  const canSearchAccounts = () => props.dajialaConfigured();
   const mode = signal<"accounts" | "articles">("accounts");
   const localQuery = signal("");
   const visibleLimit = signal(40);
@@ -99,8 +97,6 @@ export function WechatCatalogPanel(props: {
       remoteSearchedFor.set(q);
       if (res.accounts.length === 0) {
         notify(`未在全网找到与「${q}」匹配的公众号`, "error");
-      } else if (!res.cached && res.source === "mp") {
-        notify(`已通过微信公众平台免费找到 ${res.accounts.length} 个候选公众号`);
       } else if (!res.cached && typeof res.remainMoney === "number") {
         notify(`找到 ${res.accounts.length} 个候选公众号（极致了余额 ¥${res.remainMoney.toFixed(2)}）`);
       }
@@ -208,11 +204,7 @@ export function WechatCatalogPanel(props: {
               size="sm"
               variant="primary"
               icon={Search}
-              label={() =>
-                freeAccountSearch()
-                  ? `搜「${trimmed()}」候选（免费）`
-                  : `搜前 5 个候选（≤¥1）`
-              }
+              label="搜前 5 个候选（≤¥1）"
               loadingLabel="搜索中…"
               loading={() => searchingRemote()}
               onPress={() => void handleRemoteSearch()}
@@ -235,11 +227,9 @@ export function WechatCatalogPanel(props: {
         <Text class="text-[11.5px] text-muted-foreground px-0.5">
           {mode() === "articles" && props.dajialaConfigured()
             ? "按需搜索全网微信文章（10 分钟缓存），点开即读。"
-            : freeAccountSearch()
-              ? `收录 ${props.items().length} 个精选公众号；未收录时回车可免费搜前 5 候选。`
-              : props.dajialaConfigured()
-                ? `收录 ${props.items().length} 个精选公众号；「搜前 5 个候选」最多 ¥1，登录订阅号后台可免费。`
-                : `收录 ${props.items().length} 个免费精选公众号，免登录试读与订阅。`}
+            : props.dajialaConfigured()
+              ? `收录 ${props.items().length} 个精选公众号；「搜前 5 个候选」最多 ¥1。`
+              : `收录 ${props.items().length} 个免费精选公众号，免登录试读与订阅。`}
         </Text>
       </View>
 
@@ -431,11 +421,9 @@ export function WechatCatalogPanel(props: {
               {`免费精选库中暂未收录「${trimmed()}」`}
             </Text>
             <Text class="text-[12px] text-muted-foreground text-center">
-              {freeAccountSearch()
-                ? "可点上方免费搜候选，或粘贴该公众号文章链接订阅。"
-                : props.dajialaConfigured()
-                  ? "可点上方搜前 5 候选（≤¥1），或粘贴该公众号文章链接。"
-                  : "可粘贴文章链接订阅，或去设置登录订阅号后台免费搜索。"}
+              {props.dajialaConfigured()
+                ? "可点上方搜前 5 候选（≤¥1），或粘贴该公众号文章链接。"
+                : "可粘贴文章链接订阅，或在设置中配置极致了 API 搜索全网公众号。"}
             </Text>
             <If when={!canSearchAccounts()}>
               <SipButton

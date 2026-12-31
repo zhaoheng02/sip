@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # [INPUT]: 公开发布的 appimagetool 1.9.1、Type 2 runtime 20251108 及各自的 SHA-256。
-# [OUTPUT]: GitHub Actions 的 NSH_APPIMAGETOOL 指向使用固定 runtime 的包装器。
+# [OUTPUT]: AppImage 封装前补入 NeuTTS 库与许可。 GitHub Actions 的 NSH_APPIMAGETOOL 指向使用固定 runtime 的包装器。
 # [POS]: Linux 无发布候选任务在 NSH 打包前执行。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -euo pipefail
 
 tools="$(mktemp -d "${RUNNER_TEMP:?}/sip-appimage-tools.XXXXXX")"
+cp scripts/neutts.py "$tools/neu-stage.py"
 cd "$tools"
 
 # 公共摘要：https://github.com/AppImage/appimagetool/releases/expanded_assets/1.9.1
@@ -26,6 +27,12 @@ cat > appimagetool <<'WRAPPER'
 #!/bin/sh
 set -eu
 tool_dir="$(dirname "$0")"
+for arg in "$@"; do
+  if [ -d "$arg" ]; then
+    python3 -B "$tool_dir/neu-stage.py" --inject "$arg"
+    break
+  fi
+done
 exec "$tool_dir/appimagetool.AppImage" --appimage-extract-and-run \
   --runtime-file "$tool_dir/runtime-x86_64" "$@"
 WRAPPER

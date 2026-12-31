@@ -44,6 +44,39 @@ pub fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     out
 }
 
+fn parse_doubao_utterances(v: &Value, offset: f64) -> Vec<Segment> {
+    let utts = v["result"]["utterances"].as_array().cloned().unwrap_or_default();
+    utts.iter()
+        .filter_map(|u| {
+            let text = u["text"].as_str()?.trim().to_string();
+            if text.is_empty() {
+                return None;
+            }
+            let words: Vec<WordTiming> = u["words"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|w| {
+                    let wt = w["text"].as_str().unwrap_or("").trim().to_string();
+                    if wt.is_empty() {
+                        return None;
+                    }
+                    let ws = offset + w["start_time"].as_f64()? / 1000.0;
+                    let we = offset + w["end_time"].as_f64().unwrap_or(0.0) / 1000.0;
+                    Some(WordTiming::new(ws, we.max(ws + 0.02), wt))
+                })
+                .collect();
+            Some(Segment {
+                speaker: None,
+                start: offset + u["start_time"].as_f64().unwrap_or(0.0) / 1000.0,
+                end: offset + u["end_time"].as_f64().unwrap_or(0.0) / 1000.0,
+                text,
+                words: (!words.is_empty()).then_some(words),
+            })
+        })
+        .collect()
+}
+
 fn client() -> reqwest::Client { net::client() }
 
 async fn recognize_chunk(cfg: &CloudAsr, key: &str, wav: Vec<u8>, samples_slice: Option<&[f32]>, offset: f64, len: f64, language: &str, ctx: &crate::asr::AsrContext) -> Result<Vec<Segment>> {
@@ -130,24 +163,7 @@ async fn recognize_chunk(cfg: &CloudAsr, key: &str, wav: Vec<u8>, samples_slice:
                         if code.starts_with("55") { last = format!("{code} {msg}"); } else { return Err(anyhow!("豆包识别失败（{code}）：{msg}")); }
                     } else {
                         let v: Value = serde_json::from_str(&body).map_err(|_| anyhow!("豆包返回了无法解析的结果"))?;
-                        let utts = v["result"]["utterances"].as_array().cloned().unwrap_or_default();
-                        return Ok(utts.iter().filter_map(|u| {
-                            let text = u["text"].as_str()?.trim().to_string();
-                            if text.is_empty() { return None; }
-                            let words: Vec<WordTiming> = u["words"].as_array().into_iter().flatten().filter_map(|w| {
-                                let wt = w["text"].as_str().unwrap_or("").trim().to_string();
-                                if wt.is_empty() { return None; }
-                                let ws = offset + w["start_time"].as_f64()? / 1000.0;
-                                let we = offset + w["end_time"].as_f64().unwrap_or(0.0) / 1000.0;
-                                Some(WordTiming::new(ws, we.max(ws + 0.02), wt))
-                            }).collect();
-                            Some(Segment { speaker: None,
-                                start: offset + u["start_time"].as_f64().unwrap_or(0.0) / 1000.0,
-                                end: offset + u["end_time"].as_f64().unwrap_or(0.0) / 1000.0,
-                                text,
-                                words: (!words.is_empty()).then_some(words),
-                            })
-                        }).collect());
+                        return Ok(parse_doubao_utterances(&v, offset));
                     }
                 } else {
                     let v: Value = serde_json::from_str(&body).map_err(|_| anyhow!("识别服务返回了无法解析的结果"))?;
@@ -311,6 +327,105 @@ pub async fn recognize_utterance(cfg: &CloudAsr, samples: &[f32], language: &str
         }
     }
     Err(anyhow!("连接识别服务失败：{last}"))
+}
+
+/// Recognizes a single streaming PCM chunk with cancel watching.
+pub async fn recognize_single_chunk(
+    cfg: &CloudAsr,
+    key: &str,
+    samples: &[f32],
+    offset: f64,
+    language: &str,
+    ctx: &crate::asr::AsrContext,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<Segment>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("已取消"));
+    }
+    let len = (samples.len() as f64 / RATE as f64).max(0.05);
+    let watch = async {
+        while !cancel.load(Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+    };
+    tokio::select! {
+        r = recognize_chunk(cfg, key, wav_bytes(samples, RATE), Some(samples), offset, len, language, ctx) => r,
+        _ = watch => Err(anyhow!("已取消")),
+    }
+}
+
+/// Fast-path for Doubao Flash ASR: asks Volcengine to fetch a direct domestic audio URL directly (zero client upload/download).
+pub async fn try_transcribe_doubao_url(
+    cfg: &CloudAsr,
+    audio_url: &str,
+    ctx: &crate::asr::AsrContext,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<Segment>> {
+    if cfg.protocol != "doubao" {
+        return Err(anyhow!("仅豆包语音支持直链转写"));
+    }
+    let key = resolve_api_key(cfg).unwrap_or_default();
+    if cfg.needs_key.unwrap_or(true) && key.is_empty() {
+        return Err(anyhow!("请先在设置里填写这个识别服务的 API Key"));
+    }
+    let base = cfg.base_url.trim().trim_end_matches('/');
+    let mut body = json!({
+        "user": { "uid": "subcast" },
+        "audio": { "url": audio_url },
+        "request": {
+            "model_name": if cfg.model.is_empty() { "bigmodel" } else { cfg.model.as_str() },
+            "enable_itn": true,
+            "enable_punc": true,
+            "show_utterances": true
+        }
+    });
+    if !ctx.doubao.is_empty() {
+        body["request"]["corpus"] = json!({ "context": ctx.doubao });
+    }
+    let watch = async {
+        while !cancel.load(Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+    };
+    let send_fut = client()
+        .post(format!("{base}/auc/bigmodel/recognize/flash"))
+        .header("X-Api-Key", key)
+        .header("X-Api-Resource-Id", "volc.bigasr.auc_turbo")
+        .header("X-Api-Request-Id", uuid::Uuid::new_v4().to_string())
+        .header("X-Api-Sequence", "-1")
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(180))
+        .send();
+    let res = tokio::select! {
+        r = send_fut => r.map_err(|e| anyhow!("豆包直链请求失败：{e}"))?,
+        _ = watch => return Err(anyhow!("已取消")),
+    };
+    let status = res.status();
+    let code = res
+        .headers()
+        .get("X-Api-Status-Code")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let msg = res
+        .headers()
+        .get("X-Api-Message")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let text = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let detail: String = text.chars().take(200).collect();
+        return Err(anyhow!("豆包直链识别失败（{status}）：{detail}"));
+    }
+    if code == "20000003" {
+        return Ok(vec![]);
+    }
+    if !code.is_empty() && code != "20000000" {
+        return Err(anyhow!("豆包直链识别失败（{code}）：{msg}"));
+    }
+    let v: Value = serde_json::from_str(&text).map_err(|_| anyhow!("豆包返回了无法解析的结果"))?;
+    Ok(parse_doubao_utterances(&v, 0.0))
 }
 
 /// Recognises 16 kHz mono samples in silence-aligned chunks, a few at a time, reporting progress 0–1
@@ -517,5 +632,50 @@ mod asr_request_tests {
         assert_eq!(text, "Hello world.");
         assert!(body.contains("filename=\"input.wav\""));
         assert!(body.contains("RIFF"));
+    }
+
+    #[tokio::test]
+    async fn doubao_url_fast_path_sends_url_and_parses_utterances() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", server.server_addr());
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut request = server.recv_timeout(std::time::Duration::from_secs(15)).unwrap().expect("request");
+            assert_eq!(request.url(), "/auc/bigmodel/recognize/flash");
+            let mut body = Vec::new();
+            request.as_reader().read_to_end(&mut body).unwrap();
+            let body = String::from_utf8_lossy(&body).into_owned();
+            let resp = r#"{"result":{"utterances":[{"text":"你好世界","start_time":100,"end_time":1500,"words":[{"text":"你好","start_time":100,"end_time":800},{"text":"世界","start_time":800,"end_time":1500}]}]}}"#;
+            let response = tiny_http::Response::from_string(resp)
+                .with_header(tiny_http::Header::from_bytes(&b"X-Api-Status-Code"[..], &b"20000000"[..]).unwrap());
+            request.respond(response).unwrap();
+            tx.send(body).unwrap();
+        });
+        let cfg = CloudAsr {
+            id: "doubao".to_string(),
+            protocol: "doubao".to_string(),
+            base_url,
+            model: "bigmodel".to_string(),
+            chunk_secs: Some(180.0),
+            needs_key: Some(false),
+        };
+        let segs = try_transcribe_doubao_url(
+            &cfg,
+            "https://media.xyzcdn.net/ep1.m4a",
+            &crate::asr::AsrContext::default(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+        let body = rx.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
+        worker.join().unwrap();
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["audio"]["url"], "https://media.xyzcdn.net/ep1.m4a");
+        assert!(parsed["audio"].get("data").is_none());
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].text, "你好世界");
+        assert!((segs[0].start - 0.1).abs() < 1e-6);
+        assert!((segs[0].end - 1.5).abs() < 1e-6);
+        assert_eq!(segs[0].words.as_ref().unwrap().len(), 2);
     }
 }

@@ -5,11 +5,14 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { toFileUrl } from "../utils/desktopFiles";
+import { safeDisposeAudioPlayer } from "../utils/safeAudioDispose";
 import { sipButtonTransition, sipIconPressStyle, sipPressStyle } from "../utils/motion";
 import { SIP_ACCENT } from "../utils/tokens";
 import { AudioPlayer, cleanup, effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
+import { stopGlobalEpisode } from "../store/globalAudio";
+import { sipTts } from "../utils/ttsController";
 import { notify } from "../store/appStore";
 import type { BookAudioState } from "../types";
 import { SIP_BACKDROP } from "../utils/tokens";
@@ -29,9 +32,8 @@ import {
   Trash2,
   X,
 } from "./Icons";
+import { clampAudioPlayerRate, normalizeRate, RateMenu } from "./PlaybackControls";
 import { SipButton } from "./SipButton";
-
-const RATES = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0] as const;
 
 function formatAudioClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -76,13 +78,9 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
 
   function disposePlayer() {
     if (player) {
-      try {
-        player.pause();
-        player.dispose();
-      } catch {
-        // Ignore teardown error
-      }
+      const old = player;
       player = null;
+      safeDisposeAudioPlayer(old);
     }
     loadedSrc = "";
     playing.set(false);
@@ -111,7 +109,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
     const src = toFileUrl(st.audioPath);
     if (player && loadedSrc === src) return player;
     disposePlayer();
-    const p = new AudioPlayer(src, { rate: rate() });
+    const p = new AudioPlayer(src, { rate: clampAudioPlayerRate(rate()) });
     player = p;
     loadedSrc = src;
     p.on("load", (info) => {
@@ -152,6 +150,8 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
       playing.set(false);
     } else {
       try {
+        sipTts.stop();
+        stopGlobalEpisode();
         await p.play();
         playing.set(true);
       } catch (e) {
@@ -183,19 +183,13 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
     notify(`已同步音频至当前阅读位置（${formatAudioClock(target)}）`);
   }
 
-  function cycleRate() {
-    const cur = props.smilAvailable() ? props.smilRate() : rate();
-    const idx = RATES.findIndex((r) => Math.abs(r - cur) < 0.05);
-    const next = RATES[(idx + 1) % RATES.length];
-    if (props.smilAvailable()) {
-      props.onSmilCommand({ type: "mediaOverlaySetRate", rate: next });
-    } else {
-      rate.set(next);
-      if (player) {
-        try {
-          player.rate = next;
-        } catch {}
-      }
+  function setLocalRate(next: number) {
+    const normalized = normalizeRate(next);
+    rate.set(normalized);
+    if (player) {
+      try {
+        player.rate = clampAudioPlayerRate(normalized);
+      } catch {}
     }
   }
 
@@ -276,12 +270,16 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
               </View>
 
               <View
-                onPress={() =>
+                onPress={() => {
+                  if (!props.smilPlaying()) {
+                    sipTts.stop();
+                    stopGlobalEpisode();
+                  }
                   props.onSmilCommand({
                     type: props.smilPlaying() ? "mediaOverlayPause" : "mediaOverlayStart",
                     rate: props.smilRate(),
-                  })
-                }
+                  });
+                }}
                 role="button"
                 activeStyle={sipPressStyle(false, 0.96)}
                 style={{ cursor: "pointer", ...sipButtonTransition() }}
@@ -307,17 +305,12 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                 <Ico icon={ChevronRight} size={14} class="text-foreground" />
               </View>
 
-              <View
-                onPress={cycleRate}
-                role="button"
-                activeStyle={sipPressStyle(false, 0.95)}
-                style={{ cursor: "pointer", ...sipButtonTransition() }}
-                class="h-8 px-2.5 rounded-lg border border-border bg-card hover:bg-accent items-center justify-center"
-              >
-                <Text class="text-[12px] font-medium text-foreground">
-                  {props.smilRate().toFixed(2).replace(/\.00$/, "")}x
-                </Text>
-              </View>
+              <RateMenu
+                testID="book-smil-rate"
+                above
+                rate={props.smilRate}
+                change={(r) => props.onSmilCommand({ type: "mediaOverlaySetRate", rate: normalizeRate(r) })}
+              />
             </View>
 
             <View class="flex-row items-center gap-2 flex-1 justify-end min-w-0">
@@ -434,17 +427,13 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                   <Ico icon={SkipForward} size={13} class="text-foreground" />
                 </View>
 
-                <View
-                  onPress={cycleRate}
-                  role="button"
-                  activeStyle={sipPressStyle(false, 0.95)}
-                  style={{ cursor: "pointer", ...sipButtonTransition() }}
-                  class="h-8 px-2 rounded-lg border border-border bg-card hover:bg-accent items-center justify-center"
-                >
-                  <Text class="text-[11.5px] font-medium text-foreground">
-                    {rate().toFixed(2).replace(/\.00$/, "")}x
-                  </Text>
-                </View>
+                <RateMenu
+                  testID="book-audio-rate"
+                  above
+                  rate={rate}
+                  change={setLocalRate}
+                  capHint={() => (rate() > 2 ? "当前音频内核最高 2.0×" : null)}
+                />
 
                 <Text class="text-[11.5px] font-medium text-[#6E6A63] dark:text-muted-foreground pl-1">
                   {formatAudioClock(position())} / {formatAudioClock(duration())}

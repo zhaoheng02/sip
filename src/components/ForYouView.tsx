@@ -5,7 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
-import { computed, effect, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { createBriefingSession } from "../store/briefingSession";
 import {
   activeArticle,
@@ -32,13 +32,16 @@ import {
   RefreshCw,
   Sun,
 } from "./Icons";
-import { ArticleReader } from "./ArticleReader";
+import { ArticleReader, type ArticleKeys } from "./ArticleReader";
 import { DailyBriefingPanel, type BriefingOpenTarget } from "./DailyBriefingPanel";
 import { PreviewDrawer } from "./PreviewDrawer";
 import { SipButton } from "./SipButton";
 import { SipTooltip } from "./SipTooltip";
 
-export function ForYouView() {
+export function ForYouView(props: {
+  registerKeys?: (keys: ArticleKeys) => () => void;
+  registerStep?: (step: (delta: -1 | 1) => void) => () => void;
+} = {}) {
   const session = createBriefingSession();
   const { issue: briefing, loading: briefingLoading, load: loadBriefing } = session;
   const readingTarget = activeForYouReadingTarget;
@@ -124,6 +127,8 @@ export function ForYouView() {
       void openBriefingTargetInPlace(next);
     }
   }
+
+  if (props.registerStep) cleanup(props.registerStep(stepBriefingReader));
 
   return (
     <If
@@ -232,7 +237,7 @@ export function ForYouView() {
             </View>
 
             <View class="flex-1 min-h-0">
-              <ArticleReader hideSidebarToggle />
+              <ArticleReader hideSidebarToggle registerKeys={props.registerKeys} />
             </View>
           </View>
         }

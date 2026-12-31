@@ -1130,7 +1130,7 @@ export function prepareSocialArticleView(
 export function inferSocialAuthPlatform(
   err: unknown,
   hintUrl?: string | null,
-): "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit" | null {
+): "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "reddit" | null {
   const msg = String(err ?? "").toLowerCase();
   if (
     msg.includes("账号本身不可用") ||
@@ -1158,15 +1158,6 @@ export function inferSocialAuthPlatform(
     msg.includes("过期") ||
     msg.includes("失败");
   if (!hasFailSignal) return null;
-
-  if (
-    msg.includes("微信公众平台") ||
-    msg.includes("mp.weixin.qq.com") ||
-    hint.includes("mp.weixin.qq.com") ||
-    hint.startsWith("wechat-mp://")
-  ) {
-    return "wechat";
-  }
 
   if (
     msg.includes("小红书") ||

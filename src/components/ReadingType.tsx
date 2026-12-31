@@ -1,6 +1,6 @@
 /**
  * [INPUT]: FontChipStrip/EnglishFontChipStrip/EnglishSizeOffsetControl、SIP_THEMES、appStore 明暗与主题动作、宿主传入的排版值、双语排印偏好和更新函数。
- * [OUTPUT]: ReadingType 提供明暗与五套界面主题快捷切换、内置与本机中英字体及英文字号偏移选择、六项基础排版控制以及可选的「双语排印」（顺序与 4 套译文样式）。
+ * [OUTPUT]: ReadingType 提供明暗与四套界面主题快捷切换、内置与本机中英字体及英文字号偏移选择、六项基础排版控制以及可选的「双语排印」（顺序与 4 套译文样式）。
  * [POS]: 文章与书摘共用 Popup 内的排版面板。各自负责保存和恢复设置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -264,7 +264,7 @@ export function ReadingType(p: {
         <SipSegmentedControl<"default" | "paper" | "mist">
           size="xs"
           options={[
-            { id: "default", label: "纯白" },
+            { id: "default", label: "随主题" },
             { id: "paper", label: "暖纸" },
             { id: "mist", label: "浅灰" },
           ]}

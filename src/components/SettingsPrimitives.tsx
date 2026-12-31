@@ -1,10 +1,11 @@
 /**
- * [INPUT]: depends on nsh primitives (Text, View), Input from "nsh/base", Icons (Check), SipButton
+ * [INPUT]: openUrl 打开官方密钥入口。depends on nsh primitives (Text, View), Input from "nsh/base", Icons (Check), SipButton
  * [OUTPUT]: exports SettingsSegmentedTabs, SettingsSwitchRow, SettingsSecretField, and splitModelId helper for consistent, zero-jitter settings UI
  * [POS]: Shared presentation primitives across all SettingsView panels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { signal, Text, View } from "nsh";
+import { t } from "../utils/i18n";
+import { openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import {
   SIP_SPRING_PILL,
@@ -147,6 +148,7 @@ export function SettingsSecretField(props: {
   value: () => string;
   onChange: (value: string) => void;
   placeholder: () => string;
+  keyUrl?: () => string | undefined;
   savedHint?: string;
 }) {
   const showSavedMask = () => props.hasSavedKey() && !props.editing();
@@ -158,6 +160,10 @@ export function SettingsSecretField(props: {
           <Text class="text-[11px] font-medium text-muted-foreground">
             {props.label}
           </Text>
+          <If when={Boolean(props.keyUrl?.())}>
+            <SipButton label={t("speech.getKey")} size="xs" variant="ghost"
+              onPress={() => { const url = props.keyUrl?.(); if (url) void openUrl(url); }} />
+          </If>
           <If when={props.hasSavedKey() && props.editing()}>
             <Text class="text-[11px] text-muted-foreground">留空保存将保留原密钥</Text>
           </If>
@@ -170,6 +176,7 @@ export function SettingsSecretField(props: {
           <View class="flex-row items-center gap-2">
             <View class="flex-1 rounded-lg border border-border bg-card px-3 py-2">
               <Input
+                testID={props.testID ? `${props.testID}-input` : undefined}
                 value={props.value()}
                 masked
                 placeholder={props.placeholder()}

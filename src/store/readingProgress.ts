@@ -1,37 +1,50 @@
 /**
- * [INPUT]: NSH Storage 提供设备上的阅读显示偏好。appStore 提供失败通知。
- * [OUTPUT]: readingProgressMode 供各阅读器订阅。setReadingProgressMode 立即切换，依次保存。
- * [POS]: 设置页是唯一写入口。该偏好不读写文档位置与已读状态。
+ * [INPUT]: NSH 提供平台、减少动态效果和本机存储。appStore 提供失败通知。
+ * [OUTPUT]: 提供阅读进度显示偏好。Mac 与 Windows 正文和试读共用滚轮速度与平滑开关。
+ * [POS]: 设置页立即更新偏好。各项独立顺序写入，失败时回退到已保存值。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { signal, Storage } from "nsh";
+import { computed, platform, reduceMotion, signal, Storage } from "nsh";
 import { t } from "../utils/i18n";
+import { articleWheelSettings, type ArticleWheelSpeed } from "../utils/scrollFollowIntent";
 import { notify } from "./appStore";
 
-export type ReadingProgressMode = "footer" | "scroll" | "hidden";
-const key = "sip.reading.progress";
-const mode = signal<ReadingProgressMode>("footer");
-export const readingProgressMode = () => mode();
+function preference<T extends string>(key: string, choices: readonly T[], error: "readingProgress.saveError" | "articleWheel.saveError", enabled = true) {
+  let saved = choices[0];
+  const current = signal<T>(saved);
+  let revision = 0;
+  let writing = enabled ? Storage.getItem(key).then(raw => {
+    saved = choices.find(value => value === raw) ?? choices[0];
+    if (!revision) current.set(saved);
+  }).catch(() => {}) : Promise.resolve();
 
-let revision = 0;
-let saved: ReadingProgressMode = "footer";
-let writing = Storage.getItem(key).then(raw => {
-  if (raw === "scroll" || raw === "hidden") saved = raw;
-  if (!revision) mode.set(saved);
-}).catch(() => {});
-
-export function setReadingProgressMode(next: ReadingProgressMode) {
-  const id = ++revision;
-  mode.set(next);
-  writing = writing.then(async () => {
-    try {
-      await Storage.setItem(key, next);
-      saved = next;
-    } catch {
-      if (id !== revision) return;
-      mode.set(saved);
-      notify(t("readingProgress.saveError"), "error");
-    }
-  });
-  return writing;
+  function set(next: T) {
+    const id = ++revision;
+    current.set(next);
+    writing = writing.then(async () => {
+      try {
+        await Storage.setItem(key, next);
+        saved = next;
+      } catch {
+        if (id !== revision) return;
+        current.set(saved);
+        notify(t(error), "error");
+      }
+    });
+    return writing;
+  }
+  return { read: () => current(), set };
 }
+
+export type ReadingProgressMode = "footer" | "scroll" | "hidden";
+const progress = preference<ReadingProgressMode>("sip.reading.progress", ["footer", "scroll", "hidden"], "readingProgress.saveError");
+export const readingProgressMode = progress.read;
+export const setReadingProgressMode = progress.set;
+
+const mac = platform.os === "macos";
+const desktopWheel = mac || platform.os === "windows";
+export const wheelSpeed = preference<ArticleWheelSpeed>("sip.reading.wheelSpeed", ["normal", "slow", "fast"], "articleWheel.saveError", desktopWheel);
+export const wheelMotion = preference("sip.reading.wheelMotion", ["smooth", "direct"] as const, "articleWheel.saveError", desktopWheel);
+export const articleWheel = computed(() =>
+  articleWheelSettings(platform.os, wheelSpeed.read(), wheelMotion.read() === "smooth" && !reduceMotion()),
+);

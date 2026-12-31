@@ -1,6 +1,6 @@
 /**
  * [INPUT]: ReleaseNotice 窗口、nsh/test、四语词典、i18n 和 whatsNew 版本决策。
- * [OUTPUT]: 核对四语说明条数、词典顺序、版本范围和卡片操作。覆盖静默首装、更新去重、同版增量与离线安装。
+ * [OUTPUT]: 分离 0.5.10 离线语音说明。核对 0.5.9 候选与离线说明一致。核对四语说明条数、词典顺序、版本范围和卡片操作。覆盖静默首装、更新去重、同版增量与离线安装。
  * [POS]: 验证关于页和更新卡片各自的说明范围。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -253,6 +253,37 @@ test("0.5.5 的公开说明、离线卡片和关于页共用五条四语文案",
       expect(update.payload?.notes).toEqual(notes);
       expect(buildCurrentVersionNotice(current).notes).toEqual(notes);
       expect(entry.notes).toEqual(notes);
+    }
+  } finally {
+    applySipUiLanguage(previous);
+  }
+});
+
+test("0.5.10 才显示两款离线模型，四语说明与候选包一致", () => {
+  const previous = currentUiLanguage();
+  try {
+    for (const [lang, dict] of [["zh-CN", zhCN], ["en", en], ["zh-TW", zhTW], ["ja", ja]] as const) {
+      applySipUiLanguage(lang);
+      const current = changelogThrough("0.5.10")[0].notes;
+      expect(current).toEqual(Object.values(dict.release0510));
+      expect(current.join("").includes("Pokka Mini")).toBe(true);
+      expect(current.join("").includes("NeuTTS Mini 1")).toBe(true);
+      expect(changelogThrough("0.5.9")[0].notes.join("").includes("Pokka")).toBe(false);
+    }
+  } finally { applySipUiLanguage(previous); }
+});
+
+test("0.5.9 的五条更新说明与候选包逐项一致，不拼接其他翻译键", () => {
+  const previous = currentUiLanguage();
+  const entry = changelogThrough("0.5.9")[0];
+  expect(entry.ver).toBe("v0.5.9");
+  try {
+    for (const [lang, dict] of [["zh-CN", zhCN], ["en", en], ["zh-TW", zhTW], ["ja", ja]] as const) {
+      applySipUiLanguage(lang);
+      const notes = Object.values(dict.release059);
+      expect(notes.length).toBe(5);
+      expect(entry.notes).toEqual(notes);
+      expect(parseReleaseNotes(notes.map(line => "- " + line).join("\n"))).toEqual(notes);
     }
   } finally {
     applySipUiLanguage(previous);

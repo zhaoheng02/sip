@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on AppUpdate and PackageUpdate types from "nsh/updater"
- * [OUTPUT]: shouldAutoDownload 核对偏好与跳过记录。createUpdateProgress 合并连续下载进度。resolveWindowsRelease 比较数字版本并构造固定站点的 ZIP 下载地址。exports SIP_RELEASES_URL, BETA_UPDATE_CHANNEL, ResolvedUpdate, ClassifiedUpdateError, TransferMeter, isPrereleaseVersion, defaultBetaChannel, resolveUpdateChannel, isNotFoundError, resolveAvailableUpdate (native shell update prioritized over TSX hot-package without swallowing errors), updateVersionKey, createTransferMeter, formatUpdateBytes, formatUpdateSpeed, formatEtaSeconds, formatUpdateProgressText, formatLastChecked, classifyUpdateError, and isAbortError
+ * [OUTPUT]: shouldAutoDownload 核对偏好与跳过记录。createUpdateProgress 合并连续下载进度。resolveWindowsRelease 限定签名清单中的正式版 ZIP 和独立安装目录。exports SIP_RELEASES_URL, BETA_UPDATE_CHANNEL, ResolvedUpdate, ClassifiedUpdateError, TransferMeter, isPrereleaseVersion, defaultBetaChannel, resolveUpdateChannel, isNotFoundError, resolveAvailableUpdate (native shell update prioritized over TSX hot-package without swallowing errors), updateVersionKey, createTransferMeter, formatUpdateBytes, formatUpdateSpeed, formatEtaSeconds, formatUpdateProgressText, formatLastChecked, classifyUpdateError, and isAbortError
  * [POS]: Pure updater orchestration, channel resolution, transfer speed/ETA smoothing, and error classification helpers shared by store/updater, SettingsAboutPanel, Sidebar, and tests
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -41,23 +41,20 @@ export type ResolvedUpdate =
       size?: number | null;
     };
 
-export function resolveWindowsRelease(
-  current: string,
-  latest: { version: string; size: number }
-): ResolvedUpdate | null {
-  const installed = /^v?(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?$/.exec(current);
-  const release = /^(\d+)\.(\d+)\.(\d+)$/.exec(latest.version);
-  if (!installed || !release || !Number.isSafeInteger(latest.size) || latest.size <= 0) {
-    throw new Error("无法核实 Windows 版本信息，请稍后重试。");
+// NSH 先验签并比较外壳版本。Windows 不接收其他平台的包，也不检查 TSX 热更新。
+export async function resolveWindowsRelease(
+  checkStable: () => Promise<AppUpdate | null>,
+  directorySafe: () => Promise<boolean>,
+): Promise<ResolvedUpdate | null> {
+  const app = await checkStable();
+  if (!app) return null;
+  const { version, url, notes, shell } = app;
+  if (!/^\d+\.\d+\.\d+$/.test(version) ||
+      url !== `https://github.com/joeseesun/sip/releases/download/v${version}/Sip-${version}-windows-x86_64.zip`) {
+    throw new Error("Windows ZIP verification failed");
   }
-  const change = [1, 2, 3].map((i) => Number(release[i]) - Number(installed[i])).find((n) => n !== 0);
-  if (change === undefined ? !installed[4] : change < 0) return null;
-  const version = latest.version;
-  return {
-    kind: "app", version, shell: false, canInstall: false,
-    url: `https://github.com/joeseesun/sip/releases/download/v${version}/Sip-${version}-windows-x86_64.zip`,
-    notes: `Windows x64 · ${formatUpdateBytes(latest.size)}。下载后退出 Sip，解压到新文件夹并启动 Sip.exe。`,
-  };
+  const canInstall = app.canInstall && await directorySafe();
+  return { kind: "app", version, url, notes, shell: Boolean(shell), canInstall };
 }
 
 export interface ResolveUpdateDeps {
@@ -296,7 +293,7 @@ export function classifyUpdateError(err: unknown): ClassifiedUpdateError {
     return {
       raw,
       title: "更新包签名或完整性校验未通过",
-      hint: "为保障安全已自动丢弃该文件。请稍后重试，或前往 GitHub Releases 手动下载官方公证版本。",
+      hint: "为保障安全已自动丢弃该文件。请稍后重试，或前往 GitHub Releases 手动下载官方版本。",
       canRetry: true,
     };
   }
@@ -312,7 +309,7 @@ export function classifyUpdateError(err: unknown): ClassifiedUpdateError {
     return {
       raw,
       title: "当前安装目录无法写入",
-      hint: "请确认已将 Sip 拖入「应用程序（Applications）」文件夹后再更新，或前往 GitHub 手动覆盖安装。",
+      hint: "请把 Sip 放在有写入权限的独立文件夹中，重新打开后再检查更新。",
       canRetry: false,
     };
   }

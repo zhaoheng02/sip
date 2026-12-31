@@ -1,11 +1,12 @@
 /**
  * [INPUT]: Node 测试框架和扩展业务模块。
- * [OUTPUT]: 校验悬浮球默认值、配对、翻译、字幕、划词与页面保护。
+ * [OUTPUT]: 校验双击查词、悬停译图升级、三空格翻译与外文提示的新装与升级默认、外文选区判定、悬浮球默认值、配对、翻译、字幕、划词与页面保护。
  * [POS]: 独立执行浏览器扩展单测。文件名避开桌面 NSH 的用例发现规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseHTML } from "linkedom";
 import {
   isPrivateOrSensitiveUrl,
   normalizeBridgeUrl,
@@ -36,8 +37,9 @@ import { detectInputTargetLang, TripleSpaceDetector } from "../src/lib/inputTran
 import { matchesDomain, normalizeHost, toggleDomainInList } from "../src/lib/domainRules.ts";
 import { computeReadabilityStats, detectPdfOrArxivUrl } from "../src/lib/readability.ts";
 import { parseGoogleGtxResponse } from "../src/lib/standaloneTranslate.ts";
-import { loadSettings } from "../src/lib/storage.ts";
-import type { VocabIndexItem } from "../src/lib/types.ts";
+import { loadSettings, saveSettings } from "../src/lib/storage.ts";
+import { DEFAULT_EXT_SETTINGS, type VocabIndexItem } from "../src/lib/types.ts";
+import { isForeignSelection } from "../src/lib/selectionHint.ts";
 
 test("parsePairingCode validates loopback sip://connect URLs strictly", () => {
   const ok = parsePairingCode(
@@ -172,6 +174,158 @@ test("悬浮球仅在用户明确开启后显示，升级保留原位置和站�
     stored = { sip_ext_settings_v1: { ...old, showFloatingPill: value } };
     assert.equal((await loadSettings()).showFloatingPill, value === true);
   }
+});
+
+test("Chrome 仅接受新版悬停译图开关，保存其他偏好不意外开启", async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  let stored: Record<string, unknown> = {};
+  const local = {
+    get: async () => stored,
+    set: async (data: Record<string, unknown>) => { stored = data; },
+  };
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: { storage: { local } } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "chrome", original);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  });
+
+  assert.equal((await loadSettings()).showImageTranslateOnHover, false);
+  for (const value of [true, false]) {
+    stored = { sip_ext_settings_v1: { imageTranslateHover: value, targetLang: "ja" } };
+    assert.equal((await loadSettings()).showImageTranslateOnHover, false);
+    await saveSettings({ showFloatingPill: true });
+    assert.equal((await loadSettings()).showImageTranslateOnHover, false);
+    assert.equal((await loadSettings()).targetLang, "ja");
+  }
+  stored = { sip_ext_settings_v1: { showImageTranslateOnHover: "true" } };
+  assert.equal((await loadSettings()).showImageTranslateOnHover, false);
+  await saveSettings({ showImageTranslateOnHover: true });
+  await saveSettings({ showFloatingPill: false });
+  assert.equal((await loadSettings()).showImageTranslateOnHover, true);
+  await saveSettings({ showImageTranslateOnHover: false });
+  assert.equal((await loadSettings()).showImageTranslateOnHover, false);
+});
+
+test("三空格翻译新装默认关闭，旧版偏好沿用开启", async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  let stored: Record<string, unknown> = {};
+  const local = {
+    get: async () => stored,
+    set: async (data: Record<string, unknown>) => { stored = data; },
+  };
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: { storage: { local } } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "chrome", original);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  });
+
+  assert.equal(DEFAULT_EXT_SETTINGS.inputTranslateEnabled, false);
+  assert.equal((await loadSettings()).inputTranslateEnabled, false);
+  await saveSettings({ targetLang: "en" });
+  assert.equal((await loadSettings()).inputTranslateEnabled, false);
+
+  stored = { sip_ext_settings_v1: { targetLang: "ja" } };
+  assert.equal((await loadSettings()).inputTranslateEnabled, true);
+  stored = { sip_ext_settings_v1: { inputTranslateEnabled: true } };
+  assert.equal((await loadSettings()).inputTranslateEnabled, true);
+  await saveSettings({ inputTranslateEnabled: false });
+  assert.equal((await loadSettings()).inputTranslateEnabled, false);
+  stored = { sip_ext_settings_v1: { inputTranslateEnabled: "true" } };
+  assert.equal((await loadSettings()).inputTranslateEnabled, false);
+});
+
+test("首次选中外文的提示只给新装用户，看过后保持", async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  let stored: Record<string, unknown> = {};
+  const local = {
+    get: async () => stored,
+    set: async (data: Record<string, unknown>) => { stored = data; },
+  };
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: { storage: { local } } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "chrome", original);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  });
+
+  assert.equal(DEFAULT_EXT_SETTINGS.selectionHintSeen, false);
+  assert.equal((await loadSettings()).selectionHintSeen, false);
+  await saveSettings({ targetLang: "en" });
+  assert.equal((await loadSettings()).selectionHintSeen, false, "新装用户改别的偏好不算看过");
+  await saveSettings({ selectionHintSeen: true });
+  assert.equal((await loadSettings()).selectionHintSeen, true);
+
+  stored = { sip_ext_settings_v1: { targetLang: "zh-CN" } };
+  assert.equal((await loadSettings()).selectionHintSeen, true, "旧版偏好视为已熟悉用法");
+});
+
+test("外文选区判定随目标语言切换", () => {
+  assert.equal(isForeignSelection("The quick brown fox", "zh-CN"), true);
+  assert.equal(isForeignSelection("serendipity", "zh-CN"), true);
+  assert.equal(isForeignSelection("一段中文里夹着 AI 两个字母", "zh-CN"), false);
+  assert.equal(isForeignSelection("Hi", "zh-CN"), false);
+  assert.equal(isForeignSelection("   ", "zh-CN"), false);
+  assert.equal(isForeignSelection("x".repeat(4001), "zh-CN"), false);
+  assert.equal(isForeignSelection("这是一段中文", "en"), true);
+  assert.equal(isForeignSelection("The quick brown fox", "en"), false);
+});
+
+test("划词操作条默认关闭，并规范未知取值", async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  let stored: Record<string, unknown> = {};
+  const local = { get: async () => stored };
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: { storage: { local } } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "chrome", original);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  });
+  assert.equal((await loadSettings()).selectionActionMode, "off");
+  assert.equal((await loadSettings()).doubleClickWordTranslate, true);
+  stored = { sip_ext_settings_v1: { doubleClickWordTranslate: false } };
+  assert.equal((await loadSettings()).doubleClickWordTranslate, false);
+  for (const [raw, expected] of [
+    ["toolbar", "toolbar"],
+    ["instant", "instant"],
+    ["off", "off"],
+    ["invalid", "off"],
+    [true, "off"],
+    [null, "off"],
+  ] as const) {
+    stored = { sip_ext_settings_v1: { selectionActionMode: raw } };
+    assert.equal((await loadSettings()).selectionActionMode, expected);
+    assert.equal((await loadSettings()).doubleClickWordTranslate, true);
+  }
+});
+
+test("aiScenarios 与 tripleKeyMap 默认值避开乔木剪藏并安全规范化", async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  let stored: Record<string, unknown> = {};
+  const local = { get: async () => stored };
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: { storage: { local } } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "chrome", original);
+    else Reflect.deleteProperty(globalThis, "chrome");
+  });
+  const defaults = await loadSettings();
+  assert.deepEqual(defaults.tripleKeyMap, { bilingual: "t", companion: "b", clip: "s", vocab: "h" });
+  assert.deepEqual(defaults.aiScenarios, {});
+  assert.equal(defaults.asrDefault, "local:auto");
+
+  stored = {
+    sip_ext_settings_v1: {
+      aiScenarios: {
+        ask: { providerId: "  deepseek  ", model: " deepseek-flash " },
+        invalidScenario: { providerId: "evil" },
+        translate: { providerId: "__free__" },
+      },
+      asrDefault: "cloud:asr_123",
+    },
+  };
+  const loaded = await loadSettings();
+  assert.deepEqual(loaded.aiScenarios, {
+    ask: { providerId: "deepseek", model: "deepseek-flash" },
+    translate: { providerId: "__free__" },
+  });
+  assert.equal(loaded.asrDefault, "cloud:asr_123");
 });
 
 test("domainRules normalizes, matches subdomains, and toggles cleanly", () => {
@@ -368,8 +522,9 @@ test("prioritizeViewportBlocks orders visible blocks first then offscreen by dis
 test("fastTextHash and hasRecycledSourceChanged detect SPA node recycling", () => {
   const h1 = fastTextHash("Hello   world\nfrom Sip");
   const h2 = fastTextHash("Hello world from Sip");
-  assert.equal(h1, h2);
-  assert.equal(hasRecycledSourceChanged(h1, "Hello   world\tfrom Sip"), false);
+  assert.notEqual(h1, h2);
+  assert.equal(hasRecycledSourceChanged(h1, "Hello   world\tfrom Sip"), true);
+  assert.equal(hasRecycledSourceChanged(h2, "Hello   world\tfrom Sip"), false);
   assert.equal(hasRecycledSourceChanged(h1, "Recycled different paragraph"), true);
   assert.equal(hasRecycledSourceChanged(undefined, "Anything"), false);
 });
@@ -381,7 +536,6 @@ test("isCodeOrFormElement and extractCleanSourceText protect code/forms and stri
     matchesSelector?: boolean;
     hasProtectedChild?: boolean;
     text?: string;
-    cleanText?: string;
   }) => {
     const el = {
       tagName: opts.tag,
@@ -389,10 +543,6 @@ test("isCodeOrFormElement and extractCleanSourceText protect code/forms and stri
       getAttribute: (name: string) => opts.attrs?.[name] ?? null,
       matches: () => Boolean(opts.matchesSelector),
       querySelector: () => (opts.hasProtectedChild ? {} : null),
-      cloneNode: () => ({
-        textContent: opts.cleanText ?? opts.text ?? "",
-        querySelectorAll: () => [],
-      }),
     };
     return el as unknown as Element;
   };
@@ -413,16 +563,10 @@ test("isCodeOrFormElement and extractCleanSourceText protect code/forms and stri
   assert.equal(isCodeOrFormElement(makeMockEl({ tag: "P", hasProtectedChild: true })), true);
   assert.equal(isCodeOrFormElement(makeMockEl({ tag: "P" })), false);
 
-  let removedCount = 0;
-  const richClone = {
-    textContent: "Original English text.",
-    querySelectorAll: () => [{ remove: () => { removedCount += 1; } }, { remove: () => { removedCount += 1; } }],
-  };
-  const richEl = {
-    cloneNode: () => richClone,
-  } as unknown as Element;
+  const { document } = parseHTML('<p>Original <span class="sip-ext-gloss">注解</span>English text.<span class="sip-ext-tr">译文</span></p>');
+  const richEl = document.querySelector("p")!;
   assert.equal(extractCleanSourceText(richEl), "Original English text.");
-  assert.equal(removedCount, 2);
+  assert.equal(richEl.children.length, 2);
 });
 
 test("isPrivateOrSensitiveUrl blocks local, private, file, and webmail hosts", () => {

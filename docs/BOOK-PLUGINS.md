@@ -1,6 +1,16 @@
 # Sip 外部书库插件与 OPDS 1.2 接入指南
 
-Sip 本身不内置、不托管、不中转任何第三方书库程序或内容源。本文档介绍两种**完全中立、由用户自主决定安装**的扩展方式：
+提交公版书库搜索时，Sip 默认查询古腾堡和 Fireside Folio。目录和文件由原站提供。可在「书库与插件」停用或移除 Fireside Folio，已下载的书仍在本机。请按所在地的许可范围使用作品。
+
+输入中文时，Sip 先从本机别名和简繁字表选择各站的检索词。已启用的书库会收到检索词。只有点击「AI 补搜原名」才会将关键词发给伴读模型。补搜只追加候选。模型不挑版本，也不下载书。
+
+同一古腾堡书号的镜像只列一次。同名、同作者、同语言的版本折叠在一起。点版本数可查看来源、语种和格式。选中某一版下载失败后，可重试或手动换版。
+
+从「添加公共书库」可一键添加英文 Wikisource、Unglue.it、textos.info、Wolne Lektury 和 The Anarchist Library。无搜索接口时只筛选已取回的目录页。Unglue.it 采用 EPUB 子目录。
+
+命令行用 `sip books search 傲慢与偏见 --source public`。MCP 用 `sip_discover_web`，指定 `platform=books` 和 `book_source=public`。这两个入口只联搜古腾堡和已启用的匿名 Fireside。用返回的 `editions` 中的 `source` 和 `id` 指定下载版本。私有 OPDS 账号不参与。
+
+还可自行扩展以下两类书源。
 
 1. **OPDS 1.2 标准书库**：无需写代码，直接添加任意公开公版书库或 NAS/Docker 自建书库。
 2. **外部命令行插件（`sip-book-plugin/v1`）**：只需一份几十行的 JSON 清单，即可把任意支持 JSON 输出的命令行书库工具接入「发现好书」。
@@ -9,20 +19,21 @@ Sip 本身不内置、不托管、不中转任何第三方书库程序或内容�
 
 ## 一、OPDS 1.2 书库（推荐日常读者）
 
-OPDS 1.2 是电子书阅读器通用的开放目录标准（Atom XML）。打开 Sip 的 **「发现好书」→「外部书库与插件」→「OPDS 1.2 书库」** 即可添加。
+OPDS 1.2 是电子书阅读器通用的开放目录标准（Atom XML）。打开 Sip 的 **「发现好书」→「书库与插件」→「OPDS 1.2 书库」** 即可添加。
 
 ### 常见公开与自建书库
 
 | 名称 | 示例地址 | 认证与配置说明 |
 | --- | --- | --- |
-| **Project Gutenberg（公版书库）** | `https://www.gutenberg.org/ebooks/search.opds/` | 免费免登录，保存后即可在「发现好书」检索与下载 EPUB |
-| **Standard Ebooks（精排公版）** | `https://standardebooks.org/feeds/opds` | 需赞助会员邮箱作为用户名，密码留空 |
+| **Project Gutenberg（公版书库）** | `https://www.gutenberg.org/ebooks/search.opds/` | 已内置，无需重复添加 |
+| **Fireside Folio** | `https://firesidefolio.com/opds/catalog` | 默认启用，可移除后再添加 |
+| **Standard Ebooks（精排公版）** | `https://standardebooks.org/feeds/opds` | 按官方要求填写会员邮箱。Sip 使用自己的客户端标识 |
 | **Calibre 内容服务器（本机）** | `http://127.0.0.1:8080/opds` | 在 Calibre 桌面端点击「连接/共享 → 启动内容服务器」 |
 | **Calibre-Web（NAS / Docker）** | `http://127.0.0.1:8083/opds` | 将 `127.0.0.1` 替换为 NAS 局域网 IP；若开启鉴权需填账号密码 |
 | **Kavita（NAS 书库）** | `http://127.0.0.1:5000/api/opds/YOUR_API_KEY` | 在 Kavita 账号设置页复制专属 OPDS 订阅地址 |
 | **Komga（NAS 书库）** | `http://127.0.0.1:25600/opds/v1.2/catalog` | 填写 Komga 登录邮箱与密码 |
 
-> 提示：OPDS 根目录通常是「导航目录」（返回多个子分类），测试时只要返回 HTTP 200 且包含有效 Atom XML 或 OpenSearch 搜索描述即视为连通。
+> 提示：OPDS 根目录通常是「导航目录」（返回多个子分类），测试时只要返回 HTTP 200 且包含有效 Atom 目录即视为连通。
 
 ---
 
@@ -74,7 +85,8 @@ OPDS 1.2 是电子书阅读器通用的开放目录标准（Atom XML）。打开
 ### `runtime`
 
 - `binaryName`：可执行文件名（不允许包含 `/`、`\` 或 `..`）。
-- `detectInPath`：为 `true` 时，预检阶段会先检查本机 `PATH` 是否已安装该命令并允许直接复用。
+- `detectInPath`：为 `true` 时，预检阶段会先检查本机是否已安装该命令并允许直接复用。macOS 从访达或 Dock 启动的应用只继承系统 `PATH`，因此 Sip 在 `PATH` 之后还会查找 `~/.local/bin`、`~/bin`、`~/.cargo/bin`、`~/go/bin`、`/opt/homebrew/bin` 和 `/usr/local/bin`。在 macOS / Unix 上执行插件时，子进程 `PATH` 也会补齐这些目录以及插件程序所在目录，以便使用 `#!/usr/bin/env` 的脚本类插件正常运行。
+- 用命令行或 MCP 安装、停用插件后，「发现好书」下一次检索即会读取新的插件列表，无需重启。
 - `githubRelease`（可选）：
   - `repo`：`owner/repo` 格式。
   - `tag`：`"latest"` 或指定 tag。
@@ -153,7 +165,7 @@ Sip 直接以参数数组启动子进程，**不经过 shell 解释**，杜绝�
 sip://install-book-plugin?manifest=https%3A%2F%2Fraw.githubusercontent.com%2F<user>%2F<repo>%2Fmain%2F<name>.sip-book-plugin.json
 ```
 
-3. 用户复制该链接后打开 Sip 的「发现好书」，顶部横幅会自动检测并提示「预检安装」，或粘贴到「外部书库与插件」输入框中预检。
+3. 用户复制该链接后打开 Sip 的「发现好书」，顶部横幅会自动检测并提示「预检安装」，或粘贴到「书库与插件」输入框中预检。
 
 ---
 

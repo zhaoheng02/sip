@@ -1,0 +1,235 @@
+{
+  "schemaVersion": 2,
+  "registryId": "sip-official-community",
+  "name": "Sip 官方参考与社区插件目录",
+  "description": "只索引公开、合法、可审计的 sip-plugin/v2 插件元数据与固定版本校验和；不托管第三方代码，责任由各插件作者与使用者自行承担。",
+  "homepage": "https://github.com/joeseesun/sip",
+  "policyUrl": "https://github.com/joeseesun/sip/blob/main/plugins-marketplace/registry/CONTENT_POLICY.md",
+  "updatedAt": "2026-12-30T00:00:00Z",
+  "plugins": [
+    {
+      "id": "notion-exporter",
+      "name": "Notion 导出器",
+      "tagline": "将文章、金句与读书笔记一键写入指定 Notion 数据库。",
+      "description": "官方参考插件：通过 Notion 官方 API 将 Sip 中的文章、单条/批量划线及书籍笔记转换为结构化 Notion 页面（支持标题、来源链接、标签与分段正文）。所有凭据仅加密保存在本机，网络请求严格限制在 api.notion.com。",
+      "version": "1.1.0",
+      "author": "Sip Community",
+      "repository": "https://github.com/joeseesun/sip",
+      "homepage": "https://github.com/joeseesun/sip",
+      "license": "MIT",
+      "category": "export",
+      "runtime": "js-sandbox",
+      "capabilities": [
+        "exporter"
+      ],
+      "exportTargets": [
+        "article",
+        "highlight",
+        "highlights_batch",
+        "book_notes"
+      ],
+      "mobileCompatible": true,
+      "permissions": {
+        "domains": [
+          "api.notion.com"
+        ],
+        "localNetwork": false,
+        "fs": "none",
+        "secrets": [
+          "notionToken"
+        ],
+        "dataScopes": [
+          "article",
+          "highlight",
+          "book"
+        ]
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/joeseesun/sip/official-exporters-v1.1.0/plugins-marketplace/official-plugins/notion-exporter/manifest.json",
+      "scriptUrl": "https://raw.githubusercontent.com/joeseesun/sip/official-exporters-v1.1.0/plugins-marketplace/official-plugins/notion-exporter/main.js",
+      "localPath": "plugins-marketplace/official-plugins/notion-exporter",
+      "sha256": "3c38daac70cf743190933edd3ca5e2b481cdbab1c0fa00a26be972e6bb0e798a",
+      "updatedAt": "2026-12-30",
+      "tags": [
+        "notion",
+        "export",
+        "highlights",
+        "notes"
+      ],
+      "officialStarter": true
+    },
+    {
+      "id": "obsidian-exporter",
+      "name": "Obsidian 导出器",
+      "tagline": "将文章、划线与读书笔记以干净的 Markdown + YAML 写入你亲选的 Vault 目录。",
+      "description": "官方参考插件：无需网络请求，仅在用户通过系统选择器授权的单一文件夹内写入带 YAML Frontmatter 的 Markdown 文件，支持追加、覆盖或自动避重命名。完美配合 Obsidian、Logseq 与任意本地 Markdown 知识库。",
+      "version": "1.1.0",
+      "author": "Sip Community",
+      "repository": "https://github.com/joeseesun/sip",
+      "homepage": "https://github.com/joeseesun/sip",
+      "license": "MIT",
+      "category": "export",
+      "runtime": "js-sandbox",
+      "capabilities": [
+        "exporter"
+      ],
+      "exportTargets": [
+        "article",
+        "highlight",
+        "highlights_batch",
+        "book_notes"
+      ],
+      "mobileCompatible": false,
+      "permissions": {
+        "domains": [],
+        "localNetwork": false,
+        "fs": "user-picked-dir",
+        "secrets": [],
+        "dataScopes": [
+          "article",
+          "highlight",
+          "book"
+        ]
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/joeseesun/sip/official-exporters-v1.1.0/plugins-marketplace/official-plugins/obsidian-exporter/manifest.json",
+      "scriptUrl": "https://raw.githubusercontent.com/joeseesun/sip/official-exporters-v1.1.0/plugins-marketplace/official-plugins/obsidian-exporter/main.js",
+      "localPath": "plugins-marketplace/official-plugins/obsidian-exporter",
+      "sha256": "c431f23a3aa9567fff15d83e7a7073522af6116199de52001a4f5feae50561a4",
+      "updatedAt": "2026-12-30",
+      "tags": [
+        "obsidian",
+        "markdown",
+        "local",
+        "notes",
+        "logseq"
+      ],
+      "officialStarter": true
+    },
+    {
+      "id": "openlist-opds-catalog",
+      "name": "OpenList / OPDS 书库浏览器",
+      "tagline": "浏览自建 OpenList/AList 网盘或任意 OPDS 1.2 书库并一键导入书架。",
+      "description": "官方参考插件：统一接入自建 OpenList/AList 多网盘聚合服务或标准 OPDS 1.2 电子书目录，支持目录浏览、关键词检索与直接导入 Sip 书架阅读。兼容局域网 NAS 地址。",
+      "version": "1.0.0",
+      "author": "Sip Community",
+      "repository": "https://github.com/joeseesun/sip",
+      "homepage": "https://github.com/joeseesun/sip",
+      "license": "MIT",
+      "category": "catalog",
+      "runtime": "js-sandbox",
+      "capabilities": [
+        "catalog"
+      ],
+      "mobileCompatible": true,
+      "permissions": {
+        "domains": [
+          "*"
+        ],
+        "localNetwork": true,
+        "fs": "none",
+        "secrets": [
+          "token",
+          "password"
+        ],
+        "dataScopes": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/joeseesun/sip/231654445d5e5808f8d2adbb059f5d96535ffacd/plugins-marketplace/official-plugins/openlist-opds-catalog/manifest.json",
+      "scriptUrl": "https://raw.githubusercontent.com/joeseesun/sip/231654445d5e5808f8d2adbb059f5d96535ffacd/plugins-marketplace/official-plugins/openlist-opds-catalog/main.js",
+      "localPath": "plugins-marketplace/official-plugins/openlist-opds-catalog",
+      "sha256": "f92b01d34f5e83003f06d804e6203cc9eecba08ef185888d63aacae27b098014",
+      "updatedAt": "2026-12-29",
+      "tags": [
+        "openlist",
+        "alist",
+        "opds",
+        "nas",
+        "cloud-drive",
+        "books"
+      ],
+      "officialStarter": true
+    },
+    {
+      "id": "komga-kavita-comic",
+      "name": "Komga / Kavita 私有漫画库",
+      "tagline": "直连自建 Komga 或 Kavita 漫画服务器，安全代理私有封面与章节原图。",
+      "description": "社区独立插件（非官方）：接入你自建的 Komga 或 Kavita 私有漫画/电子书服务器。支持浏览、搜索、查看系列与章节列表，并通过 Sip 票据代理安全加载带鉴权头的私有封面与原图。支持 API Key 与账号密码登录，兼容局域网 NAS 地址。",
+      "version": "1.0.0",
+      "protocolVersion": "2.2",
+      "author": "林砚舟 (linyan-dev)",
+      "repository": "https://github.com/joeseesun/linyan-sip-plugins",
+      "homepage": "https://github.com/joeseesun/linyan-sip-plugins/tree/main/plugins/komga-kavita-comic",
+      "license": "MIT",
+      "category": "comic",
+      "runtime": "js-sandbox",
+      "capabilities": [
+        "comic"
+      ],
+      "mobileCompatible": true,
+      "permissions": {
+        "domains": [
+          "*"
+        ],
+        "localNetwork": true,
+        "fs": "none",
+        "secrets": [
+          "password",
+          "apiKey"
+        ],
+        "dataScopes": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/joeseesun/linyan-sip-plugins/246fb4e8196779deeb94c4b3fc426212f5a395ac/plugins/komga-kavita-comic/manifest.json",
+      "scriptUrl": "https://raw.githubusercontent.com/joeseesun/linyan-sip-plugins/246fb4e8196779deeb94c4b3fc426212f5a395ac/plugins/komga-kavita-comic/main.js",
+      "sha256": "4537da2d5da02df9ae75c53d2d0a0968523f07f42b487bb1d73f2a691b410128",
+      "updatedAt": "2026-12-30",
+      "tags": [
+        "komga",
+        "kavita",
+        "comic",
+        "manga",
+        "self-hosted",
+        "nas"
+      ],
+      "officialStarter": false
+    },
+    {
+      "id": "open-manga-atlas",
+      "name": "MangaDex 开放漫画图谱",
+      "tagline": "接入 MangaDex 公共开放目录，支持多语言章节与省流量模式。",
+      "description": "社区独立插件（非官方）：通过 MangaDex 官方公开 API（api.mangadex.org）浏览热门与最新更新漫画、检索元数据并按语言偏好加载章节。封面来自 uploads.mangadex.org，正文页通过 MangaDex@Home 节点（*.mangadex.network）动态获取，默认仅包含 safe 与 suggestive 分级。",
+      "version": "1.0.0",
+      "protocolVersion": "2.2",
+      "author": "林砚舟 (linyan-dev)",
+      "repository": "https://github.com/joeseesun/linyan-sip-plugins",
+      "homepage": "https://github.com/joeseesun/linyan-sip-plugins/tree/main/plugins/open-manga-atlas",
+      "license": "MIT",
+      "category": "comic",
+      "runtime": "js-sandbox",
+      "capabilities": [
+        "comic"
+      ],
+      "mobileCompatible": true,
+      "permissions": {
+        "domains": [
+          "api.mangadex.org",
+          "uploads.mangadex.org",
+          "*.mangadex.network"
+        ],
+        "localNetwork": false,
+        "fs": "none",
+        "secrets": [],
+        "dataScopes": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/joeseesun/linyan-sip-plugins/246fb4e8196779deeb94c4b3fc426212f5a395ac/plugins/open-manga-atlas/manifest.json",
+      "scriptUrl": "https://raw.githubusercontent.com/joeseesun/linyan-sip-plugins/246fb4e8196779deeb94c4b3fc426212f5a395ac/plugins/open-manga-atlas/main.js",
+      "sha256": "f26de048418cbb87ae4374f3b3e1a9a5e31b49a5c5b9e3b2e4f64c6ac91337be",
+      "updatedAt": "2026-12-30",
+      "tags": [
+        "mangadex",
+        "manga",
+        "comic",
+        "open-api",
+        "multilingual"
+      ],
+      "officialStarter": false
+    }
+  ]
+}

@@ -185,7 +185,7 @@ interface DocumentTextIndex {
   normalizedText: string;
   contentVersion: string;
   /** Maps text node ordinal -> list of char-range mappings from norm offset to raw offset */
-  spansByNode: Map<number, TextSpanEntry[]>;
+  spansByNode: Array<TextSpanEntry[] | undefined>;
   match: ReturnType<typeof createDocumentMatcher>;
 }
 
@@ -193,10 +193,28 @@ function isWsCode(code: number): boolean {
   return code === 32 || code === 10 || code === 13 || code === 9 || code === 160 || code === 12 || code === 11;
 }
 
+function needsWhitespaceFold(raw: string): boolean {
+  const len = raw.length;
+  if (len === 0) return false;
+  if (raw.charCodeAt(0) === 32 || raw.charCodeAt(len - 1) === 32) return true;
+  let prevSpace = false;
+  for (let i = 0; i < len; i++) {
+    const c = raw.charCodeAt(i);
+    if (c === 32) {
+      if (prevSpace) return true;
+      prevSpace = true;
+    } else {
+      prevSpace = false;
+      if ((c >= 9 && c <= 13) || c === 160) return true;
+    }
+  }
+  return false;
+}
+
 class IndexBuilder {
   private chunks: string[] = [];
   private totalLen = 0;
-  private spansByNode = new Map<number, TextSpanEntry[]>();
+  private spansByNode: Array<TextSpanEntry[] | undefined> = [undefined];
   private nextId = 1;
   private pendingSpace = false;
 
@@ -240,7 +258,7 @@ class IndexBuilder {
     const rawLen = raw.length;
     if (rawLen === 0) return;
     // 普通段落中的单个半角空格无需折叠。整段只保存一个偏移区间。
-    if (!/(?:^ | $|  |[\t-\r\u00a0])/.test(raw)) {
+    if (!needsWhitespaceFold(raw)) {
       if (this.pendingSpace && this.totalLen > 0) {
         this.chunks.push(" ");
         this.totalLen++;
@@ -249,7 +267,7 @@ class IndexBuilder {
       const normStart = this.totalLen;
       this.totalLen += rawLen;
       this.chunks.push(raw);
-      this.spansByNode.set(nodeId, [{nodeId, rawStart:0, rawEnd:rawLen, normStart, normEnd:this.totalLen}]);
+      this.spansByNode[nodeId] = [{nodeId, rawStart:0, rawEnd:rawLen, normStart, normEnd:this.totalLen}];
       return;
     }
     const entries: TextSpanEntry[] = [];
@@ -286,7 +304,7 @@ class IndexBuilder {
       i = j;
     }
     if (entries.length > 0) {
-      this.spansByNode.set(nodeId, entries);
+      this.spansByNode[nodeId] = entries;
     }
   }
 
@@ -455,10 +473,18 @@ class AstPainter {
     let changed = false;
     const result: TextViewInline[] = [];
 
-    for (const node of inlines) {
+    for (let idx = 0; idx < inlines.length; idx++) {
+      if (this.first === this.painted.length) {
+        if (changed) {
+          for (let rest = idx; rest < inlines.length; rest++) result.push(inlines[rest]);
+          return result;
+        }
+        return inlines;
+      }
+      const node = inlines[idx];
       if (node.type === "text") {
         const id = this.nextId++;
-        const entries = this.index.spansByNode.get(id);
+        const entries = this.index.spansByNode[id];
         if (entries && entries.length > 0) {
           const ranges = this.slices(entries, node.text);
           if (ranges && ranges.length > 0) {
@@ -471,7 +497,7 @@ class AstPainter {
       } else if (node.type === "code" || node.type === "keyboard") {
         // Advance node ordinal to stay synchronized with IndexBuilder
         const id = this.nextId++;
-        const entries = this.index.spansByNode.get(id);
+        const entries = this.index.spansByNode[id];
         const textVal = node.type === "code" ? node.code : node.text;
         if (entries && entries.length > 0) {
           const ranges = this.slices(entries, textVal);
@@ -514,48 +540,80 @@ class AstPainter {
   }
 
   paintBlocks(blocks: TextViewBlock[]): TextViewBlock[] {
-    return blocks.map((block) => {
+    if (this.first === this.painted.length) return blocks;
+    let changed = false;
+    const out = new Array<TextViewBlock>(blocks.length);
+    for (let i = 0; i < blocks.length; i++) {
+      if (this.first === this.painted.length) {
+        if (!changed) return blocks;
+        for (let j = i; j < blocks.length; j++) out[j] = blocks[j];
+        return out;
+      }
+      const block = blocks[i];
+      let nextBlock: TextViewBlock = block;
       switch (block.type) {
         case "paragraph":
         case "heading": {
           const content = this.paintInlines(block.content);
-          return content === block.content ? block : { ...block, content };
+          if (content !== block.content) nextBlock = { ...block, content };
+          break;
         }
         case "blockquote": {
           const children = this.paintBlocks(block.children);
-          return { ...block, children };
+          if (children !== block.children) nextBlock = { ...block, children };
+          break;
         }
-        case "list":
-          return {
-            ...block,
-            items: block.items.map((item) => ({
-              ...item,
-              children: this.paintBlocks(item.children),
-            })),
-          };
+        case "list": {
+          let itemChanged = false;
+          const items = block.items.map((item) => {
+            const children = this.paintBlocks(item.children);
+            if (children !== item.children) {
+              itemChanged = true;
+              return { ...item, children };
+            }
+            return item;
+          });
+          if (itemChanged) nextBlock = { ...block, items };
+          break;
+        }
         case "details": {
           const summary = this.paintInlines(block.summary);
           const children = this.paintBlocks(block.children);
-          return { ...block, summary, children };
+          if (summary !== block.summary || children !== block.children) {
+            nextBlock = { ...block, summary, children };
+          }
+          break;
         }
-        case "table":
-          return {
-            ...block,
-            head: block.head.map((cell) => ({
-              ...cell,
-              content: this.paintInlines(cell.content),
-            })),
-            rows: block.rows?.map((row) =>
-              row.map((cell) => ({
-                ...cell,
-                content: this.paintInlines(cell.content),
-              }))
-            ),
-          };
+        case "table": {
+          let tableChanged = false;
+          const head = block.head.map((cell) => {
+            const content = this.paintInlines(cell.content);
+            if (content !== cell.content) {
+              tableChanged = true;
+              return { ...cell, content };
+            }
+            return cell;
+          });
+          const rows = block.rows?.map((row) =>
+            row.map((cell) => {
+              const content = this.paintInlines(cell.content);
+              if (content !== cell.content) {
+                tableChanged = true;
+                return { ...cell, content };
+              }
+              return cell;
+            })
+          );
+          if (tableChanged) nextBlock = { ...block, head, rows };
+          break;
+        }
         default:
-          return block;
+          break;
       }
-    });
+      if (nextBlock !== block) changed = true;
+      out[i] = nextBlock;
+    }
+    return changed ? out : blocks;
   }
 }
 

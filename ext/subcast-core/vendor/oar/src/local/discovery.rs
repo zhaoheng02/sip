@@ -278,17 +278,27 @@ fn checked(present: bool) -> Login {
 #[cfg(target_os = "macos")]
 async fn antigravity_login() -> Login {
     use std::process::Stdio;
-    // Metadata lookup only. Do not request or capture the password.
-    let mut query = Command::new("/usr/bin/security");
-    query
-        .args(["find-generic-password", "-s", "gemini", "-a", "antigravity"])
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    match tokio::time::timeout(Duration::from_secs(5), query.status()).await {
-        Ok(Ok(status)) => checked(status.success()),
-        _ => Login::Unknown,
+    // Newer agy releases store the credential under `antigravity-unified`; older ones use `antigravity`.
+    let mut unknown = false;
+    for account in ["antigravity", "antigravity-unified"] {
+        // Metadata lookup only. Do not request or capture the password.
+        let mut query = Command::new("/usr/bin/security");
+        query
+            .args(["find-generic-password", "-s", "gemini", "-a", account])
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match tokio::time::timeout(Duration::from_secs(5), query.status()).await {
+            Ok(Ok(status)) if status.success() => return Login::Ready,
+            Ok(Ok(_)) => {}
+            _ => unknown = true,
+        }
+    }
+    if unknown {
+        Login::Unknown
+    } else {
+        Login::NeedsLogin
     }
 }
 

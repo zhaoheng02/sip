@@ -1,21 +1,29 @@
 /**
- * [INPUT]: 选文存储提供书内浮卡偏好与划线记忆色（resolveHighlightColor）。测试可替换书页画布并发送相同的消息。ReadingProgress 根据阅读偏好控制页脚文字。画布上报位置与翻页原因。backTarget 为书架时，返回原筛选与位置。首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。FontPicker 提供内置、已导入与本机字体选择并通过 resolveBookWebFont 注入 WKWebView。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, lifecycle, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
- * [OUTPUT]: 切换 PDF 圈选、手写、文字与擦除工具。按书保存批注。确认保存封面后刷新缓存。区分本地有声书、同步播放和朗读。页脚目录与顶栏搜索共用伴读栏。切书清空目录并丢弃旧书加载消息。窄窗工具栏换行。阅读区变宽或变窄时重排分页 PDF。双击和生词点击沿用已保存标签。选区快捷键指定本次动作。bookPositionLabel 为流式书保留百分比和能放下的章名。固定版式只显示页码。隐藏页脚文字时保留翻页、跳回和续读。视频单独按书籍 ID、请求 ID 读取 EPUB 当前章，不覆盖问答与选文。仅在前台激活态累计阅读秒数，顶栏阅读计时器默认隐藏（可通过 `bookAppearance.showReadingTimer` 在更多菜单或阅读设置中开关，关闭后后台仍静默累计），并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
+ * [INPUT]: workspaceLayout 提供伴读栏动态比例上限。MoreMenu 统一图标、文字与快捷键。knowledge 按书查询划线，按编号判定撤销目标。选文存储提供书内浮卡偏好与划线记忆色（resolveHighlightColor）。测试可替换书页画布并发送相同的消息。ReadingProgress 根据阅读偏好控制页脚文字。画布上报位置与翻页原因。backTarget 为书架时，返回原筛选与位置。首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。FontPicker 提供内置、已导入与本机字体选择并通过 resolveBookWebFont 注入 WKWebView。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, lifecycle, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
+ * [OUTPUT]: 选文时暂停外壳翻页。按朗读偏好开关正文高亮。原版 PDF 接续页码。流式书按原句复核。切换 PDF 圈选、手写、文字与擦除工具。按书保存批注。确认保存封面后刷新缓存。区分本地有声书、同步播放和朗读。页脚目录与顶栏搜索共用伴读栏。切书清空目录并丢弃旧书加载消息。窄窗工具栏换行。阅读区变宽或变窄时重排分页 PDF。双击和生词点击沿用已保存标签。选区快捷键指定本次动作。bookPositionLabel 为流式书保留百分比和能放下的章名。固定版式只显示页码。隐藏页脚文字时保留翻页、跳回和续读。视频单独按书籍 ID、请求 ID 读取 EPUB 当前章，不覆盖问答与选文。仅在前台激活态累计阅读秒数，顶栏阅读计时器默认隐藏（可通过 `bookAppearance.showReadingTimer` 在更多菜单或阅读设置中开关，关闭后后台仍静默累计），并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
  * [POS]: Dedicated reading workspace mounted inside SipShell when activeChannel().mode === "book-reader"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { highlightsForSource, highlightById } from "../store/knowledge";
 import { sipButtonTransition, sipColorTransition, sipIconPressStyle, sipPressStyle } from "../utils/motion";
+import { speechHighlight } from "../utils/ttsCatalog";
 import { backTarget } from "../store/navigation";
-import { Popup, popupAnchor } from "./Popup";
+import { enabledExportersFor, pluginDisplayName } from "../store/pluginStore";
+import { MoreMenuDivider, MoreMenuItem } from "./MoreMenu";
+import { Popup, popupAnchor, SipPopoverCard } from "./Popup";
 import { SelectionBar, selectionAction } from "./SelectionTools";
 import { BookHighlightPopover } from "./HighlightManageControls";
-import { findOverlappingHighlight } from "../utils/highlightOverlap";
+import { findOverlappingHighlight, isEditableHighlight } from "../utils/highlightOverlap";
 import { BookSelectionPopover } from "./BookSelectionPopover";
-import { TtsTransportBar } from "./TtsTransportBar";
 import { createReadingPulse, ReadingProgressText } from "./ReadingProgress";
+import {
+  createPdfTranslationManager,
+  type PdfTranslateBlockInput,
+  type PdfTranslateRequest,
+} from "../utils/pdfTranslationQueue";
 import { bookPassage, bookPopoverPreference, resolveHighlightColor, wordSource, type BookPopoverMode } from "../store/selection";
 import { englishTerm } from "./WordCard";
-import { sipTts } from "../utils/ttsController";
+import { sipTts, type TtsOwnerCallbacks, type TtsSessionActions } from "../utils/ttsController";
 import { t } from "../utils/i18n";
 import {
   Clipboard,
@@ -23,11 +31,13 @@ import {
   colorScheme,
   computed,
   effect,
+  keymap,
   lifecycle,
   openUrl,
   Scroll,
   signal,
   Text,
+  untracked,
   View,
   WebView,
   type WebViewProps,type WebViewRef,type ViewRef,type Bounds,Overlay,
@@ -38,11 +48,11 @@ import { sipApi } from "../api/client";
 import {
   activeChatModel,
   activeChatProviderId,
+  activeChannel,
   deleteHighlightById,
   escapeDismissTick,
   highlights,
   inspectorVisible,
-  INSPECTOR_MIN_WIDTH,
   inspectorWidth,
   notify,
   notifyFileSaved,
@@ -54,6 +64,7 @@ import {
   sidebarVisible,
   sipSettings,
   unifiedSettings,
+  updateHighlightRangeById,
   updateSipTypography,
   vocabBook,
 } from "../store/appStore";
@@ -62,6 +73,7 @@ import {
   activeBookLoading,
   BOOK_THEMES,
   bookAppearance,
+  bookCoverSrc,
   bookReaderNavTick,
   bookServer,
   books,
@@ -72,7 +84,10 @@ import {
   openBookReader,
   openBookshelf,
   removeBookFromLibrary,
+  resolveBookReadMode,
   scheduleWebDavAutoSync,
+  setBookReadMode,
+  setDefaultBookReadMode,
   trackBookProgressSave,
   updateBookAppearance,
   updateBookStatusOrMeta,
@@ -81,11 +96,11 @@ import type {
   BookAudioState,
   BookBookmark,
   BookChatSession,
-  BookGlossaryEntry,
   BookTocItem,
   MacOsVoiceItem,
   PdfMarkupState,
   PdfToolMode,
+  HighlightItem,
   SmartAnnotationCandidate,
 } from "../types";
 import { isNonChineseText } from "../utils/bilingual";
@@ -113,11 +128,23 @@ import {
 } from "./FontPicker";
 import {
   ArrowLeft,
+  BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Copy,
   Ellipsis,
+  Check,
+  CheckCircle2,
+  Download,
+  FileText,
+  FolderSync,
+  Maximize2,
+  Minimize2,
+  MoveHorizontal,
+  Send,
   Eye,
   EyeOff,
   Feather,
@@ -135,6 +162,7 @@ import {
   PenLine,
   Play,
   RotateCcw,
+  Rows2,
   Search,
   SlidersHorizontal,
   Square,
@@ -146,6 +174,8 @@ import { SipLiveEq, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipTooltip } from "./SipTooltip";
 import { Splitter } from "./Splitter";
+import { BOOK_INSPECTOR_MIN, BOOK_WEBVIEW_GUTTER, bookInspectorMax, fitBookInspector } from "../utils/workspaceLayout";
+import { hysteresisBelow } from "../utils/layoutGuards";
 
 interface SelectionPayload {
   text: string;
@@ -155,6 +185,7 @@ interface SelectionPayload {
   cfi: string;
   page: number;
   rect: { x: number; y: number; width: number; height: number };
+  pdfRects?: Array<{ x: number; y: number; width: number; height: number }>;
   regionRect?: { x: number; y: number; width: number; height: number };
   imageDataUrl?: string;
   imageBase64?: string;
@@ -209,13 +240,20 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   } | null = null;
   let dirtyProgress = false;
   let unflushedSeconds = 0;
+  let requestedPdfFullForBookId = "";
+  let pendingPdfFullResolver: ((ctx: BookAiContextState | null) => void) | null = null;
+  let pendingPdfFullTimer: ReturnType<typeof setTimeout> | null = null;
+  let aiContextTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingReaderPoint: {
+    key: string;
+    payload: { stamp: number; fraction: number; page: number; before: string; quote: string; after: string };
+  } | null = null;
   let videoChapterId = 0;
   const pendingVideoChapters = new Map<number, { bookId: string; resolve: (text: string) => void }>();
   let pendingChapterResolver: ((text: string) => void) | null = null;
   const pdfViewMode = signal<"original" | "split" | "reflow" | "translation">("original");
   const layoutModelBusy = signal(false);
   const exportingAnnotatedPdf = signal(false);
-  const bookGlossary = signal<BookGlossaryEntry[]>([]);
   const smartCandidates = signal<SmartAnnotationCandidate[]>([]);
   const smartAnnotBusy = signal(false);
   const smartAnnotIntensity = signal<"concise" | "standard" | "detailed">("standard");
@@ -265,13 +303,13 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   const currentBookUndoStack = computed(() => {
     const bid = activeBookDetail()?.book?.id;
     if (!bid) return [];
-    const liveIds = new Set(highlights().map((h) => h.id));
-    return highlightUndoStack().filter((entry) => entry.bookId === bid && liveIds.has(entry.id));
+    return highlightUndoStack().filter((entry) => entry.bookId === bid && highlightById(entry.id) !== undefined);
   });
   effect(() => {
-    const liveIds = new Set(highlights().map((h) => h.id));
+    // 空栈时也要订阅列表，首次划线后仍会清理已删除项。
+    highlights();
     highlightUndoStack.update((stack) => {
-      const pruned = stack.filter((entry) => liveIds.has(entry.id));
+      const pruned = stack.filter((entry) => highlightById(entry.id) !== undefined);
       return pruned.length === stack.length ? stack : pruned;
     });
   });
@@ -282,16 +320,34 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   }
 
   // 目录收放改变画布宽度。分页 PDF 重新计算单页或双页，保留当前页与缩放。
+  const workspaceWidth = signal(0);
+  const splitterDragging = signal(false);
+  const maxInspector = computed(() => bookInspectorMax(workspaceWidth()));
+  const fittedInspector = () => fitBookInspector(workspaceWidth(), inspectorWidth());
   let canvasWidth = 0;
+  let pendingPdfReflow = false;
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+  function flushDeferredPdfResize() {
+    if (!pendingPdfReflow) return;
+    pendingPdfReflow = false;
+    if (!isPdf() || effectiveReadMode() === "scroll") return;
+    const id = loadedBookId();
+    if (!id) return;
+    const mode = pdfViewMode();
+    if (mode === "original" || mode === "split") postToCanvas({ type: "setPdfViewMode", mode });
+  }
   function resizeCanvas(width: number) {
     if (canvasWidth === width) return;
     canvasWidth = width;
     clearTimeout(resizeTimer);
-    if (!isPdf() || bookAppearance().readMode === "scroll") return;
+    if (!isPdf() || effectiveReadMode() === "scroll") return;
+    if (splitterDragging()) {
+      pendingPdfReflow = true;
+      return;
+    }
     const id = loadedBookId();
     resizeTimer = setTimeout(() => {
-      if (!id || loadedBookId() !== id || bookAppearance().readMode === "scroll") return;
+      if (!id || loadedBookId() !== id || effectiveReadMode() === "scroll") return;
       const mode = pdfViewMode();
       if (mode === "original" || mode === "split") postToCanvas({ type: "setPdfViewMode", mode });
     }, 120);
@@ -337,8 +393,6 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     notify("正在将批注无损写入 PDF 副本…");
     postToCanvas({ type: "exportAnnotatedPdf", requestId: `pdf-exp-${Date.now()}` });
   }
-  const BOOK_TTS_OWNER = "book-reader";
-
   // ── Core Reader State ──────────────────────────────────────────────────────
   const hudVisible = signal(true);
   const readingPulse = createReadingPulse();
@@ -376,6 +430,11 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   const timerPopoverOpen = signal(false);
   const aaPopoverOpenAnchor = popupAnchor();
   const aaPopoverOpen = signal(false);
+  const aaMoreOpen = signal(false);
+  function closeAaPopover() {
+    aaPopoverOpen.set(false);
+    aaMoreOpen.set(false);
+  }
   const overflowOpenAnchor = popupAnchor();
   const overflowOpen = signal(false);
 
@@ -417,6 +476,100 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   let canvas:ViewRef|undefined;
   const activeHighlight = signal<{ id: string; rect: SelectionPayload["rect"] } | null>(null);
   const activeHighlightBounds = signal<Bounds | null>(null);
+  const resizingBookHighlight = signal<{
+    id: string;
+    mode: "handles" | "reselect";
+    previewText?: string;
+    previewCfi?: string;
+  } | null>(null);
+  const resizingBookBusy = signal(false);
+
+  effect(() => {
+    if (!resizingBookHighlight()) return;
+    return keymap.bind(
+      { escape: () => cancelBookHighlightResize() },
+      { when: "always", overFocused: true }
+    );
+  });
+
+  function cancelBookHighlightResize() {
+    const cur = resizingBookHighlight();
+    if (!cur) return;
+    if (cur.mode === "handles") {
+      postToCanvas({ type: "cancelResizeHighlight" });
+    }
+    resizingBookHighlight.set(null);
+  }
+
+  function startBookHighlightResize(h: HighlightItem) {
+    if (!isEditableHighlight(h)) return;
+    let cfi = "";
+    if (h.sourceUrl.startsWith("sip://book/")) {
+      const qs = h.sourceUrl.split("?")[1] || "";
+      cfi = new URLSearchParams(qs).get("cfi")?.trim() || "";
+    }
+    clearSelection();
+    if (!isPdf() && cfi.startsWith("epubcfi(")) {
+      const colorId = (h.color || "amber").split(":")[0] || "amber";
+      resizingBookHighlight.set({ id: h.id, mode: "handles", previewText: h.quoteOrig, previewCfi: cfi });
+      postToCanvas({ type: "beginResizeHighlight", id: h.id, cfi, colorId });
+    } else {
+      resizingBookHighlight.set({ id: h.id, mode: "reselect" });
+    }
+  }
+
+  async function commitBookHighlightRangeFromSelection(targetId: string) {
+    const b = book();
+    const sel = selection();
+    if (!b || !sel || resizingBookBusy()) return;
+    const p = bookPassage(b, sel, currentChapter());
+    resizingBookBusy.set(true);
+    try {
+      const updated = await updateHighlightRangeById({
+        id: targetId,
+        quoteOrig: p.quote.quoteOrig,
+        anchorJson: p.quote.anchorJson,
+        positionOrder: p.quote.positionOrder,
+        sourceUrl: p.quote.sourceUrl,
+      });
+      if (updated) {
+        resizingBookHighlight.set(null);
+        clearSelection();
+        postToCanvas({ type: "syncHighlights", highlights: bookHighlightPayloads(b.id) });
+      }
+    } finally {
+      resizingBookBusy.set(false);
+    }
+  }
+
+  async function commitBookHighlightRangeFromHandle(id: string, text: string, cfi: string) {
+    const b = book();
+    if (!b || !text.trim() || resizingBookBusy()) return;
+    const existing = highlightById(id);
+    const page = currentPage() || 0;
+    const baseUrl = `sip://book/${encodeURIComponent(b.id)}`;
+    const nextUrl = cfi
+      ? `${baseUrl}?cfi=${encodeURIComponent(cfi)}&page=${page}`
+      : existing?.sourceUrl;
+    const nextAnchor = cfi
+      ? JSON.stringify({ schema: "sip-epub-v1", cfi, page, exact: text.trim() })
+      : existing?.anchorJson;
+    resizingBookBusy.set(true);
+    try {
+      const updated = await updateHighlightRangeById({
+        id,
+        quoteOrig: text.trim(),
+        anchorJson: nextAnchor,
+        sourceUrl: nextUrl,
+      });
+      if (updated) {
+        resizingBookHighlight.set(null);
+        postToCanvas({ type: "syncHighlights", highlights: bookHighlightPayloads(b.id) });
+      }
+    } finally {
+      resizingBookBusy.set(false);
+    }
+  }
   let suppressTapZone = false;
   let suppressTapZoneTimer: ReturnType<typeof setTimeout> | null = null;
   function armTapZoneSuppression() {
@@ -436,7 +589,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   const activeHighlightItem = computed(() => {
     const ah = activeHighlight();
     if (!ah) return null;
-    return highlights().find((h) => h.id === ah.id) ?? null;
+    return highlightById(ah.id) ?? null;
   });
   function clearActiveHighlight() {
     activeHighlight.set(null);
@@ -449,15 +602,26 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   }
 
   // ── Read-Aloud TTS Transport State (powered by shared sipTts) ─────────────
-  const ttsOpen = signal(false);
+  const ttsExtracting = signal(false);
   const ttsHasNextSection = signal(false);
   const ttsSelectionScope = signal(false);
 
+  let readerMoves=0;
   let lastEscTick = escapeDismissTick();
   let lastBookNavTick = bookReaderNavTick().n;
 
   const detail = computed(() => activeBookDetail());
   const book = computed(() => detail()?.book ?? null);
+  const bookTtsOwner = computed(() => {
+    const id = book()?.id;
+    return id ? `book:${id}` : "";
+  });
+  const ttsOpen = computed(() => {
+    if (ttsExtracting()) return true;
+    const owner = bookTtsOwner();
+    return Boolean(owner) && sipTts.isOwner(owner) && sipTts.state() !== "idle";
+  });
+  const effectiveReadMode = computed(() => resolveBookReadMode(bookAppearance(), book()?.id));
   const legadoBlockReason = computed(() => {
     const d = detail();
     return d ? getLegadoBookBlockReason(d) : null;
@@ -478,6 +642,11 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     }, positionWidth());
   });
 
+  effect(() => {
+    if (!ttsOpen() || !sipTts.isOwner(bookTtsOwner())) return;
+    if (!speechHighlight()) postToCanvas({type:"ttsClear"});
+  });
+
   function postToCanvas(payload: Record<string, unknown>) {
     if (!webViewRef || !webViewReady) return;
     try {
@@ -488,8 +657,8 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   }
 
   function bookHighlightPayloads(bookId: string) {
-    return highlights()
-      .filter((h) => h.sourceKind === "book" && h.sourceId === bookId)
+    return highlightsForSource(bookId)
+      .filter((h) => h.sourceKind === "book")
       .map((h) => {
         let locationCfi = "";
         let locationPage = 0;
@@ -499,6 +668,23 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
           locationCfi = params.get("cfi") || "";
           locationPage = Number(params.get("page")) || 0;
         }
+        let pdfRects: Array<{ x: number; y: number; width: number; height: number }> | undefined;
+        let contextBefore = "";
+        let contextAfter = "";
+        if (h.anchorJson && h.anchorJson !== "{}") {
+          try {
+            const parsed = JSON.parse(h.anchorJson) as {
+              rects?: Array<{ x: number; y: number; width: number; height: number }>;
+              prefix?: string;
+              suffix?: string;
+            };
+            if (Array.isArray(parsed.rects) && parsed.rects.length > 0) pdfRects = parsed.rects;
+            if (typeof parsed.prefix === "string") contextBefore = parsed.prefix;
+            if (typeof parsed.suffix === "string") contextAfter = parsed.suffix;
+          } catch {
+            // ignore malformed legacy anchorJson
+          }
+        }
         return {
           id: h.id,
           quoteOrig: h.quoteOrig,
@@ -507,6 +693,9 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
           note: stripHighlightColorTag(h.note || ""),
           locationCfi,
           locationPage,
+          ...(pdfRects ? { pdfRects } : {}),
+          ...(contextBefore ? { contextBefore } : {}),
+          ...(contextAfter ? { contextAfter } : {}),
         };
       });
   }
@@ -525,6 +714,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
       : Boolean(b?.title && isNonChineseText(b.title));
     return {
       ...app,
+      readMode: resolveBookReadMode(app, b?.id),
       ...webFont,
       englishFontFamily: enWebFont.englishFontFamily || "",
       englishFontUrl: enWebFont.englishFontUrl,
@@ -544,6 +734,14 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
       if (includeSeconds) unflushedSeconds = 0;
       return null;
     }
+    const pointToFlush = pendingReaderPoint;
+    pendingReaderPoint = null;
+    if (pointToFlush) {
+      void sipApi
+        .readerPoint({ book: pointToFlush.key, save: pointToFlush.payload })
+        .catch(() => notify(t("readerV2.failure")));
+    }
+
     const sec = includeSeconds ? unflushedSeconds : 0;
     const shouldSave = dirtyProgress || sec > 0;
     dirtyProgress = false;
@@ -589,6 +787,16 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     return saveJob;
   }
 
+  const pdfTranslationManager = createPdfTranslationManager({
+    translate: (paragraphs, opts) => sipApi.translateBilingualParagraphs(paragraphs, opts),
+    onBatch: (event) => {
+      postToCanvas({ type: "applyPdfBlockTranslations", ...event });
+    },
+    onError: (e) => {
+      notify(`PDF 段落翻译失败：${String(e)}`, "error");
+    },
+  });
+
   function openCurrentBookInCanvas() {
     const d = detail();
     if (!d || !webViewReady || !webViewRef) return;
@@ -599,6 +807,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     if (openedBookId && openedBookId !== d.book.id) {
       flushBookReadingSession(true);
     }
+    pdfTranslationManager.cancel({ all: true });
     stopTtsPlayback();
     if (progressTimer) {
       clearTimeout(progressTimer);
@@ -609,7 +818,6 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     toc.set([]);
     isPdf.set(false);
     pdfViewMode.set("original");
-    bookGlossary.set([]);
     smartCandidates.set([]);
     pdfAnnotBarOpen.set(false);
     pdfToolMode.set("select");
@@ -629,6 +837,21 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     };
     dirtyProgress = false;
     unflushedSeconds = 0;
+    requestedPdfFullForBookId = "";
+    if (aiContextTimer) {
+      clearTimeout(aiContextTimer);
+      aiContextTimer = null;
+    }
+    if (pendingPdfFullTimer) {
+      clearTimeout(pendingPdfFullTimer);
+      pendingPdfFullTimer = null;
+    }
+    if (pendingPdfFullResolver) {
+      const resolve = pendingPdfFullResolver;
+      pendingPdfFullResolver = null;
+      resolve(null);
+    }
+    pendingReaderPoint = null;
     bookmarks.set(d.bookmarks);
     chats.set(d.chats);
     currentCfi.set(d.book.lastCfi || "");
@@ -722,21 +945,65 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     postToCanvas({ type: "setBilingualMode", enabled: next });
   }
 
-  // Lazily upgrade PDF AI context to full-book when the AI Inspector tab opens
+  function schedulePageAiContextExtract(delayMs = 260) {
+    if (isPdf() || !webViewReady || !openedBookId) return;
+    if (aiContext()?.kind === "selection") return;
+    if (aiContextTimer) clearTimeout(aiContextTimer);
+    const targetId = openedBookId;
+    aiContextTimer = setTimeout(() => {
+      aiContextTimer = null;
+      if (
+        !isPdf() &&
+        webViewReady &&
+        openedBookId === targetId &&
+        inspectorVisible() &&
+        inspectorTab() === "ai" &&
+        aiContext()?.kind !== "selection"
+      ) {
+        postToCanvas({ type: "extractAiContext", mode: "page" });
+      }
+    }, delayMs);
+  }
+
+  function ensurePdfFullContext(): Promise<BookAiContextState | null> {
+    const current = aiContext();
+    if (
+      !isPdf() ||
+      current?.kind === "selection" ||
+      current?.kind === "pdfFull" ||
+      current?.kind === "pdfFullTrimmed"
+    ) {
+      return Promise.resolve(current);
+    }
+    if (!webViewReady || !openedBookId) return Promise.resolve(current);
+    if (requestedPdfFullForBookId === openedBookId) return Promise.resolve(current);
+    requestedPdfFullForBookId = openedBookId;
+    if (pendingPdfFullTimer) clearTimeout(pendingPdfFullTimer);
+    if (pendingPdfFullResolver) {
+      const prev = pendingPdfFullResolver;
+      pendingPdfFullResolver = null;
+      prev(current);
+    }
+    return new Promise<BookAiContextState | null>((resolve) => {
+      pendingPdfFullResolver = resolve;
+      pendingPdfFullTimer = setTimeout(() => {
+        pendingPdfFullTimer = null;
+        if (pendingPdfFullResolver === resolve) {
+          pendingPdfFullResolver = null;
+          resolve(aiContext());
+        }
+      }, 6000);
+      postToCanvas({ type: "extractAiContext", mode: "pdfFull" });
+    });
+  }
+
+  // Lazily extract lightweight page context only when AI companion tab is opened for a non-PDF book.
+  // Full PDF extraction is deferred until the user actually sends a question via ensurePdfFullContext().
   effect(() => {
     const pdf = isPdf();
     const open = inspectorVisible() && inspectorTab() === "ai";
-    const curKind = aiContext()?.kind;
-    if (
-      pdf &&
-      open &&
-      webViewReady &&
-      openedBookId &&
-      curKind !== "pdfFull" &&
-      curKind !== "pdfFullTrimmed" &&
-      curKind !== "selection"
-    ) {
-      postToCanvas({ type: "extractAiContext", mode: "pdfFull" });
+    if (!pdf && open && webViewReady && openedBookId && !aiContext()) {
+      schedulePageAiContextExtract(80);
     }
   });
 
@@ -749,7 +1016,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
         focusMode.set(false);
         hudVisible.set(true);
       }
-      aaPopoverOpen.set(false);
+      closeAaPopover();
       timerPopoverOpen.set(false);
       overflowOpen.set(false);
       clearActiveHighlight();
@@ -770,6 +1037,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
       tick.action === "left" ||
       tick.action === "right"
     ) {
+      if (selection() || selectionNoteOpen()) return;
       postToCanvas({ type: "navigate", action: tick.action });
     } else if (isPdf()) {
       const nextZoom =
@@ -803,10 +1071,20 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   }, 1000);
 
   cleanup(() => {
+    pdfTranslationManager.cancel({ all: true });
     if (sessionTickTimer) clearInterval(sessionTickTimer);
+    if (aiContextTimer) clearTimeout(aiContextTimer);
+    if (pendingPdfFullTimer) clearTimeout(pendingPdfFullTimer);
+    if (pendingPdfFullResolver) {
+      const resolve = pendingPdfFullResolver;
+      pendingPdfFullResolver = null;
+      resolve(null);
+    }
     clearTimeout(resizeTimer);
     const flushJob = flushBookReadingSession(true);
-    stopTtsPlayback();
+    ttsExtracting.set(false);
+    const owner = untracked(bookTtsOwner);
+    if (owner) sipTts.detachCallbacks(owner);
     if (flushJob) {
       void flushJob.finally(() => scheduleWebDavAutoSync(3500));
     } else {
@@ -843,6 +1121,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
       smilError.set(typeof msg.error === "string" && msg.error ? msg.error : null);
       return;
     }
+    if(type==="resumeMiss" && msg.bookId===book()?.id){notify(t("readerV2.miss"));return}
     if (type === "bookLoaded") {
       if (msg.bookId && msg.bookId !== book()?.id) return;
       bookAudioState.set(activeBookDetail()?.audioState ?? null);
@@ -854,6 +1133,15 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
       if (fixedPages() && pc > 0) totalPages.set(pc);
       loadedBookId.set(openedBookId);
       const b = book();
+      if(b?.fileHash){
+        const turn=++readerMoves;
+        void sipApi.readerPoint({book:b.fileHash}).then(saved=>{
+          if(!saved?.point||saved.local||turn!==readerMoves||book()?.id!==b.id||saved.point.stamp<=b.lastReadAt)return;
+          const x=saved.point;
+          if(isPdf() && x.page>0 && x.page<=totalPages())jumpTo({page:x.page,saveReturnPoint:true});
+          else if(!isPdf()&&x.quote.trim().length>=6)postToCanvas({type:"resumeQuote",bookId:b.id,quote:x.quote});
+        }).catch(()=>notify(t("readerV2.failure")));
+      }
       const meta = (msg.metadata || {}) as { title?: string; author?: string; language?: string };
       if (b) {
         if ((!b.author && meta.author) || (b.title === b.fileName && meta.title)) {
@@ -873,15 +1161,6 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
       smartCandidates.set([]);
       if (msg.isPdf && b) {
         void sipApi
-          .getBookGlossary(b.id)
-          .then((res) => {
-            if (book()?.id !== b.id) return;
-            const entries = Array.isArray(res.entries) ? res.entries : [];
-            bookGlossary.set(entries);
-            postToCanvas({ type: "setPdfGlossary", entries });
-          })
-          .catch(() => {});
-        void sipApi
           .getBookPdfMarkup(b.id)
           .then((res) => {
             if (book()?.id !== b.id) return;
@@ -893,11 +1172,13 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
           })
           .catch(() => {});
       }
-      const mode = msg.isPdf && inspectorVisible() && inspectorTab() === "ai" ? "pdfFull" : "page";
-      postToCanvas({ type: "extractAiContext", mode });
+      if (inspectorVisible() && inspectorTab() === "ai") {
+        postToCanvas({ type: "extractAiContext", mode: "page" });
+      }
       return;
     }
     if (type === "relocate") {
+      if(msg.bookId && msg.bookId!==book()?.id)return;
       const cfi = String(msg.cfi || "");
       const frac = Number(msg.fraction || 0);
       const pg = Number(msg.page || 1);
@@ -913,6 +1194,24 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
           reason !== "init" && reason !== "resize" && reason !== "tts-follow") {
         readingPulse.show();
       }
+      if(moved && loadedBookId()===book()?.id && !["init","resize","tts-follow"].includes(reason)){
+        readerMoves++;
+        const k=book()?.fileHash;
+        const quote=String(msg.visibleText||"").trim().slice(0,64).replace(/[\uD800-\uDBFF]$/,"");
+        if(k && (isPdf()||quote)) {
+          pendingReaderPoint = {
+            key: k,
+            payload: {
+              stamp: Date.now(),
+              fraction: Math.min(1, Math.max(0, frac)),
+              page: isPdf() ? Math.max(1, pg) : 0,
+              before: "",
+              quote,
+              after: "",
+            },
+          };
+        }
+      }
       currentCfi.set(cfi);
       currentFraction.set(frac);
       currentPage.set(pg);
@@ -920,16 +1219,26 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
       if (ch) currentChapter.set(ch);
 
       // If TTS is playing and user manually browsed elsewhere, decouple viewport follow
-      if (ttsOpen() && sipTts.isOwner(BOOK_TTS_OWNER) && sipTts.state() === "playing" && reason !== "tts-follow") {
+      if (bookTtsActive() && sipTts.state() === "playing" && reason !== "tts-follow" && reason !== "init" && reason !== "resize") {
         const activeItem = sipTts.items()[sipTts.index()];
-        if (activeItem && activeItem.page !== pg) {
+        const chIdx = Number(msg.chapterIndex ?? -1);
+        const manualAway = isPdf()
+          ? Boolean(activeItem && activeItem.page !== pg)
+          : Boolean(
+              activeItem &&
+                msg.activeTtsVisible !== true &&
+                (reason === "user" ||
+                  reason === "scroll" ||
+                  (chIdx >= 0 && activeItem.page && chIdx + 1 !== activeItem.page))
+            );
+        if (manualAway) {
           sipTts.markManualScroll();
         }
       }
 
-      // Refresh page AI context if no active selection override
-      if (!isPdf() && aiContext()?.kind !== "selection") {
-        postToCanvas({ type: "extractAiContext", mode: "page" });
+      // Refresh page AI context only while AI tab is open and debounced to prevent reflow storms.
+      if (!isPdf() && inspectorVisible() && inspectorTab() === "ai" && aiContext()?.kind !== "selection") {
+        schedulePageAiContextExtract(260);
       }
 
       const b = book();
@@ -945,22 +1254,24 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
           chapter: ch || activeSessionMeta?.chapter || b.currentChapter,
         };
         dirtyProgress = true;
-        books.update((list) =>
-          list.map((x) =>
-            x.id === b.id
-              ? {
-                  ...x,
-                  lastCfi: cfi,
-                  progressFraction: frac,
-                  lastPage: pg,
-                  totalPages: tp > 0 ? tp : x.totalPages,
-                  currentChapter: ch || x.currentChapter,
-                  status: frac >= 0.985 ? "finished" : "reading",
-                  lastReadAt: Date.now(),
-                }
-              : x
-          )
-        );
+        if (moved && reason !== "resize") {
+          books.update((list) =>
+            list.map((x) =>
+              x.id === b.id
+                ? {
+                    ...x,
+                    lastCfi: cfi,
+                    progressFraction: frac,
+                    lastPage: pg,
+                    totalPages: tp > 0 ? tp : x.totalPages,
+                    currentChapter: ch || x.currentChapter,
+                    status: frac >= 0.985 ? "finished" : "reading",
+                    lastReadAt: Date.now(),
+                  }
+                : x
+            )
+          );
+        }
         if (progressTimer) clearTimeout(progressTimer);
         progressTimer = setTimeout(() => {
           progressTimer = null;
@@ -975,45 +1286,35 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     }
     if (type === "pdfTranslateBlocks") {
       const blocks = Array.isArray(msg.blocks)
-        ? (msg.blocks as Array<{ id: string; text: string; kind?: string }>)
+        ? (msg.blocks as PdfTranslateBlockInput[])
         : [];
       if (!blocks.length) return;
       const b = book();
+      const page = Number(msg.page || currentPage() || 1);
+      const rawMode = String(msg.mode || "translate");
+      const mode: PdfTranslateRequest["mode"] =
+        rawMode === "cache" || rawMode === "single" || rawMode === "prefetch"
+          ? rawMode
+          : "translate";
+      const jobId = String(msg.jobId || `pdf-tr-${page}-${Date.now()}`);
       const force = Boolean(msg.force);
-      const glossary = Array.isArray(msg.glossary)
-        ? (msg.glossary as Array<{ en: string; zh: string }>)
-        : bookGlossary().map(({ en, zh }) => ({ en, zh }));
-      void sipApi
-        .translateBilingualParagraphs(
-          blocks.map((x) => x.text),
-          { force, title: b?.title, author: b?.author, glossary }
-        )
-        .then((res) => {
-          const items = blocks.map((blk, idx) => ({
-            id: blk.id,
-            translation: res.translations?.[idx] ?? "",
-          }));
-          postToCanvas({ type: "applyPdfBlockTranslations", items });
-        })
-        .catch((e) => {
-          postToCanvas({
-            type: "applyPdfBlockTranslations",
-            items: blocks.map((blk) => ({ id: blk.id, translation: "" })),
-          });
-          notify(`PDF 段落翻译失败：${String(e)}`, "error");
-        });
+      void pdfTranslationManager.enqueue({
+        jobId,
+        page,
+        mode,
+        force,
+        title: b?.title,
+        author: b?.author || undefined,
+        blocks,
+      });
       return;
     }
-    if (type === "pdfGlossarySave") {
-      const b = book();
-      if (!b) return;
-      const entries = Array.isArray(msg.entries) ? (msg.entries as BookGlossaryEntry[]) : [];
-      void sipApi
-        .saveBookGlossary(b.id, entries)
-        .then((res) => {
-          if (book()?.id === b.id) bookGlossary.set(res.entries || []);
-        })
-        .catch((e) => notify(`保存术语表失败：${String(e)}`, "error"));
+    if (type === "pdfTranslateCancel") {
+      pdfTranslationManager.cancel({
+        jobId: typeof msg.jobId === "string" ? msg.jobId : undefined,
+        page: typeof msg.page === "number" ? msg.page : undefined,
+        all: Boolean(msg.all),
+      });
       return;
     }
     if (type === "savePdfTableCsv") {
@@ -1148,6 +1449,9 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
         contextAfter: typeof msg.contextAfter === "string" ? msg.contextAfter : "",
         cfi: String(msg.cfi || currentCfi()),
         page: Number(msg.page || currentPage()),
+        pdfRects: Array.isArray(msg.pdfRects)
+          ? (msg.pdfRects as SelectionPayload["pdfRects"])
+          : undefined,
         rect: (msg.rect as SelectionPayload["rect"]) || { x: 240, y: 180, width: 120, height: 24 },
       };
       if (!sel.text) return;
@@ -1314,7 +1618,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     if (type === "highlightClick") {
       armTapZoneSuppression();
       const id = String(msg.id || "").trim();
-      const hit = id ? highlights().find((h) => h.id === id) : undefined;
+      const hit = id ? highlightById(id) : undefined;
       if (!hit) {
         inspectorTab.set("notes");
         inspectorVisible.set(true);
@@ -1332,6 +1636,38 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
           size: { width: rect.width, height: rect.height },
         });
       });
+      return;
+    }
+    if (type === "resizeHighlightPreview") {
+      const id = String(msg.id || "").trim();
+      const cur = resizingBookHighlight();
+      if (cur && cur.id === id) {
+        resizingBookHighlight.set({
+          ...cur,
+          mode: "handles",
+          previewText: String(msg.text || cur.previewText || ""),
+          previewCfi: String(msg.cfi || cur.previewCfi || ""),
+        });
+      }
+      return;
+    }
+    if (type === "resizeHighlightCommit") {
+      const id = String(msg.id || "").trim();
+      const text = String(msg.text || "").trim();
+      const cfi = String(msg.cfi || "").trim();
+      if (id && text) {
+        void commitBookHighlightRangeFromHandle(id, text, cfi);
+      } else {
+        resizingBookHighlight.set(null);
+      }
+      return;
+    }
+    if (type === "resizeHighlightUnsupported") {
+      const id = String(msg.id || "").trim();
+      const cur = resizingBookHighlight();
+      if (cur && cur.id === id) {
+        resizingBookHighlight.set({ id, mode: "reselect" });
+      }
       return;
     }
     if (type === "searchResults") {
@@ -1352,58 +1688,72 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     }
     if (type === "aiContextReady") {
       const text = String(msg.text || "");
+      const kind = (msg.kind as BookAiContextState["kind"]) || "page";
+      const nextCtx: BookAiContextState | null = text.trim()
+        ? {
+            kind,
+            label: String(msg.label || "当前页"),
+            text,
+            sourceChars: Number(msg.sourceChars || text.length),
+            cfi: String(msg.cfi || currentCfi()),
+            page: Number(msg.page || currentPage()),
+          }
+        : null;
       if (pendingChapterResolver) {
         const res = pendingChapterResolver;
         pendingChapterResolver = null;
         res(text);
       }
-      if (aiContext()?.kind !== "selection" && text.trim()) {
-        aiContext.set({
-          kind: (msg.kind as BookAiContextState["kind"]) || "page",
-          label: String(msg.label || "当前页"),
-          text,
-          sourceChars: Number(msg.sourceChars || text.length),
-          cfi: String(msg.cfi || currentCfi()),
-          page: Number(msg.page || currentPage()),
-        });
+      if (aiContext()?.kind !== "selection" && nextCtx) {
+        aiContext.set(nextCtx);
+      }
+      if (
+        (kind === "pdfFull" || kind === "pdfFullTrimmed") &&
+        pendingPdfFullResolver
+      ) {
+        if (pendingPdfFullTimer) {
+          clearTimeout(pendingPdfFullTimer);
+          pendingPdfFullTimer = null;
+        }
+        const res = pendingPdfFullResolver;
+        pendingPdfFullResolver = null;
+        res(aiContext()?.kind === "selection" ? aiContext() : nextCtx);
       }
       return;
     }
     if (type === "ttsItemsReady") {
       const items = (Array.isArray(msg.items) ? msg.items : []) as TtsSentenceItem[];
+      const b = book();
+      const owner = bookTtsOwner();
+      ttsExtracting.set(false);
       ttsHasNextSection.set(Boolean(msg.hasNext));
-      if (!items.length) {
-        sipTts.stop(BOOK_TTS_OWNER);
-        notify("当前页没有可朗读的文字内容");
+      if (!items.length || !b || !owner) {
+        if (owner) sipTts.stop(owner);
+        if (msg.scope !== "nextSection") {
+          notify("当前页没有可朗读的文字内容");
+        }
         return;
       }
+      const keepFollow = msg.scope === "nextSection" ? sipTts.follow() : true;
       sipTts.start({
-        ownerId: BOOK_TTS_OWNER,
+        ownerId: owner,
         items,
         index: 0,
+        follow: keepFollow,
         selectionOnly: ttsSelectionScope(),
         nowPlaying: {
-          title: book()?.title || "Sip · 细品",
+          title: b.title || "Sip · 细品",
           subtitle: currentChapter() || "",
         },
-        callbacks: {
-          onSegment: (item) => {
-            postToCanvas({
-              type: "ttsHighlight",
-              cfi: item.cfi,
-              page: item.page,
-              text: item.text,
-              follow: sipTts.follow(),
-              spotlight: Boolean(bookAppearance().ttsSpotlight),
-            });
-          },
-          onProgress: (progress) => {
-            postToCanvas({ type: "ttsProgress", progress });
-          },
-          onClearHighlight: () => postToCanvas({ type: "ttsClear" }),
-          hasNextSection: () => !ttsSelectionScope() && ttsHasNextSection(),
-          onNeedNextSection: () => postToCanvas({ type: "ttsExtract", scope: "nextSection" }),
+        meta: {
+          kind: "book",
+          bookId: b.id,
+          title: b.title || "Sip · 细品",
+          subtitle: currentChapter() || b.author || "",
+          cover: bookCoverSrc(b),
         },
+        callbacks: makeBookTtsCallbacks(),
+        actions: makeBookTtsActions(),
       });
       return;
     }
@@ -1421,6 +1771,21 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
     }
     if (type === "tapZone") {
       if (suppressTapZone) return;
+      const zone = String(msg.zone || "");
+      if (zone === "left" || zone === "right") {
+        if (
+          bookAppearance().readMode === "paginated" &&
+          bookAppearance().clickTurnPage !== false &&
+          !activeHighlight() &&
+          !selection() &&
+          !aaPopoverOpen() &&
+          !overflowOpen() &&
+          !timerPopoverOpen()
+        ) {
+          postToCanvas({ type: "navigate", action: zone });
+        }
+        return;
+      }
       if (focusMode()) hudVisible.update((v) => !v);
       return;
     }
@@ -1467,7 +1832,9 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
 
   const matchedBookHighlight = computed(() => {
     if (!selection() || !book()) return null;
-    return findOverlappingHighlight(selectedPassage(), highlights());
+    const passage = selectedPassage();
+    const id = passage.quote.sourceId;
+    return findOverlappingHighlight(passage, id ? highlightsForSource(id) : highlights());
   });
 
   function selectedPassage(){
@@ -1608,24 +1975,123 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   }
 
   // ── Read-Aloud TTS Transport Controller (delegated to shared sipTts) ───────
+  function makeBookTtsCallbacks(): TtsOwnerCallbacks {
+    return {
+      onSegment: (item) => {
+        const hl = speechHighlight();
+        const fl = sipTts.follow();
+        if (!hl && !fl) return postToCanvas({ type: "ttsClear" });
+        postToCanvas({
+          type: "ttsHighlight",
+          id: item.id,
+          cfi: item.cfi,
+          page: item.page,
+          text: item.text,
+          follow: fl,
+          highlight: hl,
+          spotlight: Boolean(bookAppearance().ttsSpotlight),
+        });
+      },
+      onProgress: (progress) => {
+        if (sipTts.follow()) postToCanvas({ type: "ttsProgress", progress });
+      },
+      onClearHighlight: () => postToCanvas({ type: "ttsClear" }),
+      hasNextSection: () => !ttsSelectionScope() && ttsHasNextSection(),
+      onNeedNextSection: () => {
+        const list = sipTts.items();
+        const lastPage = list[list.length - 1]?.page;
+        const afterSectionIndex = typeof lastPage === "number" && lastPage > 0 ? lastPage - 1 : undefined;
+        postToCanvas({
+          type: "ttsExtract",
+          scope: "nextSection",
+          follow: sipTts.follow(),
+          afterSectionIndex,
+        });
+      },
+    };
+  }
+
+  function makeBookTtsActions(): TtsSessionActions {
+    return {
+      onLocate: locateActiveTtsSentence,
+      onReadFromHere: () => startReadAloud("currentPage"),
+      spotlight: () => Boolean(bookAppearance().ttsSpotlight),
+      onToggleSpotlight: () => {
+        const next = !bookAppearance().ttsSpotlight;
+        void updateBookAppearance({ ttsSpotlight: next });
+        postToCanvas({ type: "setTtsSpotlight", enabled: next });
+      },
+      isViewingSource: () =>
+        activeChannel().mode === "book-reader" && activeBookDetail()?.book.id === book()?.id,
+    };
+  }
+
   function stopTtsPlayback() {
-    sipTts.stop(BOOK_TTS_OWNER);
+    ttsExtracting.set(false);
+    const owner = bookTtsOwner();
+    if (owner) sipTts.stop(owner);
     postToCanvas({ type: "ttsClear" });
   }
 
-  function startReadAloud(scope: "currentPage" | "selection" = "currentPage") {
+  function startReadAloud(
+    scope: "currentPage" | "selection" | "fromSelection" = "currentPage",
+    selectionOverride?: SelectionPayload | null
+  ) {
     if (readAlongOpen()) readAlongOpen.set(false);
     if (smilPlaying()) smilPlaying.set(false);
-    ttsOpen.set(true);
+    ttsExtracting.set(true);
     ttsSelectionScope.set(scope === "selection");
-    postToCanvas({ type: "ttsExtract", scope });
+    const sel = selectionOverride ?? selection();
+    postToCanvas({
+      type: "ttsExtract",
+      scope,
+      selection:
+        (scope === "selection" || scope === "fromSelection") && sel
+          ? { text: sel.text, sentence: sel.sentence, cfi: sel.cfi, page: sel.page }
+          : undefined,
+    });
   }
+
+  const bookTtsActive = computed(() => {
+    const owner = bookTtsOwner();
+    return Boolean(owner && sipTts.isOwner(owner) && sipTts.state() !== "idle");
+  });
+  // Reattach live canvas highlighting & floating bar actions when returning to an actively-read book
+  effect(() => {
+    const loaded = loadedBookId();
+    const b = book();
+    const owner = bookTtsOwner();
+    if (!webViewReady || !loaded || !b || loaded !== b.id || !owner || !bookTtsActive()) return;
+    sipTts.attachCallbacks(owner, makeBookTtsCallbacks(), makeBookTtsActions());
+    const item = untracked(() => sipTts.items()[sipTts.index()]);
+    if (item && untracked(() => speechHighlight())) {
+      postToCanvas({
+        type: "ttsHighlight",
+        id: item.id,
+        cfi: item.cfi,
+        page: item.page,
+        text: item.text,
+        follow: untracked(() => sipTts.follow()),
+        spotlight: untracked(() => Boolean(bookAppearance().ttsSpotlight)),
+      });
+    }
+  });
 
   function locateActiveTtsSentence() {
     const it = sipTts.items()[sipTts.index()];
     if (!it) return;
-    if (it.cfi) postToCanvas({ type: "navigate", action: "gotoCfi", target: it.cfi });
-    else if (it.page) postToCanvas({ type: "navigate", action: "gotoPage", target: it.page });
+    if (it.cfi) postToCanvas({ type: "navigate", action: "gotoCfi", target: it.cfi, reason: "tts-follow" });
+    else if (it.page) postToCanvas({ type: "navigate", action: "gotoPage", target: it.page, reason: "tts-follow" });
+    postToCanvas({
+      type: "ttsHighlight",
+      id: it.id,
+      cfi: it.cfi,
+      page: it.page,
+      text: it.text,
+      follow: true,
+      highlight: speechHighlight(),
+      spotlight: Boolean(bookAppearance().ttsSpotlight),
+    });
   }
 
   const activeTheme = computed(() => {
@@ -1645,7 +2111,11 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   const hudPillActiveBg = () => (isDarkCanvas() ? "#2E3236" : "#FFFFFF");
 
   return (
-    <View class="flex-1 flex-row overflow-hidden" style={{ backgroundColor: activeTheme().bg }}>
+    <View
+      class="flex-1 flex-row overflow-hidden relative"
+      style={{ backgroundColor: activeTheme().bg }}
+      onLayout={(e) => workspaceWidth.set(Math.round(e.bounds.size.width))}
+    >
       {/* Main Book Reading Column */}
       <View class="flex-1 min-w-0 flex-col overflow-hidden relative">
         {/* Top Quiet HUD */}
@@ -1880,7 +2350,6 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                   const next = !readAlongOpen();
                   readAlongOpen.set(next);
                   if (next) {
-                    ttsOpen.set(false);
                     stopTtsPlayback();
                     if (!bookAudioState() && activeBookDetail()?.audioState) {
                       bookAudioState.set(activeBookDetail()!.audioState!);
@@ -1946,7 +2415,6 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                 onPress={() => {
                   if (ttsOpen()) {
                     stopTtsPlayback();
-                    ttsOpen.set(false);
                   } else {
                     startReadAloud("currentPage");
                   }
@@ -1962,10 +2430,10 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                 }
               >
                 <If
-                  when={ttsOpen() && sipTts.isOwner(BOOK_TTS_OWNER) && sipTts.state() === "loading"}
+                  when={ttsOpen() && sipTts.isOwner(bookTtsOwner()) && sipTts.state() === "loading"}
                   else={
                     <If
-                      when={ttsOpen() && sipTts.isOwner(BOOK_TTS_OWNER) && sipTts.state() === "playing"}
+                      when={ttsOpen() && sipTts.isOwner(bookTtsOwner()) && sipTts.state() === "playing"}
                       else={
                         <Ico
                           icon={Volume2}
@@ -1982,9 +2450,9 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                 </If>
                 <If when={ttsOpen()}>
                   <Text class="text-[11px] font-semibold text-sip-accent">
-                    {sipTts.isOwner(BOOK_TTS_OWNER) && sipTts.state() === "loading"
+                    {sipTts.isOwner(bookTtsOwner()) && sipTts.state() === "loading"
                       ? "合成中…"
-                      : sipTts.isOwner(BOOK_TTS_OWNER) && sipTts.state() === "playing"
+                      : sipTts.isOwner(bookTtsOwner()) && sipTts.state() === "playing"
                         ? "朗读中"
                         : "已暂停"}
                   </Text>
@@ -2014,6 +2482,48 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                     void openBookReader(b.id, { targetCfi: `epubcfi(/6/${2 * (matchedIdx + 1)}!/4/2)` });
                   }}
                 />
+              </If>
+
+              {/* One-click Reading Mode Toggle (Paginated / Waterfall Scroll, remembered per book) */}
+              <If when={isPdf() || !fixedPages()}>
+                <View
+                  testID="book-read-mode-toggle"
+                  onPress={() => {
+                    const next = effectiveReadMode() === "scroll" ? "paginated" : "scroll";
+                    void setBookReadMode(book()?.id, next);
+                  }}
+                  role="button"
+                  accessibilityLabel={effectiveReadMode() === "scroll" ? "切换为翻页模式" : "切换为瀑布滚动"}
+                  tooltip={
+                    <SipTooltip
+                      label={() =>
+                        effectiveReadMode() === "scroll"
+                          ? "切换为翻页（本书记住）"
+                          : "切换为滚动（本书记住）"
+                      }
+                    />
+                  }
+                  activeStyle={sipPressStyle(false, 0.96)}
+                  style={{
+                    cursor: "pointer",
+                    backgroundColor: effectiveReadMode() === "scroll" ? "rgba(233,111,26,0.14)" : hudPillBg(),
+                    borderColor: effectiveReadMode() === "scroll" ? "rgba(233,111,26,0.40)" : activeTheme().border,
+                    ...sipColorTransition(120),
+                  }}
+                  class="h-7 px-2 rounded-lg border flex-row items-center gap-1"
+                >
+                  <Ico
+                    icon={effectiveReadMode() === "scroll" ? Rows2 : BookOpen}
+                    size={12.5}
+                    class={effectiveReadMode() === "scroll" ? SIP_ACCENT.text : hudMutedClass()}
+                  />
+                  <Text
+                    class="text-[11px] font-semibold"
+                    style={{ color: effectiveReadMode() === "scroll" ? SIP_ACCENT.mark : hudMuted() }}
+                  >
+                    {effectiveReadMode() === "scroll" ? "滚动" : "翻页"}
+                  </Text>
+                </View>
               </If>
 
               {/* Aa Appearance & Typography */}
@@ -2060,6 +2570,8 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
               {/* Reader Overflow */}
               <View ref={overflowOpenAnchor.ref}
                 testID="book-more-options"
+                accessibilityLabel={t("moreMenu.book")}
+                tooltip={<SipTooltip label={() => t("moreMenu.book")} disabled={overflowOpen} />}
                 onPress={() => {
                   overflowOpen.update((v) => !v);
                   aaPopoverOpen.set(false);
@@ -2093,25 +2605,6 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
             postToCanvas({ type: "navigate", action: "gotoFraction", target: frac })
           }
         />
-
-        {/* Unified Zero-Jitter Read-Aloud Transport Bar */}
-        <If when={ttsOpen()}>
-          <TtsTransportBar
-            hudBackdrop
-            spotlight={() => Boolean(bookAppearance().ttsSpotlight)}
-            onToggleSpotlight={() => {
-              const next = !bookAppearance().ttsSpotlight;
-              void updateBookAppearance({ ttsSpotlight: next });
-              postToCanvas({ type: "setTtsSpotlight", enabled: next });
-            }}
-            onClose={() => {
-              stopTtsPlayback();
-              ttsOpen.set(false);
-            }}
-            onLocate={locateActiveTtsSentence}
-            onReadFromHere={() => startReadAloud("currentPage")}
-          />
-        </If>
 
         {/* Dedicated Zero-Modifier PDF Annotation Bar (Select / Region / Ink / Text / Erase) */}
         <If when={hudVisible() && isPdf() && pdfAnnotBarOpen()}>
@@ -2294,8 +2787,12 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
         </If>
 
         {/* Native WKWebView Book Rendering Canvas */}
-        <View class="flex-1 relative overflow-hidden" ref={r=>{canvas=r;}}
-          onLayout={e => resizeCanvas(Math.round(e.bounds.size.width))}>
+        <View
+          class="flex-1 relative overflow-hidden"
+          ref={r=>{canvas=r;}}
+          style={{ paddingRight: inspectorVisible() && Boolean(book()) ? BOOK_WEBVIEW_GUTTER : 0 }}
+          onLayout={e => resizeCanvas(Math.round(e.bounds.size.width))}
+        >
           <If
             when={Boolean(detail()?.engineUrl) && !activeBookLoading()}
             else={
@@ -2367,9 +2864,16 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
             </If>
           </If>
 
-          <If when={selection() && selectionBounds() && book()}>
+          <If when={splitterDragging()}>
+            <View
+              testID="book-splitter-drag-shield"
+              style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 40, cursor: "col-resize" }}
+            />
+          </If>
+
+          <If when={selection() && selectionBounds() && book() && !resizingBookHighlight()}>
             <Overlay anchor={selectionBounds()} placement="top" align="center" offset={8} margin={12}
-              onPressOutside={clearSelection} onCancel={clearSelection}>
+              onPressOutside={() => { armTapZoneSuppression(); clearSelection(); }} onCancel={clearSelection}>
               <If
                 when={Boolean(inlinePopoverMode())}
                 else={
@@ -2380,12 +2884,20 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                         prefix="book"
                         passage={selectedPassage}
                         matchedHighlight={matchedBookHighlight}
+                        onUpdateRange={(h) => void commitBookHighlightRangeFromSelection(h.id)}
                         close={clearSelection}
                         hold={(v) => held.set(v)}
                         noteOpen={selectionNoteOpen}
                         ask={askAboutSelection}
                         read={() => {
-                          startReadAloud("selection");
+                          const sel = selection();
+                          startReadAloud("selection", sel);
+                          selection.set(null);
+                          held.set(false);
+                        }}
+                        readFromHere={() => {
+                          const sel = selection();
+                          startReadAloud("fromSelection", sel);
                           selection.set(null);
                           held.set(false);
                         }}
@@ -2480,6 +2992,73 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
             </Overlay>
           </If>
 
+          <If when={Boolean(resizingBookHighlight())}>
+            <View
+              testID="book-resize-highlight-bar"
+              class="absolute top-3 left-0 right-0 items-center"
+              style={{ zIndex: 45, pointerEvents: "box-none" }}
+            >
+              <View
+                class="flex-row items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 shadow-md"
+                style={{ pointerEvents: "auto" }}
+              >
+                <Ico icon={MoveHorizontal} size={13} class={SIP_ACCENT.text} />
+                <Text class="text-[12px] font-medium text-foreground">
+                  {t(resizingBookHighlight()?.mode === "handles" ? "highlight.dragHandlesHint" : "highlight.reselectHint")}
+                </Text>
+                <View
+                  role="button"
+                  testID="book-resize-confirm"
+                  accessibilityLabel={t("highlight.updateRange")}
+                  accessibilityState={{
+                    disabled:
+                      resizingBookBusy() ||
+                      (resizingBookHighlight()?.mode === "reselect" && !selection()?.text?.trim()),
+                  }}
+                  tooltip={<SipTooltip label={() => t("highlight.updateRangeTooltip")} />}
+                  onPress={() => {
+                    const st = resizingBookHighlight();
+                    if (!st || resizingBookBusy()) return;
+                    if (st.mode === "handles") {
+                      postToCanvas({ type: "commitResizeHighlight" });
+                    } else if (selection()?.text?.trim()) {
+                      void commitBookHighlightRangeFromSelection(st.id);
+                    }
+                  }}
+                  style={{
+                    cursor:
+                      !resizingBookBusy() &&
+                      (resizingBookHighlight()?.mode === "handles" || Boolean(selection()?.text?.trim()))
+                        ? "pointer"
+                        : "default",
+                    opacity:
+                      !resizingBookBusy() &&
+                      (resizingBookHighlight()?.mode === "handles" || Boolean(selection()?.text?.trim()))
+                        ? 1
+                        : 0.4,
+                    width: 24,
+                    height: 24,
+                    ...sipButtonTransition(),
+                  }}
+                  class="items-center justify-center rounded-full bg-sip-dot/15 hover:bg-sip-dot/25"
+                >
+                  <Ico icon={Check} size={13} class={SIP_ACCENT.text} />
+                </View>
+                <View
+                  role="button"
+                  testID="book-resize-cancel"
+                  accessibilityLabel={t("highlights.cancel")}
+                  tooltip={<SipTooltip label={() => t("highlights.cancel")} shortcut="Esc" />}
+                  onPress={cancelBookHighlightResize}
+                  style={{ cursor: "pointer", width: 24, height: 24, ...sipButtonTransition() }}
+                  class="items-center justify-center rounded-full hover:bg-accent"
+                >
+                  <Ico icon={X} size={13} class="text-muted-foreground" />
+                </View>
+              </View>
+            </View>
+          </If>
+
           <If when={activeHighlightItem() && activeHighlightBounds()}>
             <Overlay
               anchor={activeHighlightBounds()}
@@ -2487,12 +3066,16 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
               align="center"
               offset={8}
               margin={12}
-              onPressOutside={clearActiveHighlight}
+              onPressOutside={() => { armTapZoneSuppression(); clearActiveHighlight(); }}
               onCancel={clearActiveHighlight}
             >
               <BookHighlightPopover
                 highlight={() => activeHighlightItem()!}
                 onClose={clearActiveHighlight}
+                onStartResize={() => {
+                  const h = activeHighlightItem();
+                  if (h) startBookHighlightResize(h);
+                }}
                 onViewInInspector={() => {
                   inspectorTab.set("notes");
                   inspectorVisible.set(true);
@@ -2504,7 +3087,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
 
           {/* Popover: Aa Appearance & 12 Reading Themes (Native Popover Vibrancy) */}
           <If when={aaPopoverOpen()}>
-            <Popup anchor={aaPopoverOpenAnchor} close={()=>aaPopoverOpen.set(false)}>
+            <Popup anchor={aaPopoverOpenAnchor} close={closeAaPopover}>
             <View
               class="w-[320px] max-h-[82%] rounded-2xl border border-border bg-card shadow-2xl overflow-hidden"
             >
@@ -2513,8 +3096,60 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                   <Text class="text-[13.5px] font-semibold text-foreground">
                     阅读排版与主题
                   </Text>
-                  <View onPress={() => aaPopoverOpen.set(false)} role="button" style={{ cursor: "pointer" }}>
+                  <View onPress={closeAaPopover} role="button" style={{ cursor: "pointer" }}>
                     <Ico icon={X} size={14} class="text-muted-foreground" />
+                  </View>
+                </View>
+
+                {/* Reading Mode (Per-book remembered + global default) */}
+                <View class="gap-1.5 pb-2 border-b border-border">
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-[11.5px] font-medium text-muted-foreground">本书阅读</Text>
+                    <View class="flex-row gap-1.5">
+                      <SipButton
+                        testID="book-mode-paginated"
+                        label={effectiveReadMode() === "paginated" ? "翻页 ✓" : "翻页"}
+                        size="sm"
+                        variant={effectiveReadMode() === "paginated" ? "primary" : "secondary"}
+                        onPress={() => void setBookReadMode(book()?.id, "paginated")}
+                      />
+                      <SipButton
+                        testID="book-mode-scroll"
+                        label={effectiveReadMode() === "scroll" ? "滚动 ✓" : "滚动"}
+                        size="sm"
+                        variant={effectiveReadMode() === "scroll" ? "primary" : "secondary"}
+                        onPress={() => void setBookReadMode(book()?.id, "scroll")}
+                      />
+                      <If when={effectiveReadMode() === "paginated"}>
+                        <SipButton
+                          label={bookAppearance().columns === "2" ? "双页 ✓" : "双页"}
+                          size="sm"
+                          variant={bookAppearance().columns === "2" ? "primary" : "secondary"}
+                          onPress={() =>
+                            void updateBookAppearance({
+                              columns: bookAppearance().columns === "2" ? "1" : "2",
+                            })
+                          }
+                        />
+                      </If>
+                    </View>
+                  </View>
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-[11px] text-muted-foreground">新书默认</Text>
+                    <View class="flex-row gap-1">
+                      <SipButton
+                        label={bookAppearance().readMode !== "scroll" ? "翻页 ✓" : "翻页"}
+                        size="xs"
+                        variant={bookAppearance().readMode !== "scroll" ? "primary" : "ghost"}
+                        onPress={() => void setDefaultBookReadMode("paginated")}
+                      />
+                      <SipButton
+                        label={bookAppearance().readMode === "scroll" ? "滚动 ✓" : "滚动"}
+                        size="xs"
+                        variant={bookAppearance().readMode === "scroll" ? "primary" : "ghost"}
+                        onPress={() => void setDefaultBookReadMode("scroll")}
+                      />
+                    </View>
                   </View>
                 </View>
 
@@ -2624,48 +3259,113 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                   </View>
                 </View>
 
-                {/* Read Mode & Columns */}
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-[12px] text-muted-foreground">翻页与分栏</Text>
-                  <View class="flex-row gap-1.5">
-                    <SipButton
-                      label={bookAppearance().readMode === "paginated" ? "翻页 ✓" : "翻页"}
-                      variant={bookAppearance().readMode === "paginated" ? "primary" : "secondary"}
-                      onPress={() => void updateBookAppearance({ readMode: "paginated" })}
-                    />
-                    <SipButton
-                      label={bookAppearance().readMode === "scroll" ? "滚动 ✓" : "滚动"}
-                      variant={bookAppearance().readMode === "scroll" ? "primary" : "secondary"}
-                      onPress={() => void updateBookAppearance({ readMode: "scroll" })}
-                    />
-                    <SipButton
-                      label={bookAppearance().columns === "2" ? "双页 ✓" : "双页"}
-                      variant={bookAppearance().columns === "2" ? "primary" : "secondary"}
-                      onPress={() =>
-                        void updateBookAppearance({
-                          columns: bookAppearance().columns === "2" ? "1" : "2",
-                        })
-                      }
-                    />
+                {/* Progressive disclosure: width, page-turn gestures, Calibre spacers, E-ink */}
+                <View class="gap-2.5 pt-2.5 border-t border-border">
+                  <View
+                    testID="book-aa-more-toggle"
+                    onPress={() => aaMoreOpen.update((v) => !v)}
+                    role="button"
+                    style={{ cursor: "pointer", ...sipColorTransition(120) }}
+                    class="flex-row items-center justify-between rounded-lg px-1 py-1 hover:bg-accent/60 active:opacity-75"
+                  >
+                    <Text class="text-[12px] font-medium text-muted-foreground">更多选项</Text>
+                    <View class="flex-row items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5">
+                      <Text class="text-[11px] text-foreground">
+                        {() =>
+                          bookAppearance().pageWidth === "narrow"
+                            ? "窄"
+                            : bookAppearance().pageWidth === "wide"
+                              ? "宽"
+                              : "标准"
+                        }
+                      </Text>
+                      <Ico
+                        icon={aaMoreOpen() ? ChevronUp : ChevronDown}
+                        size={11}
+                        class="text-muted-foreground"
+                      />
+                    </View>
                   </View>
-                </View>
 
-                {/* Extra toggles: Calibre blank paragraph compression & E-ink */}
-                <View class="flex-row flex-wrap gap-2 pt-2 border-t border-border">
-                  <SipButton
-                    label={bookAppearance().compactEpubSpacers ? "压缩 Calibre 空行 ✓" : "压缩 Calibre 空行"}
-                    variant="secondary"
-                    onPress={() =>
-                      void updateBookAppearance({
-                        compactEpubSpacers: !bookAppearance().compactEpubSpacers,
-                      })
-                    }
-                  />
-                  <SipButton
-                    label={bookAppearance().eink ? "电子墨水屏 ✓" : "电子墨水屏"}
-                    variant="secondary"
-                    onPress={() => void updateBookAppearance({ eink: !bookAppearance().eink })}
-                  />
+                  <If when={aaMoreOpen()}>
+                    <View class="gap-3">
+                      <View class="flex-row items-center justify-between">
+                        <Text class="text-[12px] text-muted-foreground">页面宽度</Text>
+                        <View class="flex-row gap-1.5">
+                          {(
+                            [
+                              { id: "narrow", label: "窄" },
+                              { id: "standard", label: "标准" },
+                              { id: "wide", label: "宽" },
+                            ] as const
+                          ).map((preset) => {
+                            const active = () => (bookAppearance().pageWidth ?? "standard") === preset.id;
+                            return (
+                              <SipButton
+                                testID={`book-width-${preset.id}`}
+                                label={active() ? `${preset.label} ✓` : preset.label}
+                                variant={active() ? "primary" : "secondary"}
+                                onPress={() => void updateBookAppearance({ pageWidth: preset.id })}
+                              />
+                            );
+                          })}
+                        </View>
+                      </View>
+
+                      <If when={effectiveReadMode() === "paginated"}>
+                        <View class="flex-row items-center justify-between gap-2">
+                          <Text class="text-[12px] text-muted-foreground">翻页方式</Text>
+                          <View class="flex-row flex-wrap justify-end gap-1.5">
+                            <SipButton
+                              testID="book-toggle-click-turn"
+                              label={
+                                bookAppearance().clickTurnPage !== false
+                                  ? "点击左右翻页 ✓"
+                                  : "点击左右翻页"
+                              }
+                              variant={bookAppearance().clickTurnPage !== false ? "primary" : "secondary"}
+                              onPress={() =>
+                                void updateBookAppearance({
+                                  clickTurnPage: bookAppearance().clickTurnPage === false,
+                                })
+                              }
+                            />
+                            <SipButton
+                              testID="book-toggle-wheel-turn"
+                              label={
+                                bookAppearance().wheelTurnPage !== false
+                                  ? "滚轮翻页 ✓"
+                                  : "滚轮翻页"
+                              }
+                              variant={bookAppearance().wheelTurnPage !== false ? "primary" : "secondary"}
+                              onPress={() =>
+                                void updateBookAppearance({
+                                  wheelTurnPage: bookAppearance().wheelTurnPage === false,
+                                })
+                              }
+                            />
+                          </View>
+                        </View>
+                      </If>
+
+                      <View class="flex-row flex-wrap gap-2 pt-2 border-t border-border/60">
+                        <SipButton
+                          label={bookAppearance().compactEpubSpacers ? "压缩 Calibre 空行 ✓" : "压缩 Calibre 空行"}
+                          variant="secondary"
+                          onPress={() =>
+                            void updateBookAppearance({
+                              compactEpubSpacers: !bookAppearance().compactEpubSpacers,
+                            })
+                          }
+                        />
+                        <SipButton
+                          label={bookAppearance().eink ? "电子墨水屏 ✓" : "电子墨水屏"}
+                          variant="secondary"
+                          onPress={() => void updateBookAppearance({ eink: !bookAppearance().eink })}
+                        />
+                      </View>
+                    </View>
+                  </If>
                 </View>
               </Scroll>
             </View>
@@ -2712,200 +3412,144 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
           {/* Popover: Overflow Menu */}
           <If when={overflowOpen()}>
             <Popup anchor={overflowOpenAnchor} close={()=>overflowOpen.set(false)}>
-            <View
-              class="w-[210px] rounded-xl border border-border bg-card p-1.5 gap-0.5 shadow-xl"
-            >
-              <View
-                onPress={() => {
-                  overflowOpen.set(false);
-                  focusMode.update((v) => !v);
-                  if (focusMode()) hudVisible.set(false);
-                }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-accent"
-              >
-                <Text class="text-[12.5px] text-foreground">
-                  {focusMode() ? "退出专注隐匿 HUD" : "专注阅读模式（点中央唤出 HUD）"}
-                </Text>
-              </View>
-              <View
-                testID="book-overflow-toggle-timer"
-                onPress={() => {
-                  const next = bookAppearance().showReadingTimer !== true;
-                  overflowOpen.set(false);
-                  if (!next) timerPopoverOpen.set(false);
-                  void updateBookAppearance({ showReadingTimer: next });
-                  notify(next ? "已开启顶栏阅读计时器" : "已隐藏顶栏阅读计时器（后台仍累计时长）");
-                }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
-              >
-                <Text class="text-[12.5px] text-foreground">
-                  {bookAppearance().showReadingTimer === true
-                    ? "隐藏顶栏阅读计时器"
-                    : "显示顶栏阅读计时器"}
-                </Text>
-              </View>
-              <View
-                onPress={async () => {
-                  overflowOpen.set(false);
-                  const b = book();
-                  if (!b) return;
-                  const res = await sipApi.exportBookReadingNote(b.id);
-                  await Clipboard.write({ text: res.markdown });
-                  notify(`已复制《${b.title}》Markdown 笔记`);
-                }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-accent"
-              >
-                <Text class="text-[12.5px] text-foreground">导出本书 Markdown 笔记</Text>
-              </View>
-              <View
-                onPress={() => {
-                  overflowOpen.set(false);
-                  void exportBookNoteToFolder();
-                }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
-              >
-                <Text class="text-[12.5px] text-foreground">同步/导出 Markdown 到文件夹…</Text>
-              </View>
-              <If when={isPdf()}>
-                <View
+              <SipPopoverCard class="p-1.5 gap-0.5" style={{ width: 250 }}>
+                <MoreMenuItem icon={focusMode() ? Minimize2 : Maximize2} testID="book-toggle-focus"
+                  label={() => t(focusMode() ? "moreMenu.exitFocus" : "moreMenu.focus")}
                   onPress={() => {
                     overflowOpen.set(false);
-                    inspectorTab.set("notes");
-                    inspectorVisible.set(true);
-                    void runSmartAnnotations();
+                    focusMode.update((v) => !v);
+                    if (focusMode()) hudVisible.set(false);
                   }}
-                  role="button"
-                  style={{ cursor: smartAnnotBusy() ? "default" : "pointer" }}
-                  class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
-                >
-                  <Text class="text-[12.5px] text-foreground">
-                    {smartAnnotBusy() ? "正在生成 AI 标重点候选…" : "AI 预读标重点（本页）"}
-                  </Text>
-                </View>
-                <View
+                />
+                <MoreMenuItem icon={Clock} testID="book-overflow-toggle-timer"
+                  label={() => t(bookAppearance().showReadingTimer === true ? "moreMenu.hideTimer" : "moreMenu.showTimer")}
+                  onPress={() => {
+                    const next = bookAppearance().showReadingTimer !== true;
+                    overflowOpen.set(false);
+                    if (!next) timerPopoverOpen.set(false);
+                    void updateBookAppearance({ showReadingTimer: next });
+                    notify(next ? "已开启顶栏阅读计时器" : "已隐藏顶栏阅读计时器（后台仍累计时长）");
+                  }}
+                />
+                <MoreMenuItem icon={CheckCircle2}
+                  label={t("moreMenu.finished")}
                   onPress={() => {
                     overflowOpen.set(false);
-                    postToCanvas({ type: "openPdfPageLightbox", page: currentPage() });
+                    const b = book();
+                    if (b) void updateBookStatusOrMeta(b.id, { status: "finished" });
+                    notify("已标记本书为「已读」");
                   }}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
-                >
-                  <Text class="text-[12.5px] text-foreground">打开原页高清灯箱</Text>
-                </View>
-                <View
+                />
+                <MoreMenuDivider />
+                <If when={currentBookUndoStack().length > 0}>
+                  <MoreMenuItem icon={RotateCcw}
+                    label={() => t("moreMenu.undo", { n: currentBookUndoStack().length })}
+                    onPress={() => {
+                      overflowOpen.set(false);
+                      void undoLastHighlight();
+                    }}
+                  />
+                </If>
+                <MoreMenuItem icon={Copy}
+                  label={t("moreMenu.copyNotes")}
+                  onPress={async () => {
+                    overflowOpen.set(false);
+                    const b = book();
+                    if (!b) return;
+                    const res = await sipApi.exportBookReadingNote(b.id);
+                    await Clipboard.write({ text: res.markdown });
+                    notify(`已复制《${b.title}》Markdown 笔记`);
+                  }}
+                />
+                <MoreMenuItem icon={FolderSync}
+                  label={t("moreMenu.saveNotes")}
                   onPress={() => {
                     overflowOpen.set(false);
-                    triggerExportAnnotatedPdf();
+                    void exportBookNoteToFolder();
                   }}
-                  role="button"
-                  style={{ cursor: exportingAnnotatedPdf() ? "default" : "pointer" }}
-                  class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
-                >
-                  <Text class="text-[12.5px] text-foreground">
-                    {exportingAnnotatedPdf()
-                      ? "正在导出带批注 PDF…"
-                      : "导出带批注原版 PDF（兼容预览）"}
-                  </Text>
-                </View>
-                <View
+                />
+                <Each of={enabledExportersFor("book_notes")}>
+                  {(plugin) => (
+                    <MoreMenuItem
+                      icon={FolderSync}
+                      label={() => pluginDisplayName(plugin())}
+                      onPress={async () => {
+                        overflowOpen.set(false);
+                        const b = book();
+                        if (!b) return;
+                        const p = plugin();
+                        try {
+                          const res = await sipApi.runPluginExport({
+                            pluginId: p.manifest.id,
+                            targetKind: "book_notes",
+                            targetId: b.id,
+                          });
+                          notify(typeof res.data?.message === "string" ? res.data.message : `已导出到 ${pluginDisplayName(p)}`);
+                        } catch (e) {
+                          notify(`导出失败：${String(e)}`, "error");
+                        }
+                      }}
+                    />
+                  )}
+                </Each>
+                <If when={isPdf()}>
+                  <MoreMenuDivider />
+                  <MoreMenuItem icon={Eye}
+                    label={t("moreMenu.page")}
+                    onPress={() => {
+                      overflowOpen.set(false);
+                      postToCanvas({ type: "openPdfPageLightbox", page: currentPage() });
+                    }}
+                  />
+                  <MoreMenuItem icon={Highlighter} busy={smartAnnotBusy}
+                    label={() => t(smartAnnotBusy() ? "moreMenu.markBusy" : "moreMenu.mark")}
+                    onPress={() => {
+                      overflowOpen.set(false);
+                      inspectorTab.set("notes");
+                      inspectorVisible.set(true);
+                      void runSmartAnnotations();
+                    }}
+                  />
+                  <MoreMenuItem icon={FileText} busy={exportingAnnotatedPdf}
+                    label={() => t(exportingAnnotatedPdf() ? "moreMenu.annotatedBusy" : "moreMenu.annotated")}
+                    onPress={() => {
+                      overflowOpen.set(false);
+                      triggerExportAnnotatedPdf();
+                    }}
+                  />
+                  <MoreMenuItem icon={Download} busy={layoutModelBusy}
+                    label={() => t(layoutModelBusy() ? "moreMenu.layoutBusy" : "moreMenu.layout")}
+                    onPress={() => {
+                      overflowOpen.set(false);
+                      void ensurePdfLayoutModel();
+                    }}
+                  />
+                </If>
+                <MoreMenuDivider />
+                <MoreMenuItem icon={ImageIcon}
+                  label={t("moreMenu.cover")}
                   onPress={() => {
                     overflowOpen.set(false);
-                    void ensurePdfLayoutModel();
+                    const b = book();
+                    if (b) metaScraperBookId.set(b.id);
                   }}
-                  role="button"
-                  style={{ cursor: layoutModelBusy() ? "default" : "pointer" }}
-                  class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
-                >
-                  <Text class="text-[12.5px] text-foreground">
-                    {layoutModelBusy()
-                      ? "正在下载本地版面模型…"
-                      : "下载本地深度版面模型（67MB）"}
-                  </Text>
-                </View>
-              </If>
-              <If when={currentBookUndoStack().length > 0}>
-                <View
+                />
+                <MoreMenuItem icon={Headphones}
+                  label={t("moreMenu.audio")}
                   onPress={() => {
                     overflowOpen.set(false);
-                    void undoLastHighlight();
+                    readAlongOpen.set(true);
                   }}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
-                >
-                  <Text class="text-[12.5px] text-foreground">
-                    撤销最近批注（{currentBookUndoStack().length}）
-                  </Text>
-                </View>
-              </If>
-              <View
-                onPress={() => {
-                  overflowOpen.set(false);
-                  const b = book();
-                  if (b) metaScraperBookId.set(b.id);
-                }}
-                role="button"
-                activeStyle={sipPressStyle(false, 0.985)}
-                style={{ cursor: "pointer", ...sipColorTransition(120) }}
-                class="rounded-lg px-3 py-2 hover:bg-accent"
-              >
-                <Text class="text-[12.5px] text-foreground">
-                  查找封面和作者…
-                </Text>
-              </View>
-              <View
-                onPress={() => {
-                  overflowOpen.set(false);
-                  readAlongOpen.set(true);
-                }}
-                role="button"
-                activeStyle={sipPressStyle(false, 0.985)}
-                style={{ cursor: "pointer", ...sipColorTransition(120) }}
-                class="rounded-lg px-3 py-2 hover:bg-accent"
-              >
-                <Text class="text-[12.5px] text-foreground">
-                  视听同步 / 关联本地有声书…
-                </Text>
-              </View>
-              <View
-                onPress={() => {
-                  overflowOpen.set(false);
-                  const b = book();
-                  if (b) kindleModalBookId.set(b.id);
-                }}
-                role="button"
-                activeStyle={sipPressStyle(false, 0.985)}
-                style={{ cursor: "pointer", ...sipColorTransition(120) }}
-                class="rounded-lg px-3 py-2 hover:bg-accent"
-              >
-                <Text class="text-[12.5px] text-foreground">
-                  Kindle / KOReader 传书与同步…
-                </Text>
-              </View>
-              <View
-                onPress={() => {
-                  overflowOpen.set(false);
-                  const b = book();
-                  if (b) void updateBookStatusOrMeta(b.id, { status: "finished" });
-                  notify("已标记本书为「已读」");
-                }}
-                role="button"
-                activeStyle={sipPressStyle(false, 0.985)}
-                style={{ cursor: "pointer", ...sipColorTransition(120) }}
-                class="rounded-lg px-3 py-2 hover:bg-accent"
-              >
-                <Text class="text-[12.5px] text-foreground">标记为已读</Text>
-              </View>
-            </View>
+                />
+                <MoreMenuItem icon={Send} testID="book-transfer"
+                  label={t("moreMenu.transfer")}
+                  onPress={() => {
+                    overflowOpen.set(false);
+                    const b = book();
+                    if (b) kindleModalBookId.set(b.id);
+                  }}
+                />
+              </SipPopoverCard>
             </Popup>
           </If>
         </View>
@@ -2913,7 +3557,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
         {/* Bottom Quiet Navigation Bar */}
         <If when={hudVisible()}>
           <View
-            onLayout={e => compactFooter.set(e.bounds.size.width < 500)}
+            onLayout={e => compactFooter.update((prev) => hysteresisBelow(prev, e.bounds.size.width, 492, 512))}
             class={`flex-row items-center justify-between border-t ${compactFooter() ? "px-2" : "px-5"}`}
             style={{
               height: 44,
@@ -2926,7 +3570,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
               onPress={() => postToCanvas({ type: "navigate", action: "prev" })}
               role="button"
               accessibilityLabel={t("bookNav.previous")}
-              tooltip={<SipTooltip label={() => t("bookNav.previous")} shortcut="← / ↑ / K / ⇧Space" placement="top" />}
+              tooltip={<SipTooltip label={() => t("bookNav.previous")} shortcut={effectiveReadMode() === "scroll" ? "↑ / K / ⇧Space" : "← / ↑ / K / ⇧Space / 滚轮"} placement="top" />}
               activeStyle={sipPressStyle(false, 0.95)}
               style={{ cursor: "pointer", ...sipButtonTransition() }}
               class={`flex-row items-center gap-1 rounded-lg px-2.5 py-1 ${hudHoverClass()}`}
@@ -2978,7 +3622,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
               onPress={() => postToCanvas({ type: "navigate", action: "next" })}
               role="button"
               accessibilityLabel={t("bookNav.next")}
-              tooltip={<SipTooltip label={() => t("bookNav.next")} shortcut="→ / ↓ / J / Space" placement="top" />}
+              tooltip={<SipTooltip label={() => t("bookNav.next")} shortcut={effectiveReadMode() === "scroll" ? "↓ / J / Space" : "→ / ↓ / J / Space / 滚轮"} placement="top" />}
               activeStyle={sipPressStyle(false, 0.95)}
               style={{ cursor: "pointer", ...sipButtonTransition() }}
               class={`flex-row items-center gap-1 rounded-lg px-2.5 py-1 ${hudHoverClass()}`}
@@ -2992,22 +3636,13 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
 
       {/* Right Resizable 4-Tab Reading Companion Inspector */}
       <If when={inspectorVisible() && Boolean(book())}>
-        <Splitter
-          testID="splitter-book-inspector"
-          value={() => Math.max(INSPECTOR_MIN_WIDTH, inspectorWidth())}
-          min={INSPECTOR_MIN_WIDTH}
-          max={540}
-          defaultValue={360}
-          edge="left"
-          onChange={(w) => inspectorWidth.set(Math.max(INSPECTOR_MIN_WIDTH, w))}
-          onCommit={(w) => void updateSipTypography({ inspectorWidth: Math.max(INSPECTOR_MIN_WIDTH, w) })}
-        />
+        <View style={{ width: 1, flexShrink: 0 }} />
         <BookReaderInspector
           book={() => book()!}
           tab={inspectorTab}
           requestedNavSubTab={requestedNavSubTab}
           onTabChange={(t) => inspectorTab.set(t)}
-          width={() => Math.max(INSPECTOR_MIN_WIDTH, inspectorWidth())}
+          width={fittedInspector}
           toc={toc}
           bookmarks={bookmarks}
           chats={chats}
@@ -3063,7 +3698,6 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
           }
           onAcceptAllSmartCandidates={() => void acceptAllSmartCandidates()}
           onClearSmartCandidates={() => syncSmartCandidatesToCanvas([])}
-          onExportBookNoteToFolder={() => void exportBookNoteToFolder()}
           onRequestVideoChapter={() =>
             new Promise<string>((resolve) => {
               const requestId = ++videoChapterId;
@@ -3088,6 +3722,23 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
               }, 2500);
             })
           }
+          onEnsurePdfFullContext={ensurePdfFullContext}
+        />
+        <Splitter
+          testID="splitter-book-inspector"
+          value={fittedInspector}
+          min={BOOK_INSPECTOR_MIN}
+          max={maxInspector}
+          defaultValue={360}
+          edge="left"
+          overlay={() => ({ side: "right", offset: fittedInspector() - 8, lineAt: "center" })}
+          totalWidth={workspaceWidth}
+          onDragChange={(d) => {
+            splitterDragging.set(d);
+            if (!d) flushDeferredPdfResize();
+          }}
+          onChange={(w) => inspectorWidth.set(Math.max(BOOK_INSPECTOR_MIN, w))}
+          onCommit={(w) => void updateSipTypography({ inspectorWidth: Math.max(BOOK_INSPECTOR_MIN, w) })}
         />
       </If>
     </View>

@@ -1,8 +1,8 @@
 /**
  * [INPUT]: depends on state::SipState, subcast_core::{llm, settings}, reqwest, serde_json
- * [OUTPUT]: exports fetch_provider_models with Gemini native/OpenAI normalization, pagination, deduplication, and newest-first sorting
+ * [OUTPUT]: 自定义目录按所选协议识别完整地址。exports fetch_provider_models with Gemini native/OpenAI normalization, pagination, deduplication, and newest-first sorting
  * [POS]: Remote LLM catalog discovery module inside ext/sip-native invoked by /settings/fetch-models
- * [PROTOCOL]: Update this header on change, then check GEMINI.md
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::state::SipState;
 use anyhow::{anyhow, Context, Result};
@@ -205,7 +205,8 @@ fn parse_models_payload(body: &Value) -> Vec<RemoteModelInfo> {
 }
 
 fn build_models_url(base_url: &str, protocol: &str) -> String {
-    let trimmed = base_url.trim().trim_end_matches('/');
+    let base = base_url.trim().trim_end_matches('/');
+    let trimmed = base.strip_suffix(if protocol == "anthropic" { "/messages" } else { "/chat/completions" }).unwrap_or(base);
     if trimmed.ends_with("/models") {
         return trimmed.to_string();
     }
@@ -248,6 +249,13 @@ async fn request_json(
         req = req
             .header("HTTP-Referer", "https://sip.qiaomu.ai")
             .header("X-Title", "Sip");
+    }
+    if reqwest::Url::parse(&url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.perplexity.ai")))
+        .unwrap_or(false)
+    {
+        req = req.header("X-Pplx-Integration", "sip");
     }
 
     let resp = req
@@ -311,6 +319,7 @@ pub async fn fetch_provider_models(
     provider_id: &str,
     base_url_override: Option<&str>,
     api_key_override: Option<&str>,
+    protocol_override: Option<&str>,
 ) -> Result<Value> {
     let preset = settings::PROVIDER_PRESETS.iter().find(|p| p.id == provider_id);
     let subcast = settings::load_effective(&state.subcast).unwrap_or_else(|_| settings::defaults_json());
@@ -323,8 +332,9 @@ pub async fn fetch_provider_models(
         .or_else(|| preset.map(|p| p.base_url).filter(|s| !s.is_empty()))
         .ok_or_else(|| anyhow!("请先填写接口地址 (Base URL)"))?;
 
-    let protocol = saved["protocol"]
-        .as_str()
+    let protocol = protocol_override
+        .filter(|v| provider_id == "custom" && matches!(*v, "openai" | "anthropic"))
+        .or_else(|| saved["protocol"].as_str())
         .filter(|s| !s.is_empty())
         .or_else(|| preset.map(|p| p.protocol))
         .unwrap_or("openai");
@@ -339,7 +349,14 @@ pub async fn fetch_provider_models(
         .filter(|s| !s.is_empty())
         .or(saved_key.as_deref());
 
-    let is_gemini = is_google_gemini(provider_id, base_url);
+    if provider_id == "custom" && effective_key.is_some() && api_key_override.unwrap_or("").trim().is_empty() {
+        let origin = |s: &str| reqwest::Url::parse(s).ok().map(|u| u.origin());
+        let old = origin(saved["baseUrl"].as_str().unwrap_or(""));
+        if old.is_none() || old != origin(base_url) {
+            return Err(anyhow!("请为新服务地址填写密钥"));
+        }
+    }
+    let is_gemini = protocol != "anthropic" && is_google_gemini(provider_id, base_url);
     let primary_url = build_models_url(base_url, protocol);
     let mut source_url = primary_url.clone();
 
@@ -455,4 +472,13 @@ mod tests {
         let openai_payload = json!({ "data": [{ "id": "gpt-5.6-luna" }] });
         assert_eq!(parse_models_payload(&openai_payload)[0].id, "gpt-5.6-luna");
     }
+}
+
+#[test]
+fn custom_anthropic_catalog_paths() {
+    for suffix in ["", "/v1/", "/v1/messages"] {
+        assert_eq!(build_models_url(&format!("https://example.org/relay{suffix}"), "anthropic"),
+                   "https://example.org/relay/v1/models");
+    }
+    assert_eq!(build_models_url("https://example.org/v1/chat/completions", "openai"), "https://example.org/v1/models");
 }

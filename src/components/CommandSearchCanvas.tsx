@@ -43,6 +43,7 @@ import { notify, personalFeeds } from "../store/appStore";
 import type { WechatSearchAccount } from "../types";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
+import catEmptyArt from "../../assets/sip-cat-empty.png";
 
 export interface CommandNavItem {
   key: string;
@@ -75,7 +76,6 @@ export interface CommandSearchCanvasProps {
   subscribingKey: () => string | null;
   linkSubscribing?: () => boolean;
   wechatDajialaConfigured?: () => boolean;
-  wechatMpConfigured?: () => boolean;
   selectedKey?: () => string | null;
   onNavItemsChange?: (items: CommandNavItem[]) => void;
   onOpenLocalHit: (hit: BrainSearchHit) => void;
@@ -559,7 +559,12 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
             </If>
             <If when={showEmpty()}>
               <View testID="cmd-empty" class="py-10 items-center px-6 gap-3">
-                <Text class="text-[13px] text-muted-foreground text-center line-clamp-2">
+                <Image
+                  testID="cmd-empty-cat"
+                  src={catEmptyArt}
+                  style={{ width: 72, height: 72, objectFit: "contain" }}
+                />
+                <Text class="text-[14px] font-medium text-foreground text-center line-clamp-2">
                   {props.libraryOnly() ? t("command.noLocal") : overview()
                     ? t("command.noResults", { query: trimmedQ() }) : t("command.emptyScope")}
                 </Text>
@@ -575,14 +580,14 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
             </If>
 
             <If when={!props.libraryOnly()}>
-            {/* On-demand WeChat Official Account bar (free via MP searchbiz or capped top-5 via Dajiala; never auto-fires on keystroke) */}
-            <If when={(Boolean(props.wechatMpConfigured?.()) || Boolean(props.wechatDajialaConfigured?.())) && trimmedQ().length >= 2}>
+            {/* On-demand WeChat Official Account bar (capped top-5 via Dajiala; never auto-fires on keystroke) */}
+            <If when={Boolean(props.wechatDajialaConfigured?.()) && trimmedQ().length >= 2}>
               <View class="flex-col gap-2.5 rounded-xl border border-border bg-card px-4 py-3">
                 <View class="flex-row items-center justify-between gap-3">
                   <View class="flex-row items-center gap-2 flex-1 min-w-0">
                     <Ico icon={MessageCircle} size={14} class="text-emerald-600 dark:text-emerald-400" />
                     <Text class="line-clamp-1 text-[12px] text-muted-foreground">
-                      {t(props.wechatMpConfigured?.() ? "command.mpFree" : "command.mpPaid")}
+                      {t("command.mpPaid")}
                     </Text>
                   </View>
                   <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
@@ -591,7 +596,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                       size="xs"
                       variant="primary"
                       icon={Search}
-                      label={() => t(props.wechatMpConfigured?.() ? "command.mpFreeButton" : "command.mpPaidButton")}
+                      label={() => t("command.mpPaidButton")}
                       loadingLabel={t("command.searching")}
                       loading={() => wechatSearching()}
                       onPress={() => {

@@ -1,6 +1,6 @@
 """
 [INPUT]: 独立目录、模拟的 Rust 工具链、GitHub 任务和 Apple 工具、NSH 编译记录、微型安装包和 macOS 签名工具。
-[OUTPUT]: 隔离不同候选版本的原生程序。核查 macOS 符号工具的动态库路径。验证 NSH 首次解析和热缓存的版本一致。用 Bash 验证制镜、签名和公证失败立即停止。核验麦克风权限与本地化、缓存、临时下载隔离、版本、源码提交和跨进程续跑。
+[OUTPUT]: 核对嵌入的 Safari 身份、构建号和权限。核对 NSH 的精确版本。隔离不同候选版本的原生程序。核查 macOS 符号工具的动态库路径。验证 NSH 首次解析和热缓存的版本一致。用 Bash 验证制镜、签名和公证失败立即停止。核验麦克风权限与本地化、缓存、临时下载隔离、版本、源码提交和跨进程续跑。
 [POS]: 与 test-sync-release.py 分别覆盖公开之前和之后的发布流程。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -398,6 +398,22 @@ class MicrophoneTests(unittest.TestCase):
             cli.chmod(0o755)
             signing.sign_app(app, "")
             self.assertEqual(len(notarized.identity(app)), 64)
+            plugin = signing.macos_safari.inspect(app)
+            self.assertNotIn(signing.AUDIO_INPUT, signing.entitlements(plugin))
+            # 在独立副本构造过期构建号。不得跳过正式应用的验签。
+            with tempfile.TemporaryDirectory() as scratch:
+                other = Path(scratch) / "Sip.app"
+                shutil.copytree(app, other)
+                info = other / signing.macos_safari.PLUGIN / "Contents/Info.plist"
+                stale = plistlib.loads(info.read_bytes())
+                stale["CFBundleVersion"] = "0"
+                info.write_bytes(plistlib.dumps(stale))
+                with self.assertRaisesRegex(ValueError, "Safari 扩展版本不符"):
+                    signing.macos_safari.inspect(other)
+                stale["CFBundleIdentifier"] = "invalid.example.Extension"
+                info.write_bytes(plistlib.dumps(stale))
+                with self.assertRaisesRegex(ValueError, "标识不符"):
+                    signing.macos_safari.inspect(other)
             for lang, locale in (("zh-Hans", "zh-CN"), ("zh-Hant", "zh-TW"), ("en", "en"), ("ja", "ja")):
                 text = subprocess.check_output([binary, "-AppleLanguages", f"({lang})"], text=True)
                 self.assertEqual(text.strip(), signing.DESCRIPTIONS[locale])
@@ -414,6 +430,28 @@ class MicrophoneTests(unittest.TestCase):
 
 @unittest.skipUnless(Path("/bin/bash").is_file(), "需要 Bash")
 class MacRustTests(unittest.TestCase):
+    def test_nsh_requires_exact_cli_before_packaging(self):
+        script = Path(__file__).resolve().with_name("release-macos.sh")
+        shell = 'source "$1"; nsh() { echo "nsh $CLI (test)"; }; sip_check_nsh_version'
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "ext/sip-native/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            for pin, cli, valid in [
+                ("=0.11.1", "0.11.1", True),
+                ("=0.11.1", "0.11.0", False),
+                ("=0.11.1", "0.10.1", False),
+                ("0.11.1", "0.11.1", False),
+                ("", "", False),
+            ]:
+                with self.subTest(pin=pin, cli=cli):
+                    manifest.write_text(f'nsh-core = "{pin}"\n')
+                    result = subprocess.run(
+                        ["/bin/bash", "-ec", shell, "test", script],
+                        cwd=tmp, env={"PATH": "/bin:/usr/bin", "CLI": cli}, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode == 0, valid, result.stderr)
+
+
     def test_macos_toolchain_uses_host_llvm_only_when_installed(self):
         script = Path(__file__).resolve().with_name("release-macos.sh")
         with tempfile.TemporaryDirectory(prefix="sip rust ") as tmp:
@@ -535,6 +573,70 @@ step handoff
     def test_success_keeps_order_and_handoff(self):
         trace, _ = self.finish()
         self.assertEqual(trace, self.steps)
+
+    def test_api_key_auth_prefers_p8_file_over_keychain_profile(self):
+        harness = r"""
+set -euo pipefail
+source "$1"
+ROOT_DIR="$PWD"
+OUT_DIR="$PWD/out"
+NEW_VER=1.0
+NOTARY_PROFILE=mock
+SIGN_ID=mock
+DO_NOTARIZE=1
+SIP_REUSE_NOTARIZED=0
+SIP_MACOS_ARCHES=x86_64
+MAC_ARCHES=(x86_64)
+mkdir -p .nsh/out-x86_64/Sip.app "$OUT_DIR"
+elapsed() { :; }
+ditto() { : > "${!#}"; }
+tar() { for f in "$@"; do if [[ "$f" == *.part ]]; then echo mock > "$f"; return; fi; done; return 2; }
+hdiutil() { echo mock > "${!#}"; }
+codesign() { :; }
+spctl() { :; }
+python3() { :; }
+xcrun() {
+  case "$1 $2" in
+    "notarytool submit")
+      printf '%s\n' "$@" >> "$ROOT_DIR/notary-args"
+      echo "status: Accepted" ;;
+    "stapler staple"|"stapler validate") : ;;
+    *) return 2 ;;
+  esac
+}
+finish_macos_arch x86_64 "$OUT_DIR/Sip.tar.gz"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tools = root / "bin"
+            tools.mkdir()
+            for name in "awk cp dirname du grep ln mkdir mktemp mv rm rmdir".split():
+                (tools / name).symlink_to(shutil.which(name, path="/bin:/usr/bin"))
+            asc_dir = root / ".appstoreconnect"
+            pk_dir = asc_dir / "private_keys"
+            pk_dir.mkdir(parents=True)
+            p8 = pk_dir / "AuthKey_TESTKEY123.p8"
+            p8.write_text("dummy-test-key\n")
+            (asc_dir / "subcast.env").write_text(
+                "ASC_KEY_ID=TESTKEY123\n"
+                "ASC_ISSUER_ID=00000000-0000-0000-0000-000000000000\n"
+            )
+            script = Path(__file__).resolve().with_name("release-macos.sh")
+            result = subprocess.run(
+                ["/bin/bash", "--noprofile", "--norc", "-c", harness, "test", script],
+                cwd=root, capture_output=True, text=True, timeout=10,
+                env={"PATH": str(tools), "HOME": tmp, "TMPDIR": tmp},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = (root / "notary-args").read_text().splitlines()
+            self.assertIn("--key", args)
+            self.assertIn(str(p8), args)
+            self.assertIn("--key-id", args)
+            self.assertIn("TESTKEY123", args)
+            self.assertIn("--issuer", args)
+            self.assertIn("00000000-0000-0000-0000-000000000000", args)
+            self.assertNotIn("--keychain-profile", args)
+            self.assertIn("api-key:TESTKEY123 (subcast.env)", result.stdout)
 
 
 class NotarizedTests(unittest.TestCase):

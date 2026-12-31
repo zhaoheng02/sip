@@ -1275,8 +1275,13 @@ pub(crate) async fn load_briefing(
 
     // Past-issue archive fast path: read directly from SQLite KV (supports v5/v4/v3 caches)
     if let Some(req_date) = target_date.filter(|d| !d.is_empty() && *d != today) {
+        let target = crate::walk_translation::effective_translation_target(state);
         for prefix in ["daily_briefing_v5:", "daily_briefing_v4:", "daily_briefing_v3:"] {
-            let key = format!("{prefix}{req_date}");
+            let key = if prefix == "daily_briefing_v5:" && target == "zh-TW" {
+                format!("{prefix}{req_date}:zh-TW")
+            } else {
+                format!("{prefix}{req_date}")
+            };
             // 解锁后再读取日期和已读记录。单连接模式不能重入同一把锁。
             let raw = state.rss_read().get_kv(&key);
             if let Some(raw) = raw {
@@ -1284,13 +1289,31 @@ pub(crate) async fn load_briefing(
                     return translation::cached(state, &key, &raw, cached, translate).await;
                 }
             }
+            if prefix == "daily_briefing_v5:" && target == "zh-TW" {
+                let fallback_key = format!("{prefix}{req_date}");
+                if let Some(raw) = state.rss_read().get_kv(&fallback_key) {
+                    if let Ok(cached) = serde_json::from_str::<DailyBriefingPayload>(&raw) {
+                        return translation::cached(state, &key, &raw, cached, translate).await;
+                    }
+                }
+            }
         }
         return Err(anyhow::anyhow!("未找到 {req_date} 的往期简报"));
     }
 
-    let cache_key = format!("daily_briefing_v5:{today}");
+    let target = crate::walk_translation::effective_translation_target(state);
+    let cache_key = if target == "zh-TW" {
+        format!("daily_briefing_v5:{today}:zh-TW")
+    } else {
+        format!("daily_briefing_v5:{today}")
+    };
 
     let initial_issue = state.rss_read().get_kv(&cache_key);
+    let fallback_issue = if initial_issue.is_none() && target == "zh-TW" {
+        state.rss_read().get_kv(&format!("daily_briefing_v5:{today}"))
+    } else {
+        None
+    };
 
     let cached_issue = |raw: Option<&str>, require_ai: bool| {
         serde_json::from_str::<DailyBriefingPayload>(raw?).ok()
@@ -1298,14 +1321,15 @@ pub(crate) async fn load_briefing(
             .filter(|issue| !require_ai || issue.generated_by_ai)
     };
     if !force {
-        if let Some(cached) = cached_issue(initial_issue.as_deref(), use_ai) {
+        let source_issue = initial_issue.as_deref().or(fallback_issue.as_deref());
+        if let Some(cached) = cached_issue(source_issue, use_ai) {
             let has_external = cached.deep_reads.iter().any(|d| d.is_external)
                 || cached.briefs.iter().any(|b| b.is_external);
             if has_external {
                 let _ = load_public_newsletter_pool(state, false, None, None, &today).await;
             }
             return cached_current_issue(
-                state, &cache_key, initial_issue.as_deref().unwrap_or_default(), cached, translate,
+                state, &cache_key, source_issue.unwrap_or_default(), cached, translate,
             ).await;
         }
     }
@@ -1660,11 +1684,10 @@ pub(crate) async fn load_briefing(
         let now_ts = chrono::Utc::now().timestamp_millis();
         let req_a = format!("daily-briefing-deep:{now_ts}");
         let req_b = format!("daily-briefing-quick:{now_ts}");
-        let lane_timeout_secs = if resolved.provider.protocol == "cli" { 90 } else { 32 };
 
         let lane_a = async {
             match tokio::time::timeout(
-                std::time::Duration::from_secs(lane_timeout_secs),
+                std::time::Duration::from_secs(32),
                 ops::llm_chat(
                     &state.subcast,
                     &req_a,
@@ -1689,7 +1712,7 @@ pub(crate) async fn load_briefing(
 
         let lane_b = async {
             match tokio::time::timeout(
-                std::time::Duration::from_secs(lane_timeout_secs),
+                std::time::Duration::from_secs(32),
                 ops::llm_chat(
                     &state.subcast,
                     &req_b,
@@ -2059,7 +2082,12 @@ async fn replace_briefing_deep_item_with_polish(
 ) -> Result<Value> {
     let today = Local::now().format("%Y-%m-%d").to_string();
     anyhow::ensure!(issue_date.is_none_or(|date| date == today), "往期简报保留原文，请先回到今天");
-    let cache_key = format!("daily_briefing_v5:{today}");
+    let target = crate::walk_translation::effective_translation_target(state);
+    let cache_key = if target == "zh-TW" {
+        format!("daily_briefing_v5:{today}:zh-TW")
+    } else {
+        format!("daily_briefing_v5:{today}")
+    };
     let cached_raw = state.rss_read().get_kv(&cache_key)
         .ok_or_else(|| anyhow::anyhow!("本期简报已更新，请重新打开"))?;
     let mut payload: DailyBriefingPayload = serde_json::from_str(&cached_raw)?;

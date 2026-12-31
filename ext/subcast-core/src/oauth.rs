@@ -240,24 +240,82 @@ pub fn build_authorization_url(
     }
 }
 
-fn open_system_browser(url: &str) -> Result<()> {
+pub fn random_base64url(num_bytes: usize) -> Result<String> {
+    let mut buf = vec![0u8; num_bytes];
+    SystemRandom::new()
+        .fill(&mut buf)
+        .map_err(|_| anyhow!("系统随机数生成器不可用"))?;
+    Ok(URL_SAFE_NO_PAD.encode(buf))
+}
+
+fn validate_browser_url(url: &str) -> Result<String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err(anyhow!("无法打开非 HTTP/HTTPS 授权链接"));
+    }
+    if trimmed.contains(['\0', '\r', '\n']) {
+        return Err(anyhow!("授权链接包含非法控制字符"));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn open_system_browser(url: &str) -> Result<()> {
+    let url = validate_browser_url(url)?;
     #[cfg(target_os = "macos")]
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(url)
-        .status()
-        .context("无法打开系统浏览器")?;
+    {
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg(&url)
+            .status()
+            .context("无法打开系统浏览器")?;
+        if !status.success() {
+            return Err(anyhow!("无法打开系统浏览器完成授权"));
+        }
+    }
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .status()
-        .context("无法打开系统浏览器")?;
+    {
+        // Use ShellExecuteW directly instead of `cmd /C start`, which splits OAuth URLs on `&`.
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        const SW_SHOWNORMAL: i32 = 1;
+        let op = to_wide_null("open");
+        let target = to_wide_null(&url);
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result <= 32 {
+            return Err(anyhow!("无法打开系统浏览器完成授权（错误码 {result}）"));
+        }
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
-    let status = std::process::Command::new("xdg-open")
-        .arg(url)
-        .status()
-        .context("无法打开系统浏览器")?;
-    if !status.success() {
-        return Err(anyhow!("无法打开系统浏览器完成授权"));
+    {
+        let status = std::process::Command::new("xdg-open")
+            .arg(&url)
+            .status()
+            .context("无法打开系统浏览器")?;
+        if !status.success() {
+            return Err(anyhow!("无法打开系统浏览器完成授权"));
+        }
     }
     Ok(())
 }
@@ -1177,5 +1235,17 @@ mod tests {
         let creds = read_chatgpt_credentials(&legacy.to_string()).expect("legacy creds should parse");
         assert!(creds.earliest_refresh_at.is_none());
         assert_eq!(creds.client_id, "oaiapp_test");
+    }
+
+    #[test]
+    fn browser_url_validation_preserves_oauth_ampersands() {
+        let raw = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&redirect_uri=http%3A%2F%2F127.0.0.1%3A4321%2Fauth%2Fcallback&state=abc&code_challenge=xyz";
+        let checked = validate_browser_url(raw).expect("valid oauth url");
+        assert_eq!(checked, raw);
+        assert!(checked.contains("&redirect_uri="));
+        assert!(checked.contains("&state=abc"));
+        assert!(checked.contains("&code_challenge=xyz"));
+        assert!(validate_browser_url("javascript:alert(1)").is_err());
+        assert!(validate_browser_url("https://auth.openai.com/\r\nbad").is_err());
     }
 }

@@ -1,12 +1,15 @@
 /**
  * [INPUT]: depends on SipThemePalette from "./tokens"
- * [OUTPUT]: exports AiArtifact types, parseMindMapMarkdown, splitAiArtifactSegments, buildMindMapPrompt, buildVisualArtifactPrompt, and self-contained offline WKWebView HTML renderers (buildArtifactCanvasHtml) for mindmap, mermaid (pele), infographic (@antv/infographic), svg, and interactive html artifacts
+ * [OUTPUT]: 无围栏文本在流式截尾后直接返回。exports AiArtifact types, parseMindMapMarkdown, splitAiArtifactSegments, buildMindMapPrompt, buildVisualArtifactPrompt, and self-contained offline WKWebView HTML renderers (buildArtifactCanvasHtml) for mindmap, mermaid (pele), infographic (@antv/infographic), svg, and interactive html artifacts
  * [POS]: Pure parsing and offline canvas HTML engine powering inline AI Artifact cards and fullscreen interactive Lightbox across Article, Media, and Book AI Q&A
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import type { SipThemePalette } from "./tokens";
 import { parseVideoArtifactBlock, type AiVideoArtifactData } from "./videoArtifacts";
 import { parseImageArtifactBlock, type AiImageArtifactData } from "./imageArtifacts";
+import { parseAudioArtifactBlock, type AiAudioArtifactData } from "./audioArtifacts";
+import { parseFileArtifactBlock, type AiFileArtifactData } from "./fileArtifacts";
+import { parseMcpAppArtifactBlock, type McpAppArtifactData } from "./mcpAppBridge";
 import {
   normalizeSipUiKind,
   parseSipUiBlock,
@@ -23,6 +26,9 @@ export type AiArtifactKind =
   | "html"
   | "video"
   | "image"
+  | "audio"
+  | "file"
+  | "mcp-app"
   | "sip-ui";
 
 export interface AiArtifactCanvasOptions {
@@ -51,6 +57,9 @@ export interface AiArtifact {
   };
   video?: AiVideoArtifactData;
   image?: AiImageArtifactData;
+  audio?: AiAudioArtifactData;
+  file?: AiFileArtifactData;
+  mcpApp?: McpAppArtifactData;
   mermaid?: {
     svg: string | null;
     diagramType?: string;
@@ -256,30 +265,12 @@ export function renderMermaidSvg(code: string): {
   }
 }
 
-function extractMermaidTitle(code: string, diagramType?: string): string {
+function extractMermaidTitle(code: string, _diagramType?: string): string {
   const titleLine = code.match(/^\s*title\s+(.{1,60})$/im);
   if (titleLine?.[1]?.trim()) return titleLine[1].trim();
   const accTitle = code.match(/^\s*accTitle\s*:\s*(.{1,60})$/im);
   if (accTitle?.[1]?.trim()) return accTitle[1].trim();
-  const labels: Record<string, string> = {
-    flowchart: "流程图",
-    sequence: "时序图",
-    class: "类图",
-    state: "状态图",
-    er: "ER 关系图",
-    gantt: "甘特图",
-    mindmap: "思维导图",
-    timeline: "时间线",
-    pie: "饼图",
-    quadrantChart: "四象限图",
-    xychart: "趋势图表",
-    kanban: "看板图",
-    architecture: "架构图",
-    c4: "C4 架构图",
-    sankey: "桑基图",
-    gitGraph: "分支图",
-  };
-  return diagramType && labels[diagramType] ? `Mermaid ${labels[diagramType]}` : "Mermaid 图表";
+  return "";
 }
 
 function extractInfographicTitle(code: string): string {
@@ -359,6 +350,39 @@ function buildArtifact(
       code: code.trim(),
       streaming,
       image: parsed ?? undefined,
+    };
+  }
+  if (kind === "audio") {
+    const parsed = parseAudioArtifactBlock(code);
+    return {
+      id: parsed?.id || `artifact-aud-${index}`,
+      kind: "audio",
+      title: parsed?.title || "生成音频",
+      code: code.trim(),
+      streaming,
+      audio: parsed ?? undefined,
+    };
+  }
+  if (kind === "file") {
+    const parsed = parseFileArtifactBlock(code);
+    return {
+      id: parsed?.id || `artifact-file-${index}`,
+      kind: "file",
+      title: parsed?.name || "附件文件",
+      code: code.trim(),
+      streaming,
+      file: parsed ?? undefined,
+    };
+  }
+  if (kind === "mcp-app") {
+    const parsed = parseMcpAppArtifactBlock(code);
+    return {
+      id: parsed?.id || `artifact-mcp-${index}`,
+      kind: "mcp-app",
+      title: parsed?.title || "外部 MCP 组件",
+      code: code.trim(),
+      streaming,
+      mcpApp: parsed ?? undefined,
     };
   }
   return {
@@ -448,13 +472,18 @@ export function splitAiArtifactSegments(
         trimmedTail === "~" ||
         trimmedTail === "~~" ||
         trimmedTail === "~~~" ||
-        /^(`{3,}|~{3,})(?:s|si|sip|sip-|sip-u|sip-ui|m|mi|min|mind|mer|merm|in|inf|sv|ar|art|ht|htm)/i.test(
+        /^(`{3,}|~{3,})(?:s|si|sip|sip-|sip-u|sip-ui|sip-a|sip-f|sip-i|sip-m|sip-v|m|mi|min|mind|mer|merm|in|inf|sv|ar|art|ht|htm)/i.test(
           trimmedTail
         )
       ) {
         src = src.slice(0, lastNl + 1);
       }
     }
+  }
+
+  if (!src.includes("```") && !src.includes("~~~")) {
+    const content = src.trim();
+    return content ? [{ kind: "text", content }] : [];
   }
 
   const segments: AiMessageSegment[] = [];
@@ -499,6 +528,15 @@ export function splitAiArtifactSegments(
       explicitArtifact = true;
     } else if (rawLang === "sip-image") {
       kind = "image";
+      explicitArtifact = true;
+    } else if (rawLang === "sip-audio") {
+      kind = "audio";
+      explicitArtifact = true;
+    } else if (rawLang === "sip-file") {
+      kind = "file";
+      explicitArtifact = true;
+    } else if (rawLang === "sip-mcp-app") {
+      kind = "mcp-app";
       explicitArtifact = true;
     } else if (rawLang === "mermaid") {
       kind = "mermaid";
@@ -568,7 +606,19 @@ export function splitAiArtifactSegments(
             ? !isStreaming || closed
               ? Boolean(parseImageArtifactBlock(code))
               : true
-            : kind === "mindmap" || kind === "mermaid" || kind === "infographic"
+            : kind === "audio"
+              ? !isStreaming || closed
+                ? Boolean(parseAudioArtifactBlock(code))
+                : true
+              : kind === "file"
+                ? !isStreaming || closed
+                  ? Boolean(parseFileArtifactBlock(code))
+                  : true
+                : kind === "mcp-app"
+                  ? !isStreaming || closed
+                    ? Boolean(parseMcpAppArtifactBlock(code))
+                    : true
+                  : kind === "mindmap" || kind === "mermaid" || kind === "infographic"
               ? true
               : kind === "svg"
                 ? isStreaming && !closed
@@ -762,7 +812,7 @@ export function buildMindMapCanvasHtml(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${escapeHtml(artifact.title)}</title>
+<title>${escapeHtml(artifact.title || "图解")}</title>
 ${buildFontLinks(bookServerBaseUrl, font)}
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1204,7 +1254,7 @@ export function buildSvgArtifactHtml(
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>${escapeHtml(artifact.title)}</title>
+<title>${escapeHtml(artifact.title || "图解")}</title>
 ${buildFontLinks(bookServerBaseUrl, font)}
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1334,7 +1384,7 @@ html, body {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${escapeHtml(artifact.title)}</title>
+<title>${escapeHtml(artifact.title || "图解")}</title>
 ${themeStyle}
 </head>
 <body>
@@ -1387,8 +1437,8 @@ export function buildMermaidArtifactHtml(
   const bodyContent = rendered.svg
     ? rendered.svg
     : `<div style="max-width:560px;padding:18px 20px;border-radius:12px;border:1px solid ${palette.border};background:${palette.card};color:${palette.ink};font-size:13px;line-height:1.6;">
-         <div style="font-weight:600;margin-bottom:6px;">Mermaid 语法未能解析</div>
-         <div style="color:${palette.muted};font-size:12px;margin-bottom:10px;">${escapeHtml(rendered.error || "请检查 Mermaid 图表语法")}</div>
+         <div style="font-weight:600;margin-bottom:6px;">图表语法未能解析</div>
+         <div style="color:${palette.muted};font-size:12px;margin-bottom:10px;">${escapeHtml(rendered.error || "请检查图表语法")}</div>
          <pre style="margin:0;padding:10px;border-radius:8px;background:${palette.list};overflow:auto;font-size:11.5px;">${escapeHtml(artifact.code)}</pre>
        </div>`;
 
@@ -1397,7 +1447,7 @@ export function buildMermaidArtifactHtml(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${escapeHtml(artifact.title)}</title>
+<title>${escapeHtml(artifact.title || "图解")}</title>
 ${buildFontLinks(bookServerBaseUrl, font)}
 <style>
 * { box-sizing: border-box; }
@@ -1456,7 +1506,7 @@ ${peleThemeCss}
   }
   function exportPng(ticket) {
     const svg = wrap.querySelector("svg");
-    if (!svg) return postHost({ type: "error", ticket, message: "未找到 Mermaid SVG 内容" });
+    if (!svg) return postHost({ type: "error", ticket, message: "未找到图表 SVG 内容" });
     const rect = svg.getBoundingClientRect();
     const w = Math.max(480, Math.ceil(rect.width * 2));
     const h = Math.max(320, Math.ceil(rect.height * 2));
@@ -1478,7 +1528,7 @@ ${peleThemeCss}
       URL.revokeObjectURL(url);
       postHost({ type: "png", ticket, dataUri: c.toDataURL("image/png"), width: w, height: h });
     };
-    img.onerror = () => { URL.revokeObjectURL(url); postHost({ type: "error", ticket, message: "Mermaid 导出 PNG 失败" }); };
+    img.onerror = () => { URL.revokeObjectURL(url); postHost({ type: "error", ticket, message: "导出 PNG 失败" }); };
     img.src = url;
   }
   window.addEventListener("message", (ev) => {
@@ -1541,7 +1591,7 @@ export function buildInfographicArtifactHtml(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${escapeHtml(artifact.title)}</title>
+<title>${escapeHtml(artifact.title || "图解")}</title>
 ${buildFontLinks(bookServerBaseUrl, font)}
 <style>
 * { box-sizing: border-box; }

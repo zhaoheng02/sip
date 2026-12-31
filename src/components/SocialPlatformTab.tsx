@@ -1,6 +1,6 @@
 /**
  * [INPUT]: globalShortcuts 显示本机组合键。depends on nsh primitives (signal, Text, View), nsh/base (Input), nsh/desktop (Menu), sipApi, SocialConfigStatus, PlatformIcon, SipButton, SocialPlatformSubsCard, and Icons
- * [OUTPUT]: exports SocialPlatformTab unified per-platform workspace for Weibo, Jike, Zhihu, Xiaohongshu, and Reddit (friendly account status, one-click login, follow import, inline subscription list, and collapsed manual credential drawer)
+ * [OUTPUT]: 测试与重新登录相邻。退出账号单独放在底部。exports SocialPlatformTab unified per-platform workspace for Weibo, Jike, Zhihu, Xiaohongshu, and Reddit (friendly account status, one-click login, follow import, inline subscription list, and collapsed manual credential drawer)
  * [POS]: Platform tab component mounted inside SettingsSocialPanel for Weibo / Jike / Zhihu / Xiaohongshu / Reddit
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -153,14 +153,18 @@ export function SocialPlatformTab(props: {
     void Menu.popup([
       {
         label: props.testingPlatform() === props.platform ? "正在测试连接…" : "测试连接",
+        symbol: "network",
         onSelect: () => void props.onRunTest(),
       },
       {
         label: "重新登录",
+        symbol: "person.crop.circle",
         onSelect: () => props.onOpenLogin(),
       },
+      { type: "separator" },
       {
         label: "退出当前账号",
+        symbol: "rectangle.portrait.and.arrow.right",
         onSelect: () => void props.onLogout(),
       },
     ]);

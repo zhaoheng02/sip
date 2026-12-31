@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on crate::http_client, crate::wk_cookies, crate::state::SipState, subcast_core::{asr, db, ops}, and serde_json
- * [OUTPUT]: exports YouTube authenticated search (channels & single videos), signed-in subscription channel list import (list_subscriptions), and the channel-page preview fallback used when the RSS feed is unavailable (preview_channel_fallback); browse parsing covers both legacy video renderers and the newer lockupViewModel cards
+ * [OUTPUT]: exports multi-track YouTube search (direct @handle/UC/URL resolver, InnerTube structured JSON search, consent-cookie balanced-JSON HTML fallback, WKWebView fallback, multi-renderer extraction, relevance ranking, 10-min TTL cache), signed-in subscription channel list import (list_subscriptions), and the channel-page preview fallback used when the RSS feed is unavailable (preview_channel_fallback); browse parsing covers both legacy video renderers and the newer lockupViewModel cards
  * [POS]: Native YouTube discovery & account-import module in ext/sip-native, complementing subcast-core playback/transcription; also the non-RSS channel listing that keeps unsubscribed previews working during YouTube feed outages
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,25 +13,231 @@ use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use subcast_core::{asr, db, model::Episode, model::Show};
 
 const YT_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const SOCS_CONSENT_COOKIE: &str = "SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMwODI5LjA3X3AxGgJlbiADGgYIgJn_pwY";
+const YT_SEARCH_CACHE_TTL: Duration = Duration::from_secs(600);
+const YT_SEARCH_CACHE_MAX: usize = 32;
+const YT_INITIAL_DATA_MARKERS: &[&str] = &[
+    "var ytInitialData =",
+    "window[\"ytInitialData\"] =",
+    "window['ytInitialData'] =",
+    "ytInitialData =",
+];
+
+struct CachedYtSearch {
+    key: (String, String),
+    at: Instant,
+    results: Vec<Value>,
+    translated_query: Option<String>,
+}
+
+static YT_SEARCH_CACHE: Lazy<Mutex<VecDeque<CachedYtSearch>>> =
+    Lazy::new(|| Mutex::new(VecDeque::new()));
 
 static RE_YT_INITIAL_DATA: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?s)\b(?:var\s+ytInitialData|window\[.ytInitialData.\])\s*=\s*(\{.*?\});\s*</script>")
         .expect("valid ytInitialData regex")
 });
+static RE_EXT_CHANNEL_ID: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?:"(?:externalId|channelId)"\s*:\s*"|feeds/videos\.xml\?channel_id=|youtube\.com/channel/)(UC[A-Za-z0-9_-]{22})"#)
+        .expect("valid channel id regex")
+});
+static RE_OG_TITLE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?is)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#)
+        .expect("valid og:title regex")
+});
+static RE_OG_IMAGE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?is)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']"#)
+        .expect("valid og:image regex")
+});
+static RE_OG_DESC: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?is)<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']"#)
+        .expect("valid og:description regex")
+});
+static RE_CANONICAL_HANDLE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"https://www\.youtube\.com/(@[A-Za-z0-9._-]+)"#)
+        .expect("valid handle regex")
+});
+
+fn merge_socs_cookie(cookie: Option<&str>) -> String {
+    match cookie.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) if c.contains("SOCS=") => c.to_string(),
+        Some(c) => format!("{SOCS_CONSENT_COOKIE}; {c}"),
+        None => SOCS_CONSENT_COOKIE.to_string(),
+    }
+}
+
+fn extract_balanced_json(html: &str, markers: &[&str]) -> Option<Value> {
+    for marker in markers {
+        let mut search_from = 0;
+        while let Some(rel) = html[search_from..].find(marker) {
+            let after = search_from + rel + marker.len();
+            let rest = &html[after..];
+            let Some(brace_off) = rest.find('{') else {
+                break;
+            };
+            // Only accept whitespace between marker and opening brace
+            if !rest[..brace_off].chars().all(char::is_whitespace) {
+                search_from = after;
+                continue;
+            }
+            let start = after + brace_off;
+            let bytes = html.as_bytes();
+            let mut depth = 0usize;
+            let mut in_str = false;
+            let mut escaped = false;
+            let mut end = None;
+            for (i, &b) in bytes[start..].iter().enumerate() {
+                if in_str {
+                    if escaped {
+                        escaped = false;
+                    } else if b == b'\\' {
+                        escaped = true;
+                    } else if b == b'"' {
+                        in_str = false;
+                    }
+                    continue;
+                }
+                match b {
+                    b'"' => in_str = true,
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            end = Some(start + i + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(end_idx) = end {
+                if let Ok(val) = serde_json::from_str::<Value>(&html[start..end_idx]) {
+                    return Some(val);
+                }
+            }
+            search_from = after;
+        }
+    }
+    None
+}
+
+fn parse_yt_initial_data_from_html(html: &str) -> Option<Value> {
+    extract_balanced_json(html, YT_INITIAL_DATA_MARKERS).or_else(|| {
+        RE_YT_INITIAL_DATA
+            .captures(html)
+            .and_then(|cap| serde_json::from_str::<Value>(&cap[1]).ok())
+    })
+}
 
 fn is_youtube_channel_id(id: &str) -> bool {
-    id.starts_with("UC") && id.len() == 24
+    id.starts_with("UC")
+        && id.len() == 24
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_valid_handle(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix('@') else {
+        return false;
+    };
+    (1..=63).contains(&rest.len())
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Returns `(normalized_channel_url, is_strong_direct_only)` when query targets a specific YouTube channel.
+fn parse_direct_channel_target(query: &str) -> Option<(String, bool)> {
+    let q = query.trim();
+    if q.is_empty() || q.contains(char::is_whitespace) {
+        return None;
+    }
+    if is_youtube_channel_id(q) {
+        return Some((format!("https://www.youtube.com/channel/{q}"), true));
+    }
+    if is_valid_handle(q) {
+        return Some((format!("https://www.youtube.com/{q}"), false));
+    }
+    let with_scheme = if q.starts_with("http://") || q.starts_with("https://") {
+        q.to_string()
+    } else if q.starts_with("youtube.com/")
+        || q.starts_with("www.youtube.com/")
+        || q.starts_with("m.youtube.com/")
+    {
+        format!("https://{q}")
+    } else {
+        return None;
+    };
+    let parsed = reqwest::Url::parse(&with_scheme).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if !matches!(host.as_str(), "youtube.com" | "www.youtube.com" | "m.youtube.com") {
+        return None;
+    }
+    let segs: Vec<&str> = parsed.path().trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() {
+        [handle, ..] if is_valid_handle(handle) => {
+            Some((format!("https://www.youtube.com/{handle}"), true))
+        }
+        ["channel", cid, ..] if is_youtube_channel_id(cid) => {
+            Some((format!("https://www.youtube.com/channel/{cid}"), true))
+        }
+        ["c", name, ..] | ["user", name, ..]
+            if !name.is_empty()
+                && name.len() <= 80
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) =>
+        {
+            Some((format!("https://www.youtube.com/{}/{name}", segs[0]), true))
+        }
+        _ => None,
+    }
 }
 
 fn channel_feed_url(channel_id: &str) -> String {
     format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}")
+}
+
+fn extract_yt_channel_id_from_feed_url(url: &str) -> Option<String> {
+    let u = url.trim();
+    if let Some(idx) = u.find("channel_id=") {
+        let cid: String = u[idx + 11..]
+            .chars()
+            .take_while(|c| *c != '&' && *c != '#')
+            .collect();
+        if is_youtube_channel_id(&cid) {
+            return Some(cid);
+        }
+    }
+    if let Some(idx) = u.find("playlist_id=UULF") {
+        let tail: String = u[idx + 16..]
+            .chars()
+            .take_while(|c| *c != '&' && *c != '#')
+            .collect();
+        if tail.len() == 22 {
+            let cid = format!("UC{tail}");
+            if is_youtube_channel_id(&cid) {
+                return Some(cid);
+            }
+        }
+    }
+    if let Some(idx) = u.find("playlist_id=UU") {
+        let tail: String = u[idx + 14..]
+            .chars()
+            .take_while(|c| *c != '&' && *c != '#')
+            .collect();
+        if tail.len() == 22 {
+            let cid = format!("UC{tail}");
+            if is_youtube_channel_id(&cid) {
+                return Some(cid);
+            }
+        }
+    }
+    None
 }
 
 fn normalize_https(url: &str) -> String {
@@ -45,6 +251,9 @@ fn normalize_https(url: &str) -> String {
 
 fn read_text(v: &Value) -> String {
     if let Some(s) = v["simpleText"].as_str() {
+        return s.trim().to_string();
+    }
+    if let Some(s) = v["content"].as_str() {
         return s.trim().to_string();
     }
     if let Some(runs) = v["runs"].as_array() {
@@ -76,27 +285,153 @@ fn parse_duration_text(raw: &str) -> Option<i64> {
 fn subscribed_yt_channel_ids(state: &SipState) -> HashSet<String> {
     let mut set = HashSet::new();
     for s in db::list_shows(&state.subcast.db.lock()).unwrap_or_default() {
-        let u = s.feed_url.trim();
-        if let Some(idx) = u.find("channel_id=") {
-            let cid: String = u[idx + 11..]
-                .chars()
-                .take_while(|c| *c != '&' && *c != '#')
-                .collect();
-            if is_youtube_channel_id(&cid) {
-                set.insert(cid);
-            }
-        }
-        if let Some(idx) = u.find("playlist_id=UULF") {
-            let tail: String = u[idx + 16..]
-                .chars()
-                .take_while(|c| *c != '&' && *c != '#')
-                .collect();
-            if tail.len() == 22 {
-                set.insert(format!("UC{tail}"));
-            }
+        if let Some(cid) = extract_yt_channel_id_from_feed_url(&s.feed_url) {
+            set.insert(cid);
         }
     }
     set
+}
+
+async fn search_innertube(query: &str, mode: &str) -> Result<Value> {
+    let headless = crate::state::is_headless_cli_mode();
+    let cookie = if headless {
+        None
+    } else {
+        wk_cookies::extract_youtube_cookie_header()
+    };
+    let is_cjk = query.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let (hl, accept_lang) = if is_cjk {
+        ("zh-CN", "zh-CN,zh;q=0.9,en-US;q=0.8")
+    } else {
+        ("en", "en-US,en;q=0.9,zh-CN;q=0.7")
+    };
+    let params = if mode == "video" {
+        "EgIQAQ%3D%3D"
+    } else {
+        "EgIQAg%3D%3D"
+    };
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20250101.00.00",
+                "hl": hl,
+                "gl": "US"
+            }
+        },
+        "query": query,
+        "params": params
+    });
+    let client = shared_http_client();
+    let cookie_header = merge_socs_cookie(cookie.as_deref());
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 0..2 {
+        let resp = client
+            .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header("User-Agent", YT_UA)
+            .header("Content-Type", "application/json")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header("Accept-Language", accept_lang)
+            .header("Cookie", &cookie_header)
+            .json(&body)
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await;
+        match resp {
+            Ok(r) => {
+                let status = r.status();
+                if status.is_success() {
+                    match r.json::<Value>().await {
+                        Ok(val) if val.is_object() => return Ok(val),
+                        Ok(_) => last_err = Some(anyhow!("InnerTube 返回了无效 JSON")),
+                        Err(e) => last_err = Some(e.into()),
+                    }
+                } else {
+                    let retryable = status.as_u16() == 429 || status.is_server_error();
+                    last_err = Some(anyhow!("InnerTube HTTP {status}"));
+                    if !retryable {
+                        break;
+                    }
+                }
+            }
+            Err(e) => last_err = Some(e.into()),
+        }
+        if attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("InnerTube 搜索失败")))
+}
+
+async fn resolve_direct_channel(target_url: &str) -> Result<Value> {
+    let headless = crate::state::is_headless_cli_mode();
+    let cookie = if headless {
+        None
+    } else {
+        wk_cookies::extract_youtube_cookie_header()
+    };
+    let resp = shared_http_client()
+        .get(target_url)
+        .header("User-Agent", YT_UA)
+        .header("Accept-Language", "en-US,en;q=0.9,zh-CN;q=0.8")
+        .header("Cookie", merge_socs_cookie(cookie.as_deref()))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .context("访问 YouTube 频道页失败")?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("YouTube 频道页返回 HTTP {}", resp.status().as_u16()));
+    }
+    let html = resp.text().await.unwrap_or_default();
+    let cid = RE_EXT_CHANNEL_ID
+        .captures(&html)
+        .map(|c| c[1].to_string())
+        .filter(|id| is_youtube_channel_id(id))
+        .ok_or_else(|| anyhow!("未能在频道页解析出频道 ID"))?;
+    let initial = parse_yt_initial_data_from_html(&html);
+    let meta = initial.as_ref().and_then(parse_channel_metadata);
+    let title = meta
+        .as_ref()
+        .map(|m| m.title.clone())
+        .or_else(|| {
+            RE_OG_TITLE
+                .captures(&html)
+                .map(|c| html_escape::decode_html_entities(&c[1]).trim().to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("未能在频道页解析出频道名称"))?;
+    let cover = meta
+        .and_then(|m| m.avatar)
+        .or_else(|| {
+            RE_OG_IMAGE
+                .captures(&html)
+                .map(|c| normalize_https(&html_escape::decode_html_entities(&c[1])))
+        });
+    let intro = RE_OG_DESC
+        .captures(&html)
+        .map(|c| html_escape::decode_html_entities(&c[1]).trim().to_string())
+        .unwrap_or_default();
+    let handle = if let Some(h) = target_url.rsplit('/').next().filter(|s| is_valid_handle(s)) {
+        h.to_string()
+    } else {
+        RE_CANONICAL_HANDLE
+            .captures(&html)
+            .map(|c| c[1].to_string())
+            .unwrap_or_else(|| "YouTube".to_string())
+    };
+    Ok(json!({
+        "kind": "channel",
+        "id": cid,
+        "title": title,
+        "author": handle,
+        "intro": intro,
+        "cover": cover,
+        "feedUrl": channel_feed_url(&cid),
+        "source": "youtube",
+        "isVideo": true,
+        "subscribed": false,
+    }))
 }
 
 async fn fetch_yt_initial_data(url: &str, require_auth: bool) -> Result<Value> {
@@ -111,23 +446,26 @@ async fn fetch_yt_initial_data(url: &str, require_auth: bool) -> Result<Value> {
     }
 
     let client = shared_http_client();
-    let mut req = client
-        .get(url)
-        .header("User-Agent", YT_UA)
-        .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
-        .timeout(Duration::from_secs(15));
-    if let Some(c) = cookie.as_deref() {
-        req = req.header("Cookie", c);
-    }
-
-    if let Ok(resp) = req.send().await {
-        if resp.status().is_success() {
-            let html = resp.text().await.unwrap_or_default();
-            if let Some(cap) = RE_YT_INITIAL_DATA.captures(&html) {
-                if let Ok(val) = serde_json::from_str::<Value>(&cap[1]) {
+    let cookie_header = merge_socs_cookie(cookie.as_deref());
+    for attempt in 0..2 {
+        let resp = client
+            .get(url)
+            .header("User-Agent", YT_UA)
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
+            .header("Cookie", &cookie_header)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await;
+        if let Ok(resp) = resp {
+            if resp.status().is_success() {
+                let html = resp.text().await.unwrap_or_default();
+                if let Some(val) = parse_yt_initial_data_from_html(&html) {
                     return Ok(val);
                 }
             }
+        }
+        if attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 
@@ -149,6 +487,33 @@ async fn fetch_yt_initial_data(url: &str, require_auth: bool) -> Result<Value> {
     Err(anyhow!("未能读取 YouTube 页面数据，请确认代理连通或重新登录 YouTube"))
 }
 
+fn push_channel_obj(
+    cid: &str,
+    title: String,
+    author: String,
+    intro: String,
+    cover: Option<String>,
+    subscribed: &HashSet<String>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<Value>,
+) {
+    if !is_youtube_channel_id(cid) || title.is_empty() || !seen.insert(cid.to_string()) {
+        return;
+    }
+    out.push(json!({
+        "kind": "channel",
+        "id": cid,
+        "title": title,
+        "author": if author.is_empty() { "YouTube".to_string() } else { author },
+        "intro": intro,
+        "cover": cover,
+        "feedUrl": channel_feed_url(cid),
+        "source": "youtube",
+        "isVideo": true,
+        "subscribed": subscribed.contains(cid),
+    }));
+}
+
 fn collect_channels(
     v: &Value,
     subscribed: &HashSet<String>,
@@ -161,10 +526,10 @@ fn collect_channels(
     }
     match v {
         Value::Object(m) => {
-            if let Some(c) = m.get("channelRenderer") {
-                let cid = c["channelId"].as_str().unwrap_or("").trim();
-                let title = read_text(&c["title"]);
-                if is_youtube_channel_id(cid) && !title.is_empty() && seen.insert(cid.to_string()) {
+            for key in ["channelRenderer", "gridChannelRenderer", "compactChannelRenderer"] {
+                if let Some(c) = m.get(key) {
+                    let cid = c["channelId"].as_str().unwrap_or("").trim();
+                    let title = read_text(&c["title"]);
                     let cover = c["thumbnail"]["thumbnails"]
                         .as_array()
                         .and_then(|arr| arr.last())
@@ -177,25 +542,43 @@ fn collect_channels(
                         format!("{handle} · {sub_count}")
                     } else if !handle.is_empty() {
                         handle
-                    } else if !sub_count.is_empty() {
-                        sub_count
                     } else {
-                        "YouTube".to_string()
+                        sub_count
                     };
-                    out.push(json!({
-                        "kind": "channel",
-                        "id": cid,
-                        "title": title,
-                        "author": author,
-                        "intro": desc,
-                        "cover": cover,
-                        "feedUrl": channel_feed_url(cid),
-                        "source": "youtube",
-                        "isVideo": true,
-                        "subscribed": subscribed.contains(cid),
-                    }));
+                    push_channel_obj(cid, title, author, desc, cover, subscribed, seen, out);
+                    return;
                 }
-                return;
+            }
+            if let Some(lv) = m.get("lockupViewModel") {
+                let cid = lv["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]["browseEndpoint"]["browseId"]
+                    .as_str()
+                    .or_else(|| lv["contentId"].as_str())
+                    .unwrap_or("")
+                    .trim();
+                if is_youtube_channel_id(cid) {
+                    let title = read_text(&lv["metadata"]["lockupMetadataViewModel"]["title"]);
+                    let rows = lv["metadata"]["lockupMetadataViewModel"]["metadata"]["contentMetadataViewModel"]["metadataRows"].as_array();
+                    let mut parts = Vec::new();
+                    if let Some(rows) = rows {
+                        for row in rows {
+                            if let Some(mp) = row["metadataParts"].as_array() {
+                                for p in mp {
+                                    let t = p["text"]["content"].as_str().unwrap_or("").trim();
+                                    if !t.is_empty() {
+                                        parts.push(t.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let cover = lv["contentImage"]["decoratedAvatarViewModel"]["avatar"]["avatarViewModel"]["image"]["sources"]
+                        .as_array()
+                        .and_then(|arr| arr.last())
+                        .and_then(|s| s["url"].as_str())
+                        .map(normalize_https);
+                    push_channel_obj(cid, title, parts.join(" · "), String::new(), cover, subscribed, seen, out);
+                    return;
+                }
             }
             for child in m.values() {
                 collect_channels(child, subscribed, seen, out, max);
@@ -277,6 +660,122 @@ fn collect_videos(v: &Value, seen: &mut HashSet<String>, out: &mut Vec<Value>, m
     }
 }
 
+fn score_channel_match(query: &str, title: &str, author: &str, id: &str) -> u8 {
+    let q_low = query.trim().to_lowercase();
+    let q_no_at = q_low.trim_start_matches('@');
+    let title_low = title.trim().to_lowercase();
+    let author_low = author.trim().to_lowercase();
+    let id_low = id.trim().to_lowercase();
+    if id_low == q_low
+        || title_low == q_low
+        || (!q_no_at.is_empty() && title_low == q_no_at)
+        || author_low
+            .split(|c: char| c.is_whitespace() || c == '·')
+            .any(|tok| tok == q_low || (!q_no_at.is_empty() && tok.trim_start_matches('@') == q_no_at))
+    {
+        return 0;
+    }
+    if title_low.starts_with(&q_low)
+        || (!q_no_at.is_empty() && title_low.starts_with(q_no_at))
+        || author_low
+            .split(|c: char| c.is_whitespace() || c == '·')
+            .any(|tok| {
+                !q_no_at.is_empty()
+                    && tok.starts_with('@')
+                    && tok.trim_start_matches('@').starts_with(q_no_at)
+            })
+    {
+        return 1;
+    }
+    let hay = format!("{title_low} {author_low}");
+    let tokens: Vec<&str> = q_low.split_whitespace().collect();
+    if !tokens.is_empty() && tokens.iter().all(|t| hay.contains(t)) {
+        return 2;
+    }
+    3
+}
+
+fn cache_lookup_yt(key: &(String, String)) -> Option<(Vec<Value>, Option<String>)> {
+    let mut cache = YT_SEARCH_CACHE.lock();
+    cache.retain(|e| e.at.elapsed() < YT_SEARCH_CACHE_TTL);
+    cache
+        .iter()
+        .find(|e| &e.key == key)
+        .map(|e| (e.results.clone(), e.translated_query.clone()))
+}
+
+fn cache_store_yt(key: (String, String), results: Vec<Value>, translated_query: Option<String>) {
+    if results.is_empty() {
+        return;
+    }
+    let mut cache = YT_SEARCH_CACHE.lock();
+    cache.retain(|e| e.at.elapsed() < YT_SEARCH_CACHE_TTL && e.key != key);
+    cache.push_front(CachedYtSearch {
+        key,
+        at: Instant::now(),
+        results,
+        translated_query,
+    });
+    cache.truncate(YT_SEARCH_CACHE_MAX);
+}
+
+async fn run_yt_query_raw(q: &str, norm_mode: &str) -> (Vec<Value>, Option<anyhow::Error>) {
+    let empty_sub = HashSet::new();
+    let mut results = Vec::new();
+    let mut seen = HashSet::new();
+    let mut err_out: Option<anyhow::Error> = None;
+
+    // Track 1: InnerTube structured JSON search
+    match search_innertube(q, norm_mode).await {
+        Ok(data) => {
+            if norm_mode == "video" {
+                collect_videos(&data, &mut seen, &mut results, 24);
+            } else {
+                collect_channels(&data, &empty_sub, &mut seen, &mut results, 24);
+            }
+        }
+        Err(e) => err_out = Some(e),
+    }
+
+    // Track 2 (+ Track 3 WKWebView): HTML ytInitialData fallback when InnerTube fails or returns empty
+    if results.is_empty() {
+        let sp = if norm_mode == "video" {
+            "EgIQAQ%253D%253D"
+        } else {
+            "EgIQAg%253D%253D"
+        };
+        let url = format!(
+            "https://www.youtube.com/results?search_query={}&sp={sp}",
+            urlencoding::encode(q)
+        );
+        match fetch_yt_initial_data(&url, false).await {
+            Ok(data) => {
+                if norm_mode == "video" {
+                    collect_videos(&data, &mut seen, &mut results, 24);
+                } else {
+                    collect_channels(&data, &empty_sub, &mut seen, &mut results, 24);
+                }
+            }
+            Err(e) => {
+                if err_out.is_none() {
+                    err_out = Some(e);
+                }
+            }
+        }
+    }
+    (results, err_out)
+}
+
+fn apply_live_subscribed(mut rows: Vec<Value>, subscribed: &HashSet<String>, max_items: usize) -> Vec<Value> {
+    rows.truncate(max_items);
+    for row in &mut rows {
+        if let Some(cid) = row["id"].as_str() {
+            row["subscribed"] = json!(subscribed.contains(cid));
+        }
+    }
+    rows
+}
+
 pub async fn search(state: &SipState, query: &str, mode: &str, limit: usize) -> Result<Value> {
     let q = query.trim();
     let signed_in = if crate::state::is_headless_cli_mode() {
@@ -285,30 +784,148 @@ pub async fn search(state: &SipState, query: &str, mode: &str, limit: usize) -> 
         wk_cookies::youtube_signed_in()
     };
     if q.is_empty() {
-        return Ok(json!({ "results": [], "signedIn": signed_in }));
+        return Ok(json!({ "results": [], "signedIn": signed_in, "translatedQuery": null }));
     }
+    let norm_mode = if mode == "video" { "video" } else { "channel" };
     let max_items = limit.clamp(1, 24);
-    let sp = if mode == "video" {
-        "EgIQAQ%253D%253D"
-    } else {
-        "EgIQAg%253D%253D"
-    };
-    let url = format!(
-        "https://www.youtube.com/results?search_query={}&sp={sp}",
-        urlencoding::encode(q)
+    let cache_key = (
+        norm_mode.to_string(),
+        q.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase(),
     );
-    let data = fetch_yt_initial_data(&url, false).await?;
+    let subscribed = if norm_mode == "video" {
+        HashSet::new()
+    } else {
+        subscribed_yt_channel_ids(state)
+    };
+
+    if let Some((cached, tq)) = cache_lookup_yt(&cache_key) {
+        let results = if norm_mode == "video" {
+            cached.into_iter().take(max_items).collect()
+        } else {
+            apply_live_subscribed(cached, &subscribed, max_items)
+        };
+        return Ok(json!({
+            "results": results,
+            "signedIn": signed_in,
+            "translatedQuery": tq,
+        }));
+    }
+
     let mut results = Vec::new();
     let mut seen = HashSet::new();
-    if mode == "video" {
-        collect_videos(&data, &mut seen, &mut results, max_items);
-    } else {
-        let subscribed = subscribed_yt_channel_ids(state);
-        collect_channels(&data, &subscribed, &mut seen, &mut results, max_items);
+    let mut direct_hit: Option<Value> = None;
+    let mut search_err: Option<anyhow::Error> = None;
+    let mut translated_query: Option<String> = None;
+
+    if norm_mode == "channel" {
+        if let Some((target_url, direct_only)) = parse_direct_channel_target(q) {
+            if direct_only {
+                match resolve_direct_channel(&target_url).await {
+                    Ok(hit) => {
+                        if let Some(cid) = hit["id"].as_str() {
+                            seen.insert(cid.to_string());
+                        }
+                        results.push(hit);
+                        cache_store_yt(cache_key, results.clone(), None);
+                        return Ok(json!({
+                            "results": apply_live_subscribed(results, &subscribed, max_items),
+                            "signedIn": signed_in,
+                            "translatedQuery": null,
+                        }));
+                    }
+                    Err(e) => {
+                        search_err = Some(e);
+                    }
+                }
+            } else {
+                let (direct_res, (raw_res, raw_err)) = tokio::join!(
+                    resolve_direct_channel(&target_url),
+                    run_yt_query_raw(q, norm_mode)
+                );
+                if let Ok(hit) = direct_res {
+                    direct_hit = Some(hit);
+                }
+                for item in raw_res {
+                    if let Some(cid) = item["id"].as_str() {
+                        if seen.insert(cid.to_string()) {
+                            results.push(item);
+                        }
+                    }
+                }
+                if search_err.is_none() {
+                    search_err = raw_err;
+                }
+            }
+        }
     }
+
+    if results.is_empty() && direct_hit.is_none() {
+        if norm_mode == "channel" && crate::query_expand::has_cjk(q) {
+            translated_query = crate::query_expand::expand_zh_to_en(q).await;
+            if let Some(ref en) = translated_query {
+                let ((zh_rows, zh_err), (en_rows, en_err)) = tokio::join!(
+                    run_yt_query_raw(q, norm_mode),
+                    run_yt_query_raw(en, norm_mode),
+                );
+                for item in zh_rows.into_iter().chain(en_rows) {
+                    if let Some(cid) = item["id"].as_str() {
+                        if seen.insert(cid.to_string()) {
+                            results.push(item);
+                        }
+                    }
+                }
+                if results.is_empty() {
+                    search_err = zh_err.or(en_err);
+                }
+            } else {
+                let (rows, err) = run_yt_query_raw(q, norm_mode).await;
+                results = rows;
+                search_err = err;
+            }
+        } else {
+            let (rows, err) = run_yt_query_raw(q, norm_mode).await;
+            results = rows;
+            search_err = err;
+        }
+    }
+
+    if norm_mode == "channel" {
+        if let Some(hit) = direct_hit {
+            let cid = hit["id"].as_str().unwrap_or("").to_string();
+            results.retain(|r| r["id"].as_str() != Some(cid.as_str()));
+            results.insert(0, hit);
+        } else {
+            let en_ref = translated_query.as_deref();
+            results.sort_by_key(|r| {
+                let title = r["title"].as_str().unwrap_or("");
+                let author = r["author"].as_str().unwrap_or("");
+                let id = r["id"].as_str().unwrap_or("");
+                let s_zh = score_channel_match(q, title, author, id);
+                match en_ref {
+                    Some(en) => s_zh.min(score_channel_match(en, title, author, id)),
+                    None => s_zh,
+                }
+            });
+        }
+    }
+
+    if results.is_empty() {
+        if let Some(err) = search_err {
+            return Err(err);
+        }
+    } else {
+        cache_store_yt(cache_key, results.clone(), translated_query.clone());
+    }
+
+    let final_results = if norm_mode == "video" {
+        results.into_iter().take(max_items).collect()
+    } else {
+        apply_live_subscribed(results, &subscribed, max_items)
+    };
     Ok(json!({
-        "results": results,
+        "results": final_results,
         "signedIn": signed_in,
+        "translatedQuery": translated_query,
     }))
 }
 
@@ -1166,10 +1783,9 @@ pub async fn load_more_show_history(state: &SipState, show_id: &str, count: usiz
         }
     }
 
-    // Track 2 fallback: yt-dlp --flat-playlist when InnerTube cannot fetch anything.
+    // Track 2 fallback: yt-dlp --flat-playlist when InnerTube cannot fetch anything (with auto-update retry).
     if fresh_videos.is_empty() && !hs.exhausted && (innertube_failed || !used_innertube) {
         engine = "yt-dlp";
-        let ytdlp = asr::ytdlp(&state.subcast.data).await?;
         let start = if hs.flat_offset > 0 {
             hs.flat_offset
         } else {
@@ -1177,28 +1793,33 @@ pub async fn load_more_show_history(state: &SipState, show_id: &str, count: usiz
         };
         let window = step.max(40);
         let end = start + window - 1;
-        let mut last_err: Option<anyhow::Error> = None;
-        let mut flat_page: Option<asr::FlatPage> = None;
-        for url in target.ytdlp_targets() {
-            match asr::youtube_channel_episodes(&ytdlp, &url, start, end).await {
-                Ok(p) if !p.items.is_empty() || !p.has_more => {
-                    flat_page = Some(p);
-                    break;
+        let urls = target.ytdlp_targets();
+        let page = asr::with_ytdlp(&state.subcast.data, |ytdlp| {
+            let urls = urls.clone();
+            async move {
+                let mut last_err: Option<anyhow::Error> = None;
+                let mut flat_page: Option<asr::FlatPage> = None;
+                for url in &urls {
+                    match asr::youtube_channel_episodes(&ytdlp, url, start, end).await {
+                        Ok(p) if !p.items.is_empty() || !p.has_more => {
+                            flat_page = Some(p);
+                            break;
+                        }
+                        Ok(p) => {
+                            flat_page = Some(p);
+                        }
+                        Err(e) => {
+                            last_err = Some(e);
+                        }
+                    }
                 }
-                Ok(p) => {
-                    flat_page = Some(p);
-                }
-                Err(e) => {
-                    last_err = Some(e);
+                match flat_page {
+                    Some(p) => Ok(p),
+                    None => Err(last_err.unwrap_or_else(|| anyhow!("无法获取更早的 YouTube 历史视频"))),
                 }
             }
-        }
-        let page = match flat_page {
-            Some(p) => p,
-            None => {
-                return Err(last_err.unwrap_or_else(|| anyhow!("无法获取更早的 YouTube 历史视频")));
-            }
-        };
+        })
+        .await?;
         let advance = page.raw_count.max(1);
         hs.flat_offset = start + advance;
         if !page.has_more {
@@ -1769,5 +2390,106 @@ mod tests {
         assert!(channel_target("https://www.youtube.com/feeds/videos.xml?playlist_id=PL12345").is_none());
         assert!(channel_target("https://www.youtube.com/watch?v=dQw4w9WgXcQ").is_none());
         assert!(channel_target("https://example.com/feed.xml").is_none());
+    }
+
+    #[test]
+    fn extract_balanced_json_handles_nested_braces_and_script_strings() {
+        let html = r#"<html><script>var ytInitialData = {"nested":{"text":"hello } </script> \"world\""},"arr":[1,2]};</script></html>"#;
+        let parsed = extract_balanced_json(html, YT_INITIAL_DATA_MARKERS).expect("balanced json");
+        assert_eq!(parsed["nested"]["text"], "hello } </script> \"world\"");
+        assert_eq!(parsed["arr"][1], 2);
+    }
+
+    #[test]
+    fn collect_channels_handles_all_renderers() {
+        let data = json!({
+            "items": [
+                { "channelRenderer": {
+                    "channelId": "UC1111111111111111111111",
+                    "title": { "simpleText": "Channel One" },
+                    "subscriberCountText": { "simpleText": "@one" },
+                    "thumbnail": { "thumbnails": [{ "url": "//yt3.googleusercontent.com/one" }] }
+                }},
+                { "gridChannelRenderer": {
+                    "channelId": "UC2222222222222222222222",
+                    "title": { "runs": [{ "text": "Grid Two" }] },
+                    "videoCountText": { "simpleText": "100 videos" }
+                }},
+                { "compactChannelRenderer": {
+                    "channelId": "UC3333333333333333333333",
+                    "title": { "simpleText": "Compact Three" }
+                }},
+                { "lockupViewModel": {
+                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": {
+                        "browseEndpoint": { "browseId": "UC4444444444444444444444" }
+                    }}}},
+                    "metadata": { "lockupMetadataViewModel": {
+                        "title": { "content": "Lockup Four" },
+                        "metadata": { "contentMetadataViewModel": { "metadataRows": [
+                            { "metadataParts": [{ "text": { "content": "@four" } }, { "text": { "content": "50K" } }] }
+                        ]}}
+                    }},
+                    "contentImage": { "decoratedAvatarViewModel": { "avatar": { "avatarViewModel": {
+                        "image": { "sources": [{ "url": "https://yt3.ggpht.com/four" }] }
+                    }}}}
+                }},
+                { "channelRenderer": {
+                    "channelId": "UC1111111111111111111111",
+                    "title": { "simpleText": "Duplicate One" }
+                }}
+            ]
+        });
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut sub = HashSet::new();
+        sub.insert("UC4444444444444444444444".to_string());
+        collect_channels(&data, &sub, &mut seen, &mut out, 10);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0]["cover"], "https://yt3.googleusercontent.com/one");
+        assert_eq!(out[1]["title"], "Grid Two");
+        assert_eq!(out[2]["title"], "Compact Three");
+        assert_eq!(out[3]["title"], "Lockup Four");
+        assert_eq!(out[3]["author"], "@four · 50K");
+        assert_eq!(out[3]["cover"], "https://yt3.ggpht.com/four");
+        assert_eq!(out[3]["subscribed"], true);
+    }
+
+    #[test]
+    fn direct_channel_target_and_ranking() {
+        assert_eq!(
+            parse_direct_channel_target("@lexfridman"),
+            Some(("https://www.youtube.com/@lexfridman".to_string(), false))
+        );
+        assert_eq!(
+            parse_direct_channel_target("UCUCSHZ frequency"),
+            None
+        );
+        assert_eq!(
+            parse_direct_channel_target("UC_vYbRAMispn8MfMWW0kIWA"),
+            Some(("https://www.youtube.com/channel/UC_vYbRAMispn8MfMWW0kIWA".to_string(), true))
+        );
+        assert_eq!(
+            parse_direct_channel_target("https://www.youtube.com/@fireship/videos"),
+            Some(("https://www.youtube.com/@fireship".to_string(), true))
+        );
+        assert_eq!(parse_direct_channel_target("joe@example.com"), None);
+        assert_eq!(parse_direct_channel_target("lex fridman"), None);
+
+        assert!(
+            score_channel_match("lex", "Lex Fridman", "@lexfridman · 4M", "UC1")
+                < score_channel_match("lex", "Clips of Lex", "@clips", "UC2")
+        );
+        assert_eq!(
+            score_channel_match("@lexfridman", "Lex Fridman Podcast", "@lexfridman · 4M", "UC1"),
+            0
+        );
+        assert_eq!(
+            extract_yt_channel_id_from_feed_url("https://www.youtube.com/feeds/videos.xml?playlist_id=UULF_vYbRAMispn8MfMWW0kIWA").as_deref(),
+            Some("UC_vYbRAMispn8MfMWW0kIWA")
+        );
+        assert_eq!(
+            extract_yt_channel_id_from_feed_url("https://www.youtube.com/feeds/videos.xml?playlist_id=UU_vYbRAMispn8MfMWW0kIWA").as_deref(),
+            Some("UC_vYbRAMispn8MfMWW0kIWA")
+        );
     }
 }

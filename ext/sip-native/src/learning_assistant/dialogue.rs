@@ -108,7 +108,7 @@ pub(super) fn detect_recommend_intent(question: &str) -> Option<&'static str> {
     let book = has(&[
         "电子书",
         "電子書",
-        "书籍",
+        "图书", "圖書", "书籍",
         "書籍",
         "书单",
         "書單",
@@ -355,6 +355,7 @@ mod tests {
             ("今天很累，给我推荐个短播客", "media"),
             ("我想找点写作灵感，帮我挑一篇文章", "article"),
             ("今天聽什麼播客？", "media"),
+            ("推荐图书", "book"),
             ("有什么好看的书？", "book"),
             ("What should I read?", "article"),
             ("Can you recommend a book?", "book"),

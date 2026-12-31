@@ -313,3 +313,39 @@ fn old_articles_restore_only_the_matching_video_without_writing_history() -> any
     assert!(articles(&feed)[0].image.is_none());
     Ok(())
 }
+
+#[test]
+fn feed_refresh_keeps_extracted_fulltext() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = crate::test_state::make_test_state(dir.path());
+    let mut db = state.rss_db.lock();
+    let excerpt = "<p>订阅源只给了一句摘要。</p>";
+    let mut item = crate::rss_db::RssArticle {
+        id: "local:fulltext".into(),
+        source_id: "feed".into(),
+        origin: "personal".into(),
+        title: "标题".into(),
+        link: "https://example.test/full".into(),
+        content_html: Some(excerpt.into()),
+        ..Default::default()
+    };
+    db.upsert_articles(std::slice::from_ref(&item))?;
+    let body = format!("<article>{}</article>", "从原网页提取的完整正文。".repeat(20));
+    db.backfill_article_fulltext_by_link(&item.link, &item.link, &body, None, None)?;
+
+    // 相同摘要、修改过标题的摘要都不能覆盖全文。
+    db.upsert_articles(std::slice::from_ref(&item))?;
+    assert_eq!(db.get_article(&item.id)?.unwrap().content_html.as_deref(), Some(body.as_str()));
+    item.title = "新标题".into();
+    item.content_html = Some("<p>改过的摘要。</p>".into());
+    db.upsert_articles(std::slice::from_ref(&item))?;
+    let saved = db.get_article(&item.id)?.unwrap();
+    assert_eq!((saved.title.as_str(), saved.content_html.as_deref()), ("新标题", Some(body.as_str())));
+
+    // 订阅源改为提供更完整的正文时正常更新。
+    let longer = format!("{body}<p>补充内容</p>");
+    item.content_html = Some(longer.clone());
+    db.upsert_articles(std::slice::from_ref(&item))?;
+    assert_eq!(db.get_article(&item.id)?.unwrap().content_html, Some(longer));
+    Ok(())
+}

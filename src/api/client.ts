@@ -1,6 +1,6 @@
 /**
- * [INPUT]: detectAgents 声明是否为后台发现。用 videoArtifacts 的任务和作品类型约束视频接口。depends on SipEngine from "sip-native" and domain interfaces from ../types
- * [OUTPUT]: 查询 Pinterest 作者与画板。调用传书、书库和 PDF 批注接口。传递本轮看图创作意图、原图编号和新图方案。Pinterest 读取本机会话与待选画板。听写按本次录音编号启动、读取音量、结束或取消。学习回顾和主动提醒开关独立。pause_auto 取消自动消息。全文接口返回正文和可选视频、封面。主动消息传递界面语言。助理按需返回独立的下一句预测。追问传递语言、独立的学习材料和重试共用的轮次编号。文章偏好可附原句。按已确认的原句查另一篇未读段落。限时选读和观点对照直接从本地选材。点击历史划线时重查来源。本地练习按编号指定划线或抽取下一题。剪藏回执带最近一条划线编号。独立登录窗打开、读取和关闭共用一次登录会话。支持书内查词仅访问本地词典。从已选对话提炼笔记。区分自动与手动登录检查。getWechatCircuitStatus 读取本机冷却秒数。shortcutPointer 用 NSH 坐标返回按键时的鼠标位置。exportPdf 透传本次阅读的字体名。简报 deferTranslation 让首屏只等本机结果。 previewCatalogFont 下载指定开源字体。addCatalogFont 将预览加入导入列表。queryDiscovery 提供目录分页和匹配总数。latestWindowsRelease 返回可下载的正式版本号和大小。listSystemVoices 返回本机可用音色。downloadCaptionPreview 按原文、译文和行序绘制字幕。查询本机字幕和画质上限，随导出请求提交选择。getSavedCounts 读取站内两类收藏数。listEpisodes 可仅查收藏。换篇附带期次日期，原生端拒绝过期选择。文章与节目可按 afterId 续页。listEpisodes 在分页前按标题、播放状态和分组筛选。shutdownAgentPool 在应用退出时释放本机 Agent。batchMarkArticlesRead 按文章 ID 标记列表已读。getArticle 允许预取时关闭已读写入。`generateXhsSlides`/`generateArticleXhsSlides`/`generateBookXhsSlides` 支持 `streamKey` 流式进度/取消与 `aiWarning` 诊断回传；新增 getSettingsWriteEpoch/bumpSettingsWriteEpoch 拦截 saveSettings 写入代次以防止慢返回读取覆盖最新设置；新增 listSystemFonts 与 deleteBookFont 字体接口（importBookFont 支持 applyToBook）。study 按单集连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。文章列表（`listArticles`）与节目接口均提供 `offset` 偏移量与 `hasMore` 后续页标识，个人源与动态源刷新直接返回 `personalFeeds`。 独立保存 Cohere 选择。分组移动/拖拽排序与订阅桶排序（`reorderFolders`/`saveSubscriptionOrder`）返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译、hydrateWeiboArticle 微博长文按需水合、restorePersonalFeeds 与 batchMarkSourcesRead 订阅批量整理接口。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
+ * [INPUT]: 荐书只提交候选及依据编号。detectAgents 声明是否为后台发现。用 videoArtifacts 的任务和作品类型约束视频接口。depends on SipEngine from "sip-native" and domain interfaces from ../types
+ * [OUTPUT]: 探测、导入、下载、取消或删除本机朗读模型。提供 NeuTTS 下载、进度、取消和本地导入。检查同一私人目录和阅读往返。模型目录接受未保存的自定义协议。检查 Windows 程序目录能否整体替换。按版本查询单集的实时字幕。提供书单增量写入和一级目录预览。三端同步提交完整的分项授权。提供云盘密钥备份和恢复接口。朗读可返回实际音频秒数。小歪只记录已提交检索。协作按文章编号和标题请求全文，支持查询与取消。提供阅读位置与限时阅读列表。按书名补充别名并按需安装离线书目。核对单集编号和问答摘要后接续。读取 Safari 扩展状态或打开偏好设置。成功收藏、划线和播放后检查图标进度。appIcons 读取图鉴和切换图标。按语义查找历史对话。携带纠错旧值和绘图出处。按原会话编号切换助理对话。查询 Pinterest 作者与画板。调用传书、书库和 PDF 批注接口。传递本轮看图创作意图、原图编号和新图方案。Pinterest 读取本机会话与待选画板。听写按本次录音编号启动、读取音量、结束或取消。学习回顾和主动提醒开关独立。pause_auto 取消自动消息。全文接口返回正文和可选视频、封面。主动消息传递界面语言。助理按需返回独立的下一句预测。追问传递语言、独立的学习材料和重试共用的轮次编号。文章偏好可附原句。按已确认的原句查另一篇未读段落。限时选读和观点对照直接从本地选材。点击历史划线时重查来源。剪藏回执带最近一条划线编号。独立登录窗打开、读取和关闭共用一次登录会话。支持书内查词仅访问本地词典。从已选对话提炼笔记。区分自动与手动登录检查。getWechatCircuitStatus 读取本机冷却秒数。shortcutPointer 用 NSH 坐标返回按键时的鼠标位置。exportPdf 透传本次阅读的字体名。简报 deferTranslation 让首屏只等本机结果。 previewCatalogFont 下载指定开源字体。addCatalogFont 将预览加入导入列表。queryDiscovery 提供目录分页和匹配总数。latestWindowsRelease 返回可下载的正式版本号和大小。listSystemVoices 返回本机可用音色。downloadCaptionPreview 按原文、译文和行序绘制字幕。查询本机字幕和画质上限，随导出请求提交选择。getSavedCounts 读取站内两类收藏数。listEpisodes 可仅查收藏。换篇附带期次日期，原生端拒绝过期选择。文章与节目可按 afterId 续页。listEpisodes 在分页前按标题、播放状态和分组筛选。shutdownAgentPool 在应用退出时释放本机 Agent。batchMarkArticlesRead 按文章 ID 标记列表已读。getArticle 允许预取时关闭已读写入。`generateXhsSlides`/`generateArticleXhsSlides`/`generateBookXhsSlides` 支持 `streamKey` 流式进度/取消与 `aiWarning` 诊断回传；新增 getSettingsWriteEpoch/bumpSettingsWriteEpoch 拦截 saveSettings 写入代次以防止慢返回读取覆盖最新设置；新增 listSystemFonts 与 deleteBookFont 字体接口（importBookFont 支持 applyToBook）。study 按单集连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。文章列表（`listArticles`）与节目接口均提供 `offset` 偏移量与 `hasMore` 后续页标识，个人源与动态源刷新直接返回 `personalFeeds`。 独立保存 Cohere 选择。分组移动/拖拽排序与订阅桶排序（`reorderFolders`/`saveSubscriptionOrder`）返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译、hydrateWeiboArticle 微博长文按需水合、restorePersonalFeeds 与 batchMarkSourcesRead 订阅批量整理接口。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
  * [POS]: Single IPC gateway between TSX store/components and the Rust ext/sip-native engine
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,6 +9,8 @@ import type { VideoSource } from "../utils/videoSource";
 import { SipEngine } from "sip-native";
 import type {
   ActivityHistoryRecord,
+  VisitHistoryKind,
+  VisitHistoryListResponse,
   PdfFonts,
   AgentCatalogItem,
   AgentCliUpdateInfo,
@@ -19,6 +21,8 @@ import type {
   AssistantAskEffects,
   AssistantConfig,
   AssistantMemoryFiles,
+  BackupEntry,
+  BackupStatus,
   AssistantMessage,
   AssistantPersonaOverride,
   AssistantStatePayload,
@@ -37,6 +41,7 @@ import type {
   BookQuickPrompt,
   BookServerInfo,
   RemoteBrowseResponse,
+  AppSyncScopes,
   WebDavStatus,
   WebDavSyncReport,
   WebDavTestResponse,
@@ -44,10 +49,12 @@ import type {
   CalibreBookItem,
   ChatTurn,
   CustomFontEntry,
+  DiagnosticBundlePayload,
   DiagnosticsReport,
   RearviewEntry,
   RearviewSnapshot,
   RearviewStats,
+  WatchdogStatusPayload,
   DiscoveryItem,
   DiscoveredVault,
   EpisodeDetail,
@@ -67,6 +74,8 @@ import type {
   ExternalBookCandidate,
   InstalledBookPlugin,
   OpdsCatalog,
+  WeReadCatalogCategory,
+  WeReadCatalogPage,
   WeReadUploadAccount,
   WeReadUploadQrPoll,
   WeReadUploadQrStart,
@@ -82,11 +91,17 @@ import type {
   LocalAgentInfo,
   LocalAsrModel,
   MacOsVoiceItem,
+  EpisodeMonthCount,
+  ExternalMcpSavePayload,
+  ExternalMcpServerView,
+  ExternalMcpTestResult,
   McpStatusPayload,
   MediaEpisode,
   MediaPreviewResult,
   MediaSearchResult,
   MediaShow,
+  MediaToolchainStatus,
+  MediaToolchainUpdateResult,
   NetworkCheckItem,
   ObsidianExportResult,
   ObsidianSource,
@@ -120,6 +135,7 @@ import type {
   VideoDownloadFeatures,
   VideoDownloadChoices,
   Transcript,
+  TranscriptSegment,
   UnifiedSettings,
   VocabBookResponse,
   VocabLookupResult,
@@ -180,6 +196,29 @@ async function rpc<T>(route: string, body: Record<string, unknown> = {}): Promis
   }
 }
 
+// 只通知成功写入。API 层不依赖图鉴状态，也不传递用户内容。
+let iconActivity: (() => void) | undefined;
+export function onIconActivity(notify: () => void) {
+  iconActivity = notify;
+  return () => { if (iconActivity === notify) iconActivity = undefined; };
+}
+function trackIconProgress<T extends { ok?: boolean; ignored?: boolean; highlight?: HighlightItem }>(result: T): T {
+  if (result.highlight || (result.ok && !result.ignored)) iconActivity?.();
+  return result;
+}
+
+export type SafariExtensionState = "enabled" | "disabled" | "missing" | "unknown" | "opened";
+
+export type AppIconId = "orange" | "classic" | "apricot" | "porcelain" | "straw" | "blocks";
+export interface IconShelf {
+  selected: AppIconId;
+  items: { id: AppIconId; value: number; goal: number; unlocked: boolean }[];
+  newly: AppIconId[];
+  colors: string[];
+  tracks: number[];
+  today: boolean;
+}
+
 export interface ArticleFulltextResult {
   contentHtml: string;
   videoUrl?: string | null;
@@ -194,6 +233,8 @@ interface BatchReadResult {
 }
 
 export const sipApi = {
+  shelfFolders: (path:string)=>rpc<{path:string;folder:string}[]>("/books/folder-preview",{path}),
+  shelfLists: <T>(data:Record<string,unknown>)=>rpc<T>("/books/lists",data),
   shortcutPointer: (primaryHeight: number): number[] => {
     // 老内核或无桌面时，选屏回退到 Sip 窗口。
     try { return SipEngine.shortcutPointer?.(primaryHeight) ?? []; }
@@ -203,6 +244,15 @@ export const sipApi = {
   readingCache: (clear?: "images"|"books") => rpc<{images:number;books:number}>("/cache",{clear}),
   controlTranscription: (id:string, action:"pause"|"resume"|"stop") =>
     rpc<{tasks:TaskStatus[]}>("/media/transcription/control",{id,action}),
+  liveTranscript: (id: string, sinceRevision?: number) =>
+    rpc<{
+      active: boolean;
+      revision: number;
+      unchanged?: boolean;
+      count: number;
+      coveredSec: number;
+      segments?: TranscriptSegment[];
+    }>("/media/transcription/live", { id, sinceRevision }),
   bootstrap: () =>
     rpc<{
       qiaomuSources: QiaomuSource[];
@@ -233,6 +283,29 @@ export const sipApi = {
       "/activity/history",
       { limit }
     ),
+
+  listVisitHistory: (params?: {
+    kind?: "all" | VisitHistoryKind;
+    query?: string;
+    unfinishedOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  }) =>
+    rpc<VisitHistoryListResponse>("/history/list", params ?? {}),
+
+  removeVisitHistory: (itemKey: string) =>
+    rpc<{ ok: boolean; removed: boolean }>("/history/remove", { itemKey }),
+
+  clearVisitHistory: (kind?: "all" | VisitHistoryKind) =>
+    rpc<{ ok: boolean; cleared: number }>("/history/clear", kind ? { kind } : {}),
+
+  recordVisitHistory: (params: {
+    kind: VisitHistoryKind;
+    itemId: string;
+    progress?: number;
+    completed?: boolean;
+  }) =>
+    rpc<{ ok: boolean }>("/history/record", params),
 
   upsertActivityHistory: (record: ActivityHistoryRecord) =>
     rpc<{ ok: boolean }>(
@@ -303,7 +376,10 @@ export const sipApi = {
     }>("/ai/stream", offset === undefined ? { key } : { key, offset }),
 
   cancelAiJob: (payload: { requestId?: string; taskId?: string }) =>
-    rpc<{ ok: boolean }>("/ai/cancel", payload),
+    rpc<{ ok: boolean; partialText?: string }>("/ai/cancel", payload),
+
+  warmAi: (payload?: { providerId?: string; model?: string }) =>
+    rpc<{ ok: boolean; kind?: string; providerId?: string }>("/ai/warm", payload ?? {}),
 
   // ── RSS & Readwise Triage ─────────────────────────────────────────────────
   syncQiaomu: (
@@ -342,7 +418,7 @@ export const sipApi = {
   setArticleRead: (id: string, read: boolean) => rpc<{ ok: boolean }>("/rss/read", { id, read }),
 
   setArticleBookmark: (id: string, bookmarked: boolean) =>
-    rpc<{ ok: boolean }>("/rss/bookmark", { id, bookmarked }),
+    rpc<{ ok: boolean }>("/rss/bookmark", { id, bookmarked }).then(result => bookmarked ? trackIconProgress(result) : result),
 
   deleteArticle: (id: string, trashFile = false) =>
     rpc<{
@@ -384,6 +460,12 @@ export const sipApi = {
     rpc<{ count?: number; added?: number; feeds?: number; items?: number; personalFeeds?: PersonalFeed[] }>(
       "/rss/personal/refresh",
       { feedId }
+    ),
+
+  refreshPersonalBatch: (feedIds: string[]) =>
+    rpc<{ feeds?: number; items?: number; added?: number; personalFeeds: PersonalFeed[] }>(
+      "/rss/personal/refresh",
+      { feedIds }
     ),
 
   updatePersonalFeed: (id: string, title: string, group: string) =>
@@ -501,12 +583,32 @@ export const sipApi = {
   importOpml: (xml: string) =>
     rpc<{
       added: number;
+      skipped?: number;
+      total?: number;
+      addedFeedIds?: string[];
       personalFeeds: PersonalFeed[];
       folders?: string[];
       folderParents?: Record<string, string>;
     }>("/rss/opml/import", { xml }),
 
+  importOpmlPath: (path: string) =>
+    rpc<{
+      added: number;
+      skipped?: number;
+      total?: number;
+      addedFeedIds?: string[];
+      personalFeeds: PersonalFeed[];
+      folders?: string[];
+      folderParents?: Record<string, string>;
+    }>("/rss/opml/import-path", { path }),
+
   exportOpml: () => rpc<{ xml: string }>("/rss/opml/export"),
+
+  exportOpmlFile: (opts?: { outputDir?: string; reveal?: boolean }) =>
+    rpc<{ path: string; fileName: string; bytes: number; feedCount: number; xml: string }>(
+      "/rss/opml/export-file",
+      opts ?? {}
+    ),
 
   askArticle: (
     id: string,
@@ -537,10 +639,11 @@ export const sipApi = {
     rpc<{ items: DiscoveryItem[]; total: number }>("/discovery/query", { collection, query, limit, offset }),
 
   // ── SubCast Video & Podcast Media Engine ──────────────────────────────────
-  searchMedia: (query: string, country?: string) =>
-    rpc<{ results: MediaSearchResult[]; warning?: string | null }>("/media/search", {
+  searchMedia: (query: string, country?: string, kind?: "all" | "podcast" | "youtube") =>
+    rpc<{ results: MediaSearchResult[]; warning?: string | null; translatedQuery?: string | null }>("/media/search", {
       query,
       country,
+      ...(kind ? { kind } : {}),
     }),
 
   previewMedia: (input: string, cachedOnly = false) =>
@@ -556,7 +659,15 @@ export const sipApi = {
     collection?: "link" | "local" | "imported",
     platform?: string,
     scopeShowIds?: string[],
-    filters?: { onlyFavorites?: boolean; afterId?: string; titleQuery?: string; playbackFilter?: "unread" | "transcribed" }
+    filters?: {
+      onlyFavorites?: boolean;
+      afterId?: string;
+      titleQuery?: string;
+      playbackFilter?: "unread" | "watched" | "transcribed";
+      sortOrder?: "desc" | "asc";
+      month?: string;
+      tzOffsetMinutes?: number;
+    }
   ) =>
     rpc<{
       episodes: MediaEpisode[];
@@ -564,6 +675,7 @@ export const sipApi = {
       canLoadRemoteHistory?: boolean;
       remoteHistoryExhausted?: boolean;
       totalEpisodes?: number;
+      monthCounts?: EpisodeMonthCount[];
     }>("/media/episodes", {
       showId,
       limit,
@@ -648,7 +760,7 @@ export const sipApi = {
 
   downloadMediaAsset: (params: {
     url: string;
-    kind: "image" | "video" | "audio";
+    kind: "image" | "video" | "audio" | "file";
     title?: string;
     referer?: string;
     originUrl?: string;
@@ -724,6 +836,7 @@ export const sipApi = {
         subscribed: boolean;
       }>;
       signedIn: boolean;
+      translatedQuery?: string | null;
     }>("/media/youtube/search", { query, mode, limit }),
   youtubeSubscriptions: () =>
     rpc<{
@@ -928,28 +1041,19 @@ export const sipApi = {
     id: string,
     mode: "auto" | "google" | "llm" = "auto",
     force = false,
-    quality?: "fast" | "best",
-    targetLang?: string
+    quality?: "fast" | "best"
   ) =>
     rpc<{ taskId: string; alreadyRunning?: boolean }>("/media/translate", {
       id,
       mode,
       quality,
       force,
-      ...(targetLang ? { targetLang } : {}),
     }),
 
   retranslateLine: (id: string, index: number) =>
-    rpc<{ index: number; text: string; zh: (string | null)[]; zhLang?: string }>("/media/translate-line", {
+    rpc<{ index: number; text: string; zh: (string | null)[] }>("/media/translate-line", {
       id,
       index,
-    }),
-
-  translateEpisodeTtsLines: (id: string, targetLang: string, force = false) =>
-    rpc<{ episodeId: string; lang: string; source: string; lines: string[] }>("/media/translate-tts", {
-      id,
-      targetLang,
-      force,
     }),
 
   translateWalk: (payload: { id: string; title?: string; summary?: string }) =>
@@ -1094,6 +1198,7 @@ export const sipApi = {
     exportDir?: string;
   }) => rpc<{ dir: string; files: string[]; count: number }>("/media/xhs-export", opts),
 
+  windowsUpdateSafe: () => rpc<boolean>("/system/windows-update-safe", {}),
   latestWindowsRelease: () => rpc<{ version: string; size: number }>("/system/windows-release", {}),
   openSystemPath: (path: string) => rpc<{ ok: boolean }>("/system/open-path", { path }),
 
@@ -1111,6 +1216,12 @@ export const sipApi = {
       model,
       streamKey,
     }),
+
+  readingShelf: () => rpc<import("../types").ReadingShelfData>("/reader/shelf",{}),
+  readerPoint: (payload: Record<string, unknown>) =>
+    rpc<import("../utils/readingLocator").SavedPlace | null>("/reader/point",payload),
+  resolveListening: (id: string, digest: string, accept: boolean) =>
+    rpc<{chat: ChatTurn[]}>("/media/resolve-listening",{id,digest,accept}),
 
   askEpisode: (
     id: string,
@@ -1154,6 +1265,7 @@ export const sipApi = {
   // ── Conversational Image Generation ────────────────────────────────────────
   generateChatImage: (payload: {
     visualBrief?: boolean;
+    directPrompt?: boolean;
     prompt: string;
     requestId?: string;
     providerId?: string;
@@ -1287,14 +1399,25 @@ export const sipApi = {
       unplayed?: number;
     }>("/media/episode/watched", { id, watched }),
 
-  markShowWatched: (showId: string) =>
-    rpc<{ ok: boolean; count: number; showId: string; shows: MediaShow[] }>(
+  markShowWatched: (showId: string, watched: "done" | "unseen" = "done") =>
+    rpc<{ ok: boolean; count: number; showId: string; watched?: string; shows: MediaShow[] }>(
       "/media/show/watched",
-      { showId }
+      { showId, watched }
+    ),
+
+  batchSetEpisodesWatched: (ids: string[], watched: "done" | "unseen") =>
+    rpc<{ ok: boolean; count: number; watched: string; shows: MediaShow[] }>(
+      "/media/episodes/batch-watched",
+      { ids, watched }
     ),
 
   listAsrModels: () => rpc<{ models: LocalAsrModel[] }>("/media/models"),
 
+  localVoiceSources: () => rpc<{ folder: boolean; cached: { id: string; key: string; label: string }[] }>("/tts/model/sources"),
+  importLocalVoice: (cache: string) => rpc<UnifiedSettings | null>("/tts/model/import", { cache }),
+  downloadLocalVoice: (id: string) => rpc<{ taskId: string }>("/tts/model/download", { id }),
+  deleteLocalVoice: (id: string) => rpc<UnifiedSettings>("/tts/model/delete", { id }),
+  cancelLocalVoice: (id: string) => rpc<{ ok: boolean }>("/tts/model/cancel", { id }),
   downloadAsrModel: (id: string) => rpc<{ taskId: string }>("/media/model/download", { id }),
 
   // ── Knowledge Studio: Highlights, Quote Posters & Vocab SRS ───────────────
@@ -1317,13 +1440,22 @@ export const sipApi = {
     anchorJson?: string;
     positionOrder?: number;
     externalId?: string;
-  }) => rpc<{ highlight: HighlightItem }>("/knowledge/highlight/add", payload),
+  }) => rpc<{ highlight: HighlightItem }>("/knowledge/highlight/add", payload).then(trackIconProgress),
 
   updateHighlightNote: (id: string, note: string) =>
     rpc<{ ok: boolean }>("/knowledge/highlight/note", { id, note }),
 
   updateHighlightColor: (id: string, color: string) =>
-    rpc<{ ok: boolean; color: string }>("/knowledge/highlight/color", { id, color }),
+    rpc<{ ok: boolean; color: string }>("/knowledge/highlight/color", { id, color }).then(trackIconProgress),
+
+  updateHighlightRange: (payload: {
+    id: string;
+    quoteOrig: string;
+    quoteZh?: string;
+    anchorJson?: string;
+    positionOrder?: number;
+    sourceUrl?: string;
+  }) => rpc<{ ok: boolean; highlight: HighlightItem }>("/knowledge/highlight/range", payload).then(trackIconProgress),
 
   deleteHighlight: (id: string) =>
     rpc<{ ok: boolean }>("/knowledge/highlight/delete", { id }),
@@ -1425,6 +1557,17 @@ export const sipApi = {
   exportVocabCsv: () => rpc<{ csv: string; count: number }>("/vocab/export/csv"),
 
   // ── Unified Settings, Local Agents, TTS Preview & Network Check ───────────
+  safariExtension: (action: "status" | "preferences") =>
+    rpc<{ state: SafariExtensionState }>("/safari-extension/" + action),
+
+  appIcons: (action: AppIconId | "restore" | "collection") =>
+    action === "restore" || action === "collection"
+      ? rpc<IconShelf>("/app-icons/" + action)
+      : rpc<IconShelf>("/app-icons/select", { id: action }),
+
+  neuTransfer: (action: "download" | "status" | "cancel") =>
+    rpc<{phase: string; received: number; total: number}>("/settings/neutts-" + action),
+  importNeuTts: () => rpc<UnifiedSettings | null>("/settings/neutts-import"),
   getSettings: () => rpc<UnifiedSettings>("/settings/get"),
 
   get saveSettings() {
@@ -1471,11 +1614,12 @@ export const sipApi = {
       model,
     }),
 
-  fetchProviderModels: (providerId: string, baseUrl?: string, apiKey?: string) =>
+  fetchProviderModels: (providerId: string, baseUrl?: string, apiKey?: string, protocol?: string) =>
     rpc<{ models: RemoteModelInfo[]; count: number; sourceUrl: string }>("/settings/fetch-models", {
       providerId,
       baseUrl,
       apiKey,
+      protocol,
     }),
 
   ttsPreview: (payload: {
@@ -1490,6 +1634,19 @@ export const sipApi = {
   }) => rpc<{ path: string; seconds: number }>("/settings/tts-preview", payload),
 
   networkCheck: () => rpc<{ checks: NetworkCheckItem[] }>("/settings/network-check"),
+
+  getMediaToolchainStatus: () =>
+    rpc<MediaToolchainStatus>("/settings/media-toolchain/status"),
+
+  updateMediaToolchain: (payload?: {
+    manual?: boolean;
+    force?: boolean;
+    installIfMissing?: boolean;
+    repair?: boolean;
+  }) => rpc<MediaToolchainUpdateResult>("/settings/media-toolchain/update", payload ?? {}),
+
+  tickMediaToolchainBackground: () =>
+    rpc<{ scheduled: boolean }>("/settings/media-toolchain/background-tick"),
 
   // ── Ebook Library, Reader, AI Companion, Lookup, Anki, Discovery, Calibre, Kindle ──
   listBooks: () => rpc<{ books: BookItem[]; bookServer: BookServerInfo }>("/books/list"),
@@ -1693,8 +1850,23 @@ export const sipApi = {
   hackerbooksToggleList: (workId: string, listKind: "want" | "read") =>
     rpc<{ want: string[]; read: string[] }>("/books/discovery/list-toggle", { workId, listKind }),
 
-  gutenbergSearch: (query: string) =>
-    rpc<{ results: GutenbergResult[] }>("/books/discovery/gutenberg-search", { query }),
+  wereadCatalog: (
+    params:
+      | { action: "list"; category: WeReadCatalogCategory; offset?: number }
+      | { action: "search"; query: string; offset?: number }
+  ) => rpc<WeReadCatalogPage>("/books/discovery/weread-catalog", params),
+
+  bookAliases: (query: string) =>
+    rpc<{ aliases: string[] }>("/books/discovery/aliases", { query }),
+
+  gutenbergCatalogStatus: () =>
+    rpc<{ count: number; busy: boolean }>("/books/discovery/catalog-status"),
+
+  installGutenbergCatalog: () =>
+    rpc<{ count: number }>("/books/discovery/catalog-install"),
+
+  gutenbergSearch: (query: string, terms: string[] = []) =>
+    rpc<{ results: GutenbergResult[]; online?: boolean }>("/books/discovery/gutenberg-search", { query, terms }),
 
   gutenbergDownload: (id: string, title: string, author: string) =>
     rpc<{ book: BookItem }>("/books/discovery/gutenberg-download", { id, title, author }),
@@ -2045,20 +2217,17 @@ export const sipApi = {
     autoSync?: boolean;
     onDemandDownload?: boolean;
     scanSubfolders?: boolean;
-    scopes?: {
-      books: boolean;
-      subscriptions: boolean;
-      mediaShows: boolean;
-      readingState: boolean;
-      highlights: boolean;
-      vocab: boolean;
-      memory: boolean;
-    };
+    scopes?: AppSyncScopes;
   }) => rpc<WebDavStatus>("/books/webdav/save", payload),
 
   disconnectWebDav: () => rpc<WebDavStatus>("/books/webdav/disconnect"),
 
+  discoverWebDav: (payload: {url: string; username:string; password?:string}) =>
+    rpc<{rooms:{name:string;marked:boolean}[]}>("/books/webdav/test",{...payload,mode:"webdav",discover:true}),
+  checkWebDav: (payload:{action:"start"|"finish"|"cancel";id?:string;time?:number}) =>
+    rpc<{id?:string;time?:number;pending?:boolean;received?:number;cleaned?:boolean}>("/books/webdav/check",payload),
   testWebDav: (payload?: {
+    verifyWrite?: boolean;
     mode?: "folder" | "webdav";
     localFolder?: string;
     url?: string;
@@ -2086,6 +2255,28 @@ export const sipApi = {
       "/books/webdav/import-remote",
       { items, downloadNow }
     ),
+
+  previewWebDavKeys: () =>
+    rpc<{ count: number; accounts: string[] }>("/books/webdav/keys/preview", {}),
+
+  saveWebDavKeys: (passphrase: string) =>
+    rpc<{ id: string; count: number; createdAt: number; path: string }>(
+      "/books/webdav/keys/save",
+      { passphrase }
+    ),
+
+  listWebDavKeys: () =>
+    rpc<{ files: { id: string; time: number; legacy: boolean }[] }>(
+      "/books/webdav/keys/list",
+      {}
+    ),
+
+  restoreWebDavKeys: (id: string, passphrase: string, legacy = false) =>
+    rpc<{ added: number; skipped: number }>("/books/webdav/keys/restore", {
+      id,
+      passphrase,
+      legacy,
+    }),
 
   attachBookAudio: (bookId: string, audioPath: string) =>
     rpc<BookAudioState>("/books/audio/attach", { bookId, audioPath }),
@@ -2116,7 +2307,25 @@ export const sipApi = {
     model?: string;
     baseUrl?: string;
     resource?: string;
-  }) => rpc<{ filePath?: string; path?: string; mime?: string }>("/books/tts-synthesize", payload),
+  }) => rpc<{ filePath?: string; path?: string; mime?: string; seconds?: number }>("/books/tts-synthesize", payload),
+
+  synthesizeBookTtsWindow: (payload: {
+    texts: string[];
+    engine?: string;
+    voice?: string;
+    rate?: number;
+    protocol?: string;
+    model?: string;
+    baseUrl?: string;
+    resource?: string;
+  }) =>
+    rpc<{
+      filePath?: string;
+      path?: string;
+      seconds?: number;
+      spans?: Array<{ index: number; start: number; end: number }>;
+      mime?: string;
+    }>("/books/tts-synthesize-window", payload),
 
   // ── For You Local Privacy-First Recommender & Behavior Signals ─────────────
   getRecommendFeed: (params?: {
@@ -2270,7 +2479,19 @@ export const sipApi = {
   getObsidianRevision: (openOnly = false) =>
     rpc<{
       revision: number;
-      pendingClip?: { openInSip: true; practiceHighlightId: string; ts?: number } | {
+      pendingClip?:
+        | {
+            openInSip: true;
+            spotlightOpen: {
+              kind: string;
+              id: string;
+              sourceKind?: string;
+              url?: string;
+              query?: string;
+            };
+            ts?: number;
+          }
+        | {
         sourceId: string;
         sourceName: string;
         title: string;
@@ -2367,11 +2588,94 @@ export const sipApi = {
   selfTestMcp: () =>
     rpc<{ ok: boolean; toolsCount: number; status: McpStatusPayload }>("/mcp/self-test"),
 
+  listMcpClients: () =>
+    rpc<{ servers: ExternalMcpServerView[] }>("/mcp/clients/list"),
+
+  saveMcpClient: (payload: ExternalMcpSavePayload) =>
+    rpc<{ server: ExternalMcpServerView; servers: ExternalMcpServerView[] }>(
+      "/mcp/clients/save",
+      { ...payload },
+    ),
+
+  toggleMcpClient: (id: string, enabled: boolean) =>
+    rpc<{ server: ExternalMcpServerView; servers: ExternalMcpServerView[] }>(
+      "/mcp/clients/toggle",
+      { id, enabled },
+    ),
+
+  deleteMcpClient: (id: string) =>
+    rpc<{ ok: boolean; servers: ExternalMcpServerView[] }>("/mcp/clients/delete", { id }),
+
+  testMcpClient: (payload: Partial<ExternalMcpSavePayload> & { id?: string }) =>
+    rpc<ExternalMcpTestResult>("/mcp/clients/test", payload),
+
+  startMcpClientOAuth: (id: string) =>
+    rpc<{
+      ok: boolean;
+      toolsCount: number;
+      issue?: ExternalMcpTestResult["issue"];
+      server: ExternalMcpServerView;
+      servers: ExternalMcpServerView[];
+    }>("/mcp/clients/oauth/start", { id }),
+
+  cancelMcpClientOAuth: () =>
+    rpc<{ ok: boolean }>("/mcp/clients/oauth/cancel"),
+
+  disconnectMcpClientOAuth: (id: string) =>
+    rpc<{ ok: boolean; servers: ExternalMcpServerView[] }>(
+      "/mcp/clients/oauth/disconnect",
+      { id },
+    ),
+
+  callExternalMcpTool: (payload: {
+    serverId: string;
+    toolName: string;
+    arguments?: Record<string, unknown>;
+  }) =>
+    rpc<{
+      ok: boolean;
+      isError: boolean;
+      result: Record<string, unknown>;
+      text: string;
+      uiResourceUri?: string | null;
+    }>("/mcp/clients/call-tool", payload),
+
+  readExternalMcpResource: (payload: {
+    serverId: string;
+    uri?: string;
+    cacheKey?: string;
+  }) =>
+    rpc<{
+      ok: boolean;
+      uri: string;
+      mimeType: string;
+      html: string;
+      blob?: string | null;
+      csp?: Record<string, unknown> | null;
+      uiMeta?: Record<string, unknown> | null;
+      serverOrigin?: string;
+    }>("/mcp/clients/read-resource", payload),
+
   runDiagnostics: () => rpc<DiagnosticsReport>("/diagnostics/run"),
   getRearview: (limit = 20) =>
     rpc<{ stats: RearviewStats; recent: RearviewEntry[] }>("/diagnostics/rearview", { limit }),
   freezeRearview: (limit = 100) =>
     rpc<RearviewSnapshot>("/diagnostics/rearview/freeze", { limit }),
+
+  sendDiagnosticHeartbeat: (payload: {
+    route: string;
+    inspectorOpen: boolean;
+    inspectorTab: string;
+    bookFormat: string;
+    jsLagMs: number;
+    foreground: boolean;
+  }) => rpc<{ ok: boolean }>("/diagnostics/heartbeat", payload),
+
+  getWatchdogStatus: () =>
+    rpc<WatchdogStatusPayload>("/diagnostics/watchdog-status"),
+
+  exportDiagnosticBundle: () =>
+    rpc<DiagnosticBundlePayload>("/diagnostics/export-bundle"),
 
   listCapabilities: () =>
     rpc<{
@@ -2453,10 +2757,24 @@ export const sipApi = {
 
   translateBilingualParagraphs: (
     paragraphs: string[],
-    opts?: boolean | { force?: boolean; title?: string; author?: string; glossary?: Array<{ en: string; zh: string }> },
+    opts?:
+      | boolean
+      | {
+          force?: boolean;
+          cacheOnly?: boolean;
+          engineMode?: "auto" | "fast";
+          title?: string;
+          author?: string;
+          glossary?: Array<{ en: string; zh: string }>;
+        },
   ) => {
     const normalized = typeof opts === "boolean" ? { force: opts } : (opts ?? {});
-    return rpc<{ translations: (string | null)[]; engine: string }>(
+    return rpc<{
+      translations: (string | null)[];
+      tiers?: ("ai" | "free" | null)[];
+      engine: string;
+      aiReady?: boolean;
+    }>(
       "/article/bilingual-translate",
       {
         paragraphs,
@@ -2711,7 +3029,8 @@ export const sipApi = {
     seconds: number;
     foreign?: boolean;
     translated?: boolean;
-  }) => rpc<{ ok: boolean }>("/stats/heartbeat", opts),
+  }) => rpc<{ ok: boolean; ignored?: boolean }>("/stats/heartbeat", opts)
+    .then(result => opts.modality === "media" ? trackIconProgress(result) : result),
 
   getStatsOverview: (range: StatsRange = "month") =>
     rpc<StatsOverviewPayload>("/stats/overview", { range }),
@@ -2853,15 +3172,19 @@ export const sipApi = {
     rpc<{ ok: boolean; path: string }>("/system/reveal-path", { path }),
 
   // ── Personal Learning Assistant (Personas, Layered Memory & Heartbeat) ────
+  xiaowaiWatch: (payload: {action: "peek"; language: string} | {action: "dismiss"; id: string} |
+    {action: "search"; query: string} | {action: "clear" | "clearSearches" | "list"}) =>
+    rpc<{item?: import("../types").XiaowaiItem | null; searches?: string[]}>("/assistant/xiaowai-watch", payload),
+  xiaowaiTeam: (payload: ({action: "run"} | {action: "runArticle"; articleId: string; articleTitle: string}) &
+    {sessionId: string; providerId?: string; model?: string; language: string; question: string; context: string; jobId: string}) =>
+    rpc<import("../types").XiaowaiReport>("/assistant/xiaowai-team", payload),
+  xiaowaiJob: (action: "cancel" | "status", jobId: string) =>
+    rpc<{stage?: string; part?: number; parts?: number}>("/assistant/xiaowai-team", {action, jobId}),
   getAssistantState: () =>
     rpc<AssistantStatePayload>("/assistant/state"),
 
   getHighlightSource: (id: string) =>
     rpc<{ source: AssistantNextStep | null; anchorJson?: string; sourceKind?: string }>("/assistant/highlight-source", { id }),
-
-  getHighlightPractice: (excludeKey?: string, highlightId?: string) =>
-    rpc<{ nextStep: AssistantNextStep | null }>("/assistant/highlight-practice",
-      highlightId === undefined ? { excludeKey } : { highlightId }),
 
   getAssistantRelatedPassage: (id: string, startQuote: string) =>
     rpc<{ pick: AssistantPickCard | null }>("/assistant/related-passage", { id, startQuote }),
@@ -2885,8 +3208,25 @@ export const sipApi = {
     onboarded?: boolean;
     activePersonaId?: string;
     personaOverride?: { id?: string } & AssistantPersonaOverride;
+    createPersona?: {
+      templateId?: string;
+      name?: string;
+      avatar?: string;
+      tag?: string;
+      customPrompt?: string;
+      replyLength?: AssistantPersonaOverride["replyLength"];
+      styleTraits?: AssistantPersonaOverride["styleTraits"];
+      providerId?: string;
+      model?: string;
+      activate?: boolean;
+    };
+    deletePersonaId?: string;
     heartbeatEnabled?: boolean;
     learningHistoryEnabled?: boolean;
+    crossSessionEnabled?: boolean;
+    privateSession?: boolean;
+    sessionId?: string;
+    expectedMemoryMarkdown?: string;
     quietHoursStart?: number;
     quietHoursEnd?: number;
     dailyProactiveCap?: number;
@@ -2901,6 +3241,8 @@ export const sipApi = {
 
   askAssistant: (payload: {
     question: string;
+    displayQuestion?: string;
+    bookAdvice?: {session:string; lookup:string; suggest:boolean; count:number; choices:{id:string;kind:string;evidence?:string}[]; private:boolean;local:boolean;ready:boolean};
     quickRead?: boolean;
     compareRead?: boolean;
     composerPrediction?: boolean;
@@ -2924,6 +3266,18 @@ export const sipApi = {
       prediction?: string | null;
       effects?: AssistantAskEffects;
     }>("/assistant/ask", payload),
+
+  confirmAssistantAction: (payload: {
+    messageId: string;
+    actionId: string;
+    decision: "confirm" | "cancel";
+  }) =>
+    rpc<{
+      ok: boolean;
+      action: import("../types").PendingToolAction;
+      messages: AssistantMessage[];
+      effects?: AssistantAskEffects;
+    }>("/assistant/confirm-action", payload),
 
   enrichAssistantRefs: (urls: string[]) =>
     rpc<{
@@ -2977,8 +3331,25 @@ export const sipApi = {
     model?: string;
   }) => rpc<{ evolvedCode: string; model?: string }>("/ai/card-evolve", payload),
 
+  searchAssistantSessions: (query: string) => rpc<import("../types").AssistantSessionHit[]>("/assistant/search-sessions", { query }),
+
+  switchAssistantSession: (from: string, target: string) =>
+    rpc<{ ok: boolean; sessions: import("../types").AssistantSessions; messages: AssistantMessage[] }>(
+      "/assistant/session", { from, target }),
+
   clearAssistantChat: () =>
     rpc<{ ok: boolean; messages: AssistantMessage[] }>("/assistant/clear"),
+
+  appendAssistantTurn: (payload: {
+    sessionId?: string;
+    sourceMessageId?: string;
+    sourceQuote?: boolean;
+    userContent: string;
+    assistantContent: string;
+    model?: string;
+    toolCalls?: AssistantMessage["toolCalls"];
+  }) =>
+    rpc<{ ok: boolean; messages: AssistantMessage[] }>("/assistant/append-turn", payload),
 
   rewindAssistantChat: (keepCount: number) =>
     rpc<{ ok: boolean; messages: AssistantMessage[] }>("/assistant/rewind", { keepCount }),
@@ -3004,4 +3375,225 @@ export const sipApi = {
 
   refreshAssistantProfile: (useAi = false) =>
     rpc<{ ok: boolean; userProfileMarkdown: string; dossier: string }>("/assistant/refresh-profile", { useAi }),
+
+  getBackupStatus: () =>
+    rpc<BackupStatus>("/backup/status"),
+
+  createBackupNow: () =>
+    rpc<{ backup: BackupEntry; status: BackupStatus }>("/backup/create"),
+
+  maybeRunDailyBackup: () =>
+    rpc<{ created: boolean; skippedReason: string | null; warning?: string | null; backup?: BackupEntry; status: BackupStatus }>("/backup/maybe-daily"),
+
+  restoreBackup: (id: string) =>
+    rpc<{ ok: boolean; backupId: string; status: BackupStatus }>("/backup/restore", { id }),
+
+  ackBackupNotice: () =>
+    rpc<{ ok: boolean }>("/backup/ack-notice"),
+
+  relaunchAfterRestore: () =>
+    rpc<{ relaunched: boolean }>("/backup/relaunch"),
+
+  // ── Desktop Community Plugin Marketplace (sip-plugin/v2) ─────────────────
+  browsePluginMarketplace: (payload?: { query?: string; category?: string; sort?: string }) =>
+    rpc<{
+      safeMode: import("../types").PluginSafeModeState;
+      registries: import("../types").PluginRegistrySource[];
+      entries: import("../types").PluginRegistryEntry[];
+      installed: import("../types").InstalledPluginV2[];
+      installedCount: number;
+    }>("/plugins/marketplace", payload ?? {}),
+
+  setPluginSafeMode: (safeMode: boolean) =>
+    rpc<import("../types").PluginSafeModeState>("/plugins/safe-mode/set", { safeMode }),
+
+  listInstalledPlugins: () =>
+    rpc<{ plugins: import("../types").InstalledPluginV2[] }>("/plugins/installed"),
+
+  refreshPluginRegistries: () =>
+    rpc<{
+      safeMode: import("../types").PluginSafeModeState;
+      registries: import("../types").PluginRegistrySource[];
+      entries: import("../types").PluginRegistryEntry[];
+      installed: import("../types").InstalledPluginV2[];
+      installedCount: number;
+    }>("/plugins/registries/refresh"),
+
+  addPluginRegistry: (payload: { name: string; url: string; statsUrl?: string }) =>
+    rpc<{ registries: import("../types").PluginRegistrySource[] }>("/plugins/registries/add", payload),
+
+  togglePluginRegistry: (id: string, enabled: boolean) =>
+    rpc<{ registries: import("../types").PluginRegistrySource[] }>("/plugins/registries/toggle", { id, enabled }),
+
+  removePluginRegistry: (id: string) =>
+    rpc<{ registries: import("../types").PluginRegistrySource[] }>("/plugins/registries/remove", { id }),
+
+  recordPluginView: (pluginId: string) =>
+    rpc<{ ok: boolean; pluginId: string; views: number; installs: number; readme?: string | null }>("/plugins/view", { pluginId }),
+
+  previewCommunityPlugin: (payload: { pluginId?: string; localPath?: string; manifestUrl?: string; expectedSha256?: string }) =>
+    rpc<import("../types").PluginValidationReport>("/plugins/preview", payload),
+
+  validateLocalPlugin: (localPath: string) =>
+    rpc<import("../types").PluginValidationReport>("/plugins/validate-local", { localPath }),
+
+  installCommunityPlugin: (payload: { pluginId?: string; localPath?: string; manifestUrl?: string; expectedSha256?: string; consentAndEnable?: boolean }) =>
+    rpc<import("../types").InstalledPluginV2>("/plugins/install", payload),
+
+  updateCommunityPlugin: (id: string) =>
+    rpc<import("../types").InstalledPluginV2>("/plugins/update", { id }),
+
+  uninstallCommunityPlugin: (id: string) =>
+    rpc<{ ok: boolean; id: string }>("/plugins/uninstall", { id }),
+
+  toggleCommunityPlugin: (id: string, enabled: boolean) =>
+    rpc<import("../types").InstalledPluginV2>("/plugins/toggle", { id, enabled }),
+
+  savePluginSettings: (id: string, settings: Record<string, unknown>, secrets: Record<string, string>) =>
+    rpc<import("../types").InstalledPluginV2>("/plugins/settings/save", { id, settings, secrets }),
+
+  testCommunityPlugin: (id: string) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/test", { id }),
+
+  runPluginExport: (payload: { pluginId: string; targetKind: "article" | "highlight" | "highlights_batch" | "book_notes"; targetId?: string; item?: Record<string, unknown> }) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/export", payload),
+
+  listPluginCatalog: (
+    id: string,
+    path = "/",
+    cursor?: string,
+    opts?: { filters?: Record<string, string>; sort?: string },
+  ) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/catalog/list", {
+      id,
+      path,
+      cursor,
+      ...(opts?.filters && Object.keys(opts.filters).length > 0 ? { filters: opts.filters } : {}),
+      ...(opts?.sort ? { sort: opts.sort } : {}),
+    }),
+
+  searchPluginCatalog: (
+    id: string,
+    query: string,
+    page = 1,
+    opts?: { filters?: Record<string, string>; sort?: string },
+  ) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/catalog/search", {
+      id,
+      query,
+      page,
+      ...(opts?.filters && Object.keys(opts.filters).length > 0 ? { filters: opts.filters } : {}),
+      ...(opts?.sort ? { sort: opts.sort } : {}),
+    }),
+
+  getPluginCatalogDetail: (id: string, itemId: string, item?: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/catalog/detail", { id, itemId, item }),
+
+  runPluginCatalogAction: (id: string, payload: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/catalog/action", { id, ...payload }),
+
+  importPluginCatalogItem: (
+    id: string,
+    itemId: string,
+    fileName: string,
+    opts?: { format?: string; variantId?: string },
+  ) =>
+    rpc<Record<string, unknown>>("/plugins/catalog/import", {
+      id,
+      itemId,
+      fileName,
+      ...(opts?.format ? { format: opts.format } : {}),
+      ...(opts?.variantId ? { variantId: opts.variantId } : {}),
+    }),
+
+  fetchPluginFeed: (id: string, cursor?: string) =>
+    rpc<{
+      ok: boolean;
+      feedId: string;
+      feedTitle: string;
+      fetched: number;
+      added: number;
+      nextCursor?: string | null;
+      message: string;
+      logs: string[];
+      elapsedMs: number;
+    }>("/plugins/feed/fetch", { id, cursor }),
+
+  runPluginImport: (id: string, resetCursor = false) =>
+    rpc<{
+      ok: boolean;
+      feedId: string;
+      articlesFetched: number;
+      articlesAdded: number;
+      highlightsImported: number;
+      hasMore: boolean;
+      nextCursor?: string | null;
+      message: string;
+      logs: string[];
+      elapsedMs: number;
+    }>("/plugins/import/run", { id, resetCursor }),
+
+  runPluginSync: (id: string, payload?: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/sync", { id, payload: payload ?? {} }),
+
+  getPluginAgentPrompt: (scenario: string, idea: string) =>
+    rpc<{ prompt: string }>("/plugins/agent-prompt", { scenario, idea }),
+
+  // ── sip-plugin/v2.2 extended endpoints ───────────────────────────────────
+  pluginComicBrowse: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/comic/browse", req),
+
+  pluginComicSearch: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/comic/search", req),
+
+  pluginComicDetail: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/comic/detail", req),
+
+  pluginComicPages: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/comic/pages", req),
+
+  pluginComicProgressSave: (req: Record<string, unknown>) =>
+    rpc<Record<string, unknown>>("/plugins/comic/progress/save", req),
+
+  pluginComicProgressGet: (req: Record<string, unknown>) =>
+    rpc<Record<string, unknown>>("/plugins/comic/progress/get", req),
+
+  pluginComicProgressList: (req?: Record<string, unknown>) =>
+    rpc<Record<string, unknown>>("/plugins/comic/progress/list", req ?? {}),
+
+  pluginComicDownloadCbz: (req: Record<string, unknown>) =>
+    rpc<Record<string, unknown>>("/plugins/comic/chapter/download-cbz", req),
+
+  getCbzManifest: (bookId: string) =>
+    rpc<import("../types").CbzManifestResponse>("/books/cbz/manifest", { bookId }),
+
+  pluginTranslateBatch: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/translator/translate", req),
+
+  pluginLookupTerm: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/translator/lookup", req),
+
+  pluginAssistantTools: (pluginId?: string) =>
+    rpc<{ tools?: import("../types").PluginAssistantTool[] }>(
+      "/plugins/assistant/tools",
+      pluginId ? { pluginId } : {},
+    ),
+
+  pluginAssistantCall: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/assistant/call", req),
+
+  pluginHookTransform: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/hook/transform", req),
+
+  pluginHookEvent: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/hook/event", req),
+
+  pluginSettingOptions: (req: Record<string, unknown>) =>
+    rpc<import("../types").PluginExecutionResult>("/plugins/settings/options", req),
+
+  pluginRunLogs: (req?: Record<string, unknown>) =>
+    rpc<{ logs?: import("../types").PluginRunLogEntry[] }>("/plugins/logs", req ?? {}),
+
+  pluginInstallLocalDir: (dirPath: string) =>
+    rpc<import("../types").InstalledPluginV2>("/plugins/install-local", { dirPath }),
 };

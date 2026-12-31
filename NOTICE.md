@@ -2,6 +2,11 @@
 
 Copyright © 2026 向阳乔木。Sip 自有代码按 [AGPL-3.0-only](LICENSE) 授权。下列组件与内容保留原许可。Sip’s source license does not relicense third-party code, books, typefaces, artwork, services or user content.
 
+## 搜书数据
+
+- [Unicode 17.0 Unihan](https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip) 提供简繁字形和普通话读音。见 [Unicode License v3](licenses/unicode-v3.txt)。运行 `python3 scripts/pack-book-search.py Unihan.zip` 重建字表。
+- [Project Gutenberg 官方书目](https://www.gutenberg.org/ebooks/offline_catalogs) 的完整索引由用户按需下载并在本机生成。精选 500 仅随包附带目录元数据、分类和中文别名。原站标记为美国公版。运行 `python3 scripts/verify-gutenberg.py rdf-files.tar.bz2` 可用[官方 RDF 归档](https://www.gutenberg.org/cache/epub/feeds/rdf-files.tar.bz2)核对版本。封面由 Sip 在本机绘制。各书许可及使用地区限制以[原站说明](https://www.gutenberg.org/policy/license.html)为准。
+
 ## 应用与阅读引擎
 
 - [Native Shell](https://github.com/longbridge/nsh) 提供宿主与原生组件。Rust 版本见 [Cargo.lock](ext/sip-native/Cargo.lock)，原生模块见 [nsh.lock](nsh.lock)。
@@ -14,6 +19,29 @@ Copyright © 2026 向阳乔木。Sip 自有代码按 [AGPL-3.0-only](LICENSE) �
 - PDF 精读交互设计（公式保护、跨页续段归并、文档术语表、智能批注候选、批判剖析与受管 Markdown 区块）参考了 [PaperRead](https://github.com/YuriyLin/PaperRead)（MIT 许可）的开源思路，未直接拷贝其代码。
 - [Joka 197c1fc](https://github.com/joeseesun/joka/tree/197c1fc65b9122d73fca1409db4b3b77f7887150) 的画布与主题用于金句海报。保留 [Joka](licenses/joka-MIT.txt) 和 [uqr](licenses/uqr-MIT.txt) 的 MIT 许可。Sip 调整了文字、标志和模板组合。
 - 本地转写动态库来自 transcribe.cpp 0.6.0（macOS arm64 与 Windows x64 cpu-vulkan 运行时均按需下载）。见 [transcribe.cpp、ggml、Silero VAD 和 miniz 声明](ext/sip-native/assets/transcribe-macos-arm64/NOTICES.txt)。模型权重另行下载，适用各自的模型条款。
+
+## 浏览器扩展
+
+- [pinyin-pro 3.29.5](https://github.com/zh-lx/pinyin-pro)（MIT）在扩展后台为 X 常用联系人的昵称和备注生成拼音检索串。
+- X 浏览量补显的接口响应解析与操作栏挂载改写自 [x-views 44483a3](https://github.com/luojiedev/x-views/tree/44483a3)（MIT）。常用 @ 插入与传播表现计算移植自[乔木 X 助手](https://github.com/joeseesun/qiaomu-x-helper)（MIT）。三份许可见 [extensions/sip-extension/public/x-tools-licenses.txt](extensions/sip-extension/public/x-tools-licenses.txt)。
+- [edge-tts](https://github.com/rany2/edge-tts)（LGPL-3.0）的 `Sec-MS-GEC` 令牌生成算法被移植至桌面端 `ext/subcast-core/src/edge_tts.rs` 与 Chrome 扩展 `extensions/sip-extension/src/lib/edgeToken.ts`，用于微软在线语音握手。
+
+## Pokka Mini
+
+[Pokka 1.0.8](https://github.com/bgub/pokka/tree/8d1840109ff64c155fb13db591c2fbba710257be) 的 Rust 推理引擎和按需下载的 [Mini 精简权重](https://huggingface.co/bgub/pokka/tree/b446ce463298e0b45565b8885c6ab5d74b5e141e/pokka-mini-web) 采用 Apache-2.0。见[许可与读音数据声明](licenses/pokka.txt)。上游使用 [Kyutai Mimi](https://huggingface.co/kyutai/mimi)（CC BY 4.0）。数据包保留 assets/LICENSES.md 与 voices/ATTRIBUTION.md。普通话来自 AISHELL-3 SSB0288，美式女声来自 Kyutai 3973，美式男声来自 LibriSpeech 5105，英式女声来自 VCTK p229。
+
+## MiliTTS
+
+本机离线中文朗读引擎 MiliTTS（`zh_frontend` 及按需下载的 `mili-yomi-zh`、`mili-tts-zh` 权重）来自 [kevinzhow/mili-tts](https://github.com/kevinzhow/mili-tts)，推理核心 `chibi-core` / `chibi-tts` 来自 [chibi_tts_flutter](https://github.com/kevinzhow/chibi_tts_flutter)（基于 [chibi-runtime](https://github.com/simulacra-inc/chibi-runtime)），均采用 Apache License 2.0 许可。
+
+## NeuTTS Mini 1
+
+[NeuTTS 2.0.1](https://github.com/neuphonic/neutts/tree/508ae30ef672c0c523365d1671fbbd29851ada4d) 与 [Mini 1 权重](https://huggingface.co/neuphonic/neutts-mini-1) 由 Neuphonic 提供，适用 [NeuTTS Open License v1.1](https://github.com/neuphonic/neutts/blob/508ae30ef672c0c523365d1671fbbd29851ada4d/LICENSE)。运行库和离线包各自保留许可证及第三方声明。重新分发前请核对第 4、5 节，确认使用主体的商业授权。应用仅使用内置音色，关闭模型用量上报。
+
+## M5 离线朗读
+
+- Sip 获授权在公开仓库分发[五个音色预设](assets/m5/README.md)。音色特征和参考文本单独提供。合成内容不代表本人发言。
+- 模型权重和 ONNX Runtime 单独获取。组件来源及许可见 [M5 声明](scripts/M5-NOTICE.txt)。
 
 ## 字体和内容
 
@@ -31,7 +59,7 @@ Copyright © 2026 向阳乔木。Sip 自有代码按 [AGPL-3.0-only](LICENSE) �
 - 字体管理的三幅字样由 [源样明体](https://github.com/ButTaiwan/genyo-font)、[源样黑体](https://github.com/ButTaiwan/genyog-font) 和 [源泉圆体](https://github.com/ButTaiwan/gensen-font) 的 TC Regular 字体排印。字体出自 ButTaiwan，采用 SIL Open Font License 1.1。用户可按需下载完整字体。更多项目见 [OSFCC 中文开源字体集](https://drxie.github.io/OSFCC/)。
 - 6 本 EPUB 来自 Project Gutenberg，书内保留原声明。见[版本与校验值](ext/sip-native/assets/starter-books/editions.json)及[封面来源与许可](ext/sip-native/assets/starter-books/covers/catalog.json)。各地版权期限不同，请按所在地规定使用。
 - 原有中文博客目录由 [Tim Qian 等人的列表](https://github.com/timqian/chinese-independent-blogs/tree/4fbded82114fc10f16770d53f287e3af951678cd) 筛选整理，保留 [MIT 许可](licenses/blogs-MIT.txt)。文章由各站点提供。
-- 新增订阅索引参考 [TelaRead](https://telaread.com/discover/blogs)、HN Popular Blogs 2025、[BestBlogs](https://github.com/ginobefun/BestBlogs)、[engineering-blogs](https://github.com/kilimchoi/engineering-blogs)、[awesome-tech-rss](https://github.com/tuan3w/awesome-tech-rss) 和 [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds)。收录公开订阅地址。内容与品牌权利归各发布者。
+- 新增订阅索引参考 [TelaRead](https://telaread.com/discover/blogs)、HN Popular Blogs 2025、[BestBlogs](https://github.com/ginobefun/BestBlogs)、[engineering-blogs](https://github.com/kilimchoi/engineering-blogs)、[awesome-tech-rss](https://github.com/tuan3w/awesome-tech-rss) 和 [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds)。本次补充参考 [BestBlogs 2026-12-26 的公开 OPML](https://github.com/ginobefun/BestBlogs/tree/af6d260d53fc66175fabb48dbdca3850095c5c5d/opml) 和[官方 RSS](https://github.com/ginobefun/BestBlogs#7-订阅-bestblogs-的-rss)。Sip 收录公开订阅地址，另写中文简介。内容与品牌权利归各发布者。
 - 示例书目取自 [Hacker Books 中文站](https://github.com/joeseesun/hackerbooks-cn) 的 6 条书目信息和统计值。仓库不包含完整数据快照、相关封面或 Hacker News 书评。
 - 词卡与生词闪卡的单词插画、英美发音、例句朗读及词条辨析数据来自 [词光 · Word Atlas](https://github.com/designfuchen/word-atlas)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权，署名 `Word Atlas contributors — CC BY 4.0`。Sip 通过自有静态镜像按需缓存并用于离线词典的富媒体增强，未修改原始音画内容。
 - AI 讲解视频内置的 4 首氛围背景配乐（`Almost Bliss`、`Vibing Over Venus`、`Dreams Become Real`、`Beauty Flow`）由 Kevin MacLeod ([incompetech.com](https://incompetech.com)) 创作，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权，保留原作者署名并经 48 秒循环剪辑与响度平衡处理。

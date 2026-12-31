@@ -1,6 +1,5 @@
 .nsh/
 target/
-dist/
 node_modules/
 .DS_Store
 .env
@@ -29,3 +28,7 @@ extensions/sip-extension/.output/
 extensions/sip-extension/.wxt/
 extensions/sip-extension/safari-app/build/
 extensions/sip-extension/safari-app/DerivedData/
+extensions/sip-extension/.dev-cache/
+extensions/sip-extension/.tsbuildinfo
+
+.wrangler/

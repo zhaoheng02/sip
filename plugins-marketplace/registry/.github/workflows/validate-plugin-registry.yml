@@ -1,0 +1,23 @@
+name: Validate Plugin Registry
+
+on:
+  pull_request:
+    paths:
+      - "plugins-marketplace/registry/**"
+      - "plugins-marketplace/official-plugins/**"
+  push:
+    branches: [main]
+    paths:
+      - "plugins-marketplace/registry/**"
+      - "plugins-marketplace/official-plugins/**"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Validate registry schema, pinned URLs, static scan & SHA-256
+        run: node plugins-marketplace/registry/scripts/validate-registry.mjs --local

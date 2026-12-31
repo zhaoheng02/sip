@@ -1,9 +1,13 @@
 /**
  * [INPUT]: rss_unsubscribe 按本机源 ID 应用远端删除时间。depends on state::SipState, rss_db::{RssDb, PersonalFeed, HighlightItem, SyncedQiaomuOverride, SyncedArticleMeta}, webdav_client::SyncTransport, book_db::sha256_bytes, subcast_core::{db, model::Show, vocab}, rusqlite, serde_json, chrono
- * [OUTPUT]: 同步音频随听字幕开关。exports AppSyncScopes, AppSyncReport, sync_all_domains, clear_app_sync_marks, synced_settings_changed
+ * [OUTPUT]: 字幕、剪藏和模型配置单独授权。独立授权快捷提示词同步。书页同步默认关闭。播客接续和问答默认关闭。同步音频随听字幕开关。exports AppSyncScopes, AppSyncReport, sync_all_domains, clear_app_sync_marks, synced_settings_changed
  * [POS]: Full-app multi-device synchronization engine in ext/sip-native syncing subscriptions, media shows, reading state/bookmarks, cross-modal highlights, FSRS vocabulary + known words, and AI reading memory (MEMORY.md) over zero-server SyncTransport (local cloud folder or WebDAV) with per-domain ETag fast-paths and conflict-free semantic merging
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+#[path = "prompt_sync.rs"]
+mod prompt_sync;
+#[path = "prompt_exchange.rs"]
+mod prompt_exchange;
 use crate::book_db::sha256_bytes;
 use crate::rss_db::{HighlightItem, PersonalFeed, SyncedArticleMeta, SyncedQiaomuOverride};
 use crate::state::SipState;
@@ -43,6 +47,12 @@ pub struct AppSyncScopes {
     #[serde(default = "default_true")]
     pub reading_state: bool,
     #[serde(default = "default_true")]
+    pub page_points: bool,
+    #[serde(default = "default_true")]
+    pub podcast_continuity: bool,
+    #[serde(default)]
+    pub podcast_lessons: bool,
+    #[serde(default = "default_true")]
     pub highlights: bool,
     #[serde(default = "default_true")]
     pub vocab: bool,
@@ -50,6 +60,16 @@ pub struct AppSyncScopes {
     pub memory: bool,
     #[serde(default = "default_true")]
     pub settings: bool,
+    #[serde(default = "default_true")]
+    pub quick_prompts: bool,
+    #[serde(default = "default_true")]
+    pub transcripts: bool,
+    #[serde(default = "default_true")]
+    pub clips: bool,
+    #[serde(default = "default_true")]
+    pub ai_config: bool,
+    #[serde(default = "default_true")]
+    pub api_keys: bool,
 }
 
 impl Default for AppSyncScopes {
@@ -59,10 +79,18 @@ impl Default for AppSyncScopes {
             subscriptions: true,
             media_shows: true,
             reading_state: true,
+            page_points: true,
+            podcast_continuity: true,
+            podcast_lessons: false,
             highlights: true,
             vocab: true,
             memory: true,
             settings: true,
+            quick_prompts: true,
+            transcripts: true,
+            clips: true,
+            ai_config: true,
+            api_keys: true,
         }
     }
 }
@@ -70,6 +98,8 @@ impl Default for AppSyncScopes {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSyncReport {
+    #[serde(default)]
+    pub podcast_changed_local: bool,
     pub subscriptions_synced: usize,
     pub media_shows_synced: usize,
     pub reading_state_synced: usize,
@@ -78,6 +108,14 @@ pub struct AppSyncReport {
     pub memory_synced: bool,
     #[serde(default)]
     pub settings_synced: bool,
+    #[serde(default)]
+    pub transcripts_synced: usize,
+    #[serde(default)]
+    pub clips_synced: usize,
+    #[serde(default)]
+    pub ai_config_synced: bool,
+    #[serde(default)]
+    pub v2_devices_seen: usize,
     pub subscriptions_changed_local: bool,
     pub media_shows_changed_local: bool,
     pub reading_state_changed_local: bool,
@@ -107,6 +145,9 @@ impl AppSyncReport {
             || self.vocab_synced > 0
             || self.memory_synced
             || self.settings_synced
+            || self.transcripts_synced > 0
+            || self.clips_synced > 0
+            || self.ai_config_synced
     }
 
     pub fn format_parts(&self) -> Vec<String> {
@@ -126,11 +167,17 @@ impl AppSyncReport {
         if self.vocab_synced > 0 {
             parts.push(format!("生词 {} 个", self.vocab_synced));
         }
+        if self.transcripts_synced > 0 {
+            parts.push(format!("字幕 {} 集", self.transcripts_synced));
+        }
+        if self.clips_synced > 0 {
+            parts.push(format!("剪藏 {} 篇", self.clips_synced));
+        }
         if self.memory_synced {
             parts.push("阅读记忆已更新".to_string());
         }
-        if self.settings_synced {
-            parts.push("阅读设置已同步".to_string());
+        if self.settings_synced || self.ai_config_synced {
+            parts.push("设置已同步".to_string());
         }
         parts
     }
@@ -265,7 +312,8 @@ pub async fn sync_all_domains(
         || scopes.highlights
         || scopes.vocab
         || scopes.memory
-        || scopes.settings;
+        || scopes.settings
+        || scopes.quick_prompts;
     if !any_enabled {
         return Ok(AppSyncReport::default());
     }
@@ -323,6 +371,12 @@ pub async fn sync_all_domains(
         sync_settings(state, client, &mut marks, force, &mut report).await?;
     }
 
+    if scopes.quick_prompts {
+        let (changed, pushed) = prompt_exchange::run(state, client).await?;
+        report.settings_changed_local |= changed;
+        report.settings_synced |= changed || pushed;
+        report.any_pushed |= pushed;
+    }
     save_marks(state, &marks);
     Ok(report)
 }
@@ -375,16 +429,41 @@ fn norm_url(url: &str) -> String {
     url.trim().to_ascii_lowercase()
 }
 
+fn collect_media_show_keys(state: &SipState) -> std::collections::BTreeSet<String> {
+    let conn = state.subcast.db.lock();
+    subcast_core::db::list_shows(&conn)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.id != subcast_core::model::SINGLE_SHOW_ID && !s.feed_url.trim().is_empty())
+        .map(|s| sip_sync_core::canonical_feed_key(&s.feed_url))
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
 fn collect_local_subscriptions(state: &SipState) -> Result<SubscriptionsPayload> {
+    let media_keys = collect_media_show_keys(state);
     let db = state.rss_db.lock();
     let feeds = db.list_personal_feeds()?;
     let mut feed_map = BTreeMap::new();
     for mut f in feeds {
+        if sip_sync_core::is_polluted_media_feed(&f.id, &f.feed_kind, &f.url, &media_keys) {
+            continue;
+        }
         // Strip volatile per-device counters/errors from sync signature
         f.unread_count = 0;
         f.article_count = 0;
         f.latest_published_ts = 0;
         f.last_error = None;
+        f.feed_kind = sip_sync_core::normalize_desktop_feed_kind(
+            &f.id,
+            &f.feed_kind,
+            &f.platform,
+            &f.url,
+        )
+        .to_string();
+        if f.feed_kind == "social" && f.platform.trim().is_empty() {
+            f.platform = sip_sync_core::infer_social_platform(&f.url).to_string();
+        }
         feed_map.insert(norm_url(&f.url), f);
     }
     let active_ids: HashSet<String> = feed_map.values().map(|f| f.id.clone()).collect();
@@ -473,7 +552,7 @@ async fn sync_subscriptions(
     }
 
     let remote_opt = client.get_bytes(PATH_SUBSCRIPTIONS).await?;
-    let (remote, remote_etag) = match remote_opt {
+    let (mut remote, remote_etag) = match remote_opt {
         Some((bytes, etag)) if !bytes.is_empty() => (
             serde_json::from_slice::<SubscriptionsPayload>(&bytes).unwrap_or_default(),
             etag.unwrap_or_default(),
@@ -481,7 +560,24 @@ async fn sync_subscriptions(
         Some((_, etag)) => (SubscriptionsPayload::default(), etag.unwrap_or_default()),
         None => (SubscriptionsPayload::default(), String::new()),
     };
+    // Compute raw signature BEFORE sanitizing so polluted remote v1 snapshots get overwritten.
     let remote_sig = json_sig(&remote);
+    let media_keys = collect_media_show_keys(state);
+    remote.personal_feeds.retain(|_, f| {
+        !sip_sync_core::is_polluted_media_feed(&f.id, &f.feed_kind, &f.url, &media_keys)
+    });
+    for f in remote.personal_feeds.values_mut() {
+        f.feed_kind = sip_sync_core::normalize_desktop_feed_kind(
+            &f.id,
+            &f.feed_kind,
+            &f.platform,
+            &f.url,
+        )
+        .to_string();
+        if f.feed_kind == "social" && f.platform.trim().is_empty() {
+            f.platform = sip_sync_core::infer_social_platform(&f.url).to_string();
+        }
+    }
 
     // Merge tombstones
     let mut del_ids = local.deleted_feeds.clone();
@@ -550,6 +646,7 @@ async fn sync_subscriptions(
             Some(lf) => {
                 lf.title != winner.title
                     || lf.group_name != winner.group_name
+                    || lf.feed_kind != winner.feed_kind
                     || lf.platform != winner.platform
                     || lf.handle != winner.handle
             }
@@ -1425,6 +1522,16 @@ async fn sync_highlights(
                     m.color = rh.color.clone();
                     m.color_updated_at = rh.color_updated_at;
                 }
+                if rh.range_updated_at > m.range_updated_at {
+                    m.quote_orig = rh.quote_orig.clone();
+                    m.quote_zh = rh.quote_zh.clone();
+                    m.anchor_json = rh.anchor_json.clone();
+                    m.position_order = rh.position_order;
+                    if !rh.source_url.is_empty() {
+                        m.source_url = rh.source_url.clone();
+                    }
+                    m.range_updated_at = rh.range_updated_at;
+                }
                 m
             }
             (Some(lh), None) => lh.clone(),
@@ -1445,6 +1552,10 @@ async fn sync_highlights(
                 lh.note != winner.note
                     || lh.color != winner.color
                     || lh.color_updated_at != winner.color_updated_at
+                    || lh.range_updated_at != winner.range_updated_at
+                    || lh.quote_orig != winner.quote_orig
+                    || lh.anchor_json != winner.anchor_json
+                    || lh.source_url != winner.source_url
                     || lh.tags != winner.tags
                     || lh.quote_zh != winner.quote_zh
             }
@@ -1985,7 +2096,7 @@ async fn sync_memory(
 /// Explicit allowlist of portable SipSettings fields synced across devices.
 /// Machine-local paths (posterDirectory, clipFolderPath), private bridges,
 /// viewport pane widths, API keys, and AI memory (synced separately) are excluded.
-const SYNCED_SETTINGS_ALLOWLIST: &[&str] = &[
+pub(crate) const SYNCED_SETTINGS_ALLOWLIST: &[&str] = &[
     "fontFamily",
     "englishFontFamily",
     "englishFontSizeOffset",
@@ -1994,6 +2105,7 @@ const SYNCED_SETTINGS_ALLOWLIST: &[&str] = &[
     "maxWidth",
     "showImages",
     "showDiscover",
+    "showHistory",
     "showForYou",
     "showWalk",
     "showFeatured",
@@ -2036,6 +2148,7 @@ const SYNCED_SETTINGS_ALLOWLIST: &[&str] = &[
     "bilingualOrder",
     "bilingualStyle",
     "bilingualTranslateStyle",
+    "translationTargetLang",
     "englishLevel",
     "autoFetchSubtitles",
     "posterAutoSave",
@@ -2056,6 +2169,7 @@ const SYNCED_SETTINGS_ALLOWLIST: &[&str] = &[
     "cardBrandMode",
     "cardBrandText",
     "dismissedTips",
+    "appShortcuts",
 ];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

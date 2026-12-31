@@ -133,6 +133,7 @@ pub fn add_highlight(state: &SipState, payload: &Value) -> Result<Value> {
         position_order,
         external_id,
         color_updated_at: 0,
+        range_updated_at: 0,
     };
     {
         let db = state.rss_db.lock();
@@ -205,6 +206,51 @@ pub fn update_highlight_color(state: &SipState, id: &str, color: &str) -> Result
         let _ = crate::obsidian_source::writeback_article_to_obsidian(state, &existing.source_id);
     }
     Ok(json!({ "ok": true, "color": norm_color }))
+}
+
+pub fn update_highlight_range(state: &SipState, payload: &Value) -> Result<Value> {
+    let id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("缺少 id"))?;
+    if id.starts_with("docnote:") {
+        return Err(anyhow!("整篇笔记不支持调整划线范围"));
+    }
+    let quote_orig = payload
+        .get("quoteOrig")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("缺少有效的 quoteOrig 参数"))?;
+    let existing = state
+        .rss_db
+        .lock()
+        .get_highlight(id)?
+        .ok_or_else(|| anyhow!("未找到划线: {id}"))?;
+    if existing.source_kind == "weread" {
+        return Err(anyhow!("微信读书同步划线为只读，不支持调整范围"));
+    }
+    let quote_zh = payload.get("quoteZh").and_then(Value::as_str);
+    let anchor_json = payload.get("anchorJson").and_then(Value::as_str);
+    let position_order = payload.get("positionOrder").and_then(Value::as_f64);
+    let source_url = payload.get("sourceUrl").and_then(Value::as_str);
+    let updated = state.rss_db.lock().update_highlight_range(
+        id,
+        quote_orig,
+        quote_zh,
+        anchor_json,
+        position_order,
+        source_url,
+    )?;
+    if existing.source_kind == "book" {
+        state.book_db.lock().mark_sync_dirty();
+    }
+    if !existing.source_id.is_empty() {
+        let _ = crate::obsidian_source::writeback_article_to_obsidian(state, &existing.source_id);
+    }
+    Ok(json!({ "ok": true, "highlight": updated }))
 }
 
 pub fn list_highlights_by_url(state: &SipState, raw_url: &str) -> Result<Vec<HighlightItem>> {
@@ -301,8 +347,8 @@ pub fn export_highlights_markdown(state: &SipState) -> Result<Value> {
     let (mut items, mut doc_notes) = {
         let db = state.rss_db.lock();
         (
-            db.list_highlights(None, None)?,
-            db.list_article_doc_notes_as_highlights(None, None, 500)?,
+            db.list_all_highlights(None)?,
+            db.list_article_doc_notes_as_highlights(None, None, i64::MAX)?,
         )
     };
     items.append(&mut doc_notes);
@@ -595,8 +641,16 @@ pub fn add_vocab_word(state: &SipState, payload: &Value) -> Result<Value> {
     let sentence = payload
         .get("sentence")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            payload
+                .get("context")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or("")
-        .trim()
         .to_string();
     let sentence_zh = payload
         .get("sentenceZh")
@@ -833,8 +887,26 @@ pub fn get_vocab_highlight_index(state: &SipState, include_mastered: bool) -> Re
 }
 
 pub fn rate_vocab_word(state: &SipState, id: &str, grade: u8) -> Result<Value> {
+    let needle = id.trim();
+    let resolved_key = {
+        let book = vocab::load_book(&state.subcast)?;
+        if book.words.contains_key(needle) {
+            needle.to_string()
+        } else {
+            book.words
+                .iter()
+                .find(|(k, w)| {
+                    k.eq_ignore_ascii_case(needle)
+                        || w.id.eq_ignore_ascii_case(needle)
+                        || w.word.eq_ignore_ascii_case(needle)
+                        || w.forms.iter().any(|f| f.eq_ignore_ascii_case(needle))
+                })
+                .map(|(k, _)| k.clone())
+                .unwrap_or_else(|| needle.to_string())
+        }
+    };
     let now = chrono::Utc::now().timestamp_millis();
-    let updated = vocab::rate_word(&state.subcast, id, grade.clamp(1, 4), now)?;
+    let updated = vocab::rate_word(&state.subcast, &resolved_key, grade.clamp(1, 4), now)?;
     let book = get_vocab_book(state)?;
     Ok(json!({
         "updated": updated,
@@ -843,16 +915,26 @@ pub fn rate_vocab_word(state: &SipState, id: &str, grade: u8) -> Result<Value> {
 }
 
 pub fn delete_vocab_word(state: &SipState, id: &str) -> Result<Value> {
-    let mut removed_keys: Vec<String> = vec![id.to_string()];
+    let needle = id.trim();
+    let mut removed_keys: Vec<String> = vec![needle.to_string()];
     vocab::mutate_book(&state.subcast, |book| {
         for (k, w) in book.words.iter() {
-            if k == id || w.id == id {
+            if k == needle
+                || w.id == needle
+                || w.word.eq_ignore_ascii_case(needle)
+                || w.forms.iter().any(|f| f.eq_ignore_ascii_case(needle))
+            {
                 removed_keys.push(k.clone());
                 removed_keys.push(w.id.clone());
                 removed_keys.push(w.word.trim().to_ascii_lowercase());
             }
         }
-        book.words.retain(|k, w| k != id && w.id != id);
+        book.words.retain(|k, w| {
+            !(k == needle
+                || w.id == needle
+                || w.word.eq_ignore_ascii_case(needle)
+                || w.forms.iter().any(|f| f.eq_ignore_ascii_case(needle)))
+        });
         Ok(())
     })?;
     let now = chrono::Utc::now().timestamp_millis();
@@ -866,11 +948,33 @@ pub fn delete_vocab_word(state: &SipState, id: &str) -> Result<Value> {
 }
 
 pub async fn export_vocab_anki(state: &SipState) -> Result<Value> {
-    let dir = dirs::download_dir().unwrap_or_else(|| state.data_dir.clone());
-    let path = dir.join("Sip-Vocab.apkg");
-    let count = vocab::export_anki_from_book(&state.subcast, &path, "Sip · 细品生词本", "SipVocab", false).await?;
+    export_vocab_anki_to(state, None).await
+}
+
+pub async fn export_vocab_anki_to(
+    state: &SipState,
+    out_path: Option<std::path::PathBuf>,
+) -> Result<Value> {
+    let word_count = vocab::load_book(&state.subcast)?.words.len();
+    let path = match out_path {
+        Some(p) if p.is_dir() => p.join("Sip-Vocab.apkg"),
+        Some(p) => {
+            if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            p
+        }
+        None => {
+            let dir = dirs::download_dir().unwrap_or_else(|| state.data_dir.clone());
+            dir.join("Sip-Vocab.apkg")
+        }
+    };
+    let audio_count =
+        vocab::export_anki_from_book(&state.subcast, &path, "Sip · 细品生词本", "SipVocab", false)
+            .await?;
     Ok(json!({
-        "count": count,
+        "count": word_count,
+        "audioCount": audio_count,
         "path": path.to_string_lossy(),
     }))
 }
@@ -933,6 +1037,7 @@ mod tests {
             position_order: 0.0,
             external_id: String::new(),
             color_updated_at: 0,
+            range_updated_at: 0,
         };
         state.rss_db.lock().insert_highlight(&weread_hl)?;
         assert!(update_highlight_color(&state, &weread_hl.id, "rose").is_err());
@@ -962,6 +1067,7 @@ mod tests {
             position_order: 0.0,
             external_id: String::new(),
             color_updated_at: 0,
+            range_updated_at: 0,
         };
         state.rss_db.lock().insert_highlight(&book_hl)?;
         state.book_db.lock().clear_sync_dirty();
@@ -1013,6 +1119,100 @@ mod tests {
         assert!(delete_highlight(&state, &book_hl.id).is_ok());
         assert!(state.rss_db.lock().get_highlight(&book_hl.id)?.is_none());
         assert!(delete_highlight(&state, &format!("docnote:{art_id}")).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn update_highlight_range_preserves_metadata_and_enforces_guards() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = crate::test_state::make_test_state(&dir.path().join("data"));
+        assert!(update_highlight_range(
+            &state,
+            &json!({ "id": "docnote:art-1", "quoteOrig": "Updated" })
+        )
+        .is_err());
+
+        let added = add_highlight(
+            &state,
+            &json!({
+                "sourceKind": "article",
+                "sourceId": "art-range-1",
+                "sourceTitle": "Range Article",
+                "quoteOrig": "Short quote",
+                "note": "Keep my thought",
+                "color": "sky",
+                "tags": ["important"],
+            }),
+        )?;
+        let id = added["highlight"]["id"].as_str().unwrap().to_string();
+        let created_at = added["highlight"]["createdAt"].as_i64().unwrap();
+        let res = update_highlight_range(
+            &state,
+            &json!({
+                "id": id,
+                "quoteOrig": "Extended short quote with more context",
+                "anchorJson": r#"{"exact":"Extended short quote with more context","start":0,"end":38}"#,
+                "positionOrder": 12.0,
+            }),
+        )?;
+        assert_eq!(res["ok"], true);
+        let saved = state.rss_db.lock().get_highlight(&id)?.unwrap();
+        assert_eq!(saved.id, id);
+        assert_eq!(saved.quote_orig, "Extended short quote with more context");
+        assert_eq!(saved.note, "Keep my thought");
+        assert_eq!(saved.color, "sky");
+        assert_eq!(saved.tags, vec!["important"]);
+        assert_eq!(saved.created_at, created_at);
+        assert!(saved.range_updated_at > 0);
+        assert!(update_highlight_range(&state, &json!({ "id": id, "quoteOrig": "   " })).is_err());
+
+        let mut weread = saved.clone();
+        weread.id = "weread-ro-1".into();
+        weread.source_kind = "weread".into();
+        state.rss_db.lock().insert_highlight(&weread)?;
+        assert!(update_highlight_range(
+            &state,
+            &json!({ "id": "weread-ro-1", "quoteOrig": "Nope" })
+        )
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn vocab_add_preserves_context_and_supports_word_or_id_rate_and_delete() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let state = crate::test_state::make_test_state(&tmp.path().join("data"));
+
+        let book = add_vocab_word(
+            &state,
+            &json!({
+                "word": "Serendipity",
+                "context": "Scientific breakthroughs often come from serendipity and persistence."
+            }),
+        )?;
+        let words = book["words"].as_array().unwrap();
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0]["word"], "serendipity");
+        assert_eq!(
+            words[0]["sentence"],
+            "Scientific breakthroughs often come from serendipity and persistence."
+        );
+
+        // Rate directly by word surface (case-insensitive), not only internal w:... hash id
+        let rated = rate_vocab_word(&state, "serendipity", 3)?;
+        assert!(rated["updated"]["card"]["reps"].as_u64().unwrap_or(0) >= 1);
+
+        // Export Anki .apkg to explicit path and verify card count (not 0 audio count)
+        let apkg_path = tmp.path().join("custom-out").join("deck.apkg");
+        let anki_res = state
+            .rt
+            .block_on(export_vocab_anki_to(&state, Some(apkg_path.clone())))?;
+        assert_eq!(anki_res["count"], 1);
+        assert!(apkg_path.is_file());
+
+        // Delete directly by word surface
+        let after_del = delete_vocab_word(&state, "SERENDIPITY")?;
+        assert_eq!(after_del["words"].as_array().unwrap().len(), 0);
         Ok(())
     }
 }

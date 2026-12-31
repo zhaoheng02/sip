@@ -562,6 +562,30 @@ test("RSS 和剪藏提升链接缩略图，保留普通链接、装饰图和有�
   expect(prepared.images.map((image) => image.src)).not.toContain("https://fixture.invalid/icon.png");
 });
 
+test("prepareDocumentImages showImages=false 剔除图片节点、保留 images 列表且不破坏正文文本偏移", async () => {
+  const html = [
+    '<p>第一段文字。</p>',
+    '<p><img src="https://cdn.example.com/solo.jpg" alt="配图1" /></p>',
+    '<p>前文<img src="https://cdn.example.com/inline.png" />后文。</p>',
+    '<p><a href="https://cdn.example.com/full.jpg"><img src="https://cdn.example.com/thumb.jpg" /></a></p>',
+    '<blockquote><p><img src="https://cdn.example.com/quoted.webp" /></p></blockquote>',
+  ].join("");
+
+  const parsed = TextView.parseHtml(html);
+  const shown = prepareDocumentImages(parsed, { baseUrl: "https://example.com/" });
+  const hidden = prepareDocumentImages(parsed, { baseUrl: "https://example.com/", showImages: false });
+
+  expect(hidden.images.length).toBe(shown.images.length);
+  expect(hidden.images.map((i) => i.src)).toEqual(shown.images.map((i) => i.src));
+  const serialized = JSON.stringify(hidden.doc);
+  expect(serialized).not.toContain('"type":"image"');
+  expect(serialized).not.toContain("配图1");
+  expect(TextView.plainText(hidden.doc)).toBe("第一段文字。\n\n前文后文。");
+  const { extractDocumentPlainText } = await import("../src/utils/textHighlights");
+  // showImages=true splits inline image into its own paragraph (adding a space); hidden keeps the paragraph intact
+  expect(extractDocumentPlainText(hidden.doc)).toBe("第一段文字。 前文后文。");
+});
+
 test("prepareDocumentImages 拆分图文混排段落并移除固定宽高，避免文章配图超宽裁切或缩成行内小图", () => {
   const html = [
     '<p><strong>OpenMono：一个清新的编程字体</strong><br><a href="https://openmono.com/">https://openmono.com/</a><br>这个字体应该有不少程序员喜欢。<br><img src="https://cdn.example.com/openmono.png" width="800" /></p>',

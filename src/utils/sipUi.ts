@@ -71,6 +71,8 @@ export interface SipUiSequenceData {
 }
 
 export type SipUiRecallMode = "choice" | "flip" | "cloze";
+export type SipUiRecallRole = "probe" | "predict" | "check" | "transfer";
+export type SipUiConfidence = "sure" | "unsure" | "dont_know";
 
 export interface SipUiRecallItem {
   id: string;
@@ -87,6 +89,7 @@ export interface SipUiRecallItem {
 
 export interface SipUiRecallData {
   mode: SipUiRecallMode;
+  role?: SipUiRecallRole;
   items: SipUiRecallItem[];
 }
 
@@ -128,6 +131,11 @@ export interface SipUiRecallAttempt {
   hintsUsed?: number;
   flipped?: boolean;
   mastery?: "known" | "review";
+  reasoning?: string;
+  confidence?: SipUiConfidence;
+  dontKnow?: boolean;
+  expanded?: boolean;
+  submitted?: boolean;
 }
 
 export interface SipUiRevision {
@@ -142,8 +150,6 @@ export interface SipUiUserState {
   checked?: Record<string, boolean>;
   savedNotes?: Record<string, boolean>;
   savedVocab?: Record<string, boolean>;
-  quizOverlay?: boolean;
-  quizRevealed?: Record<string, boolean>;
   activeVersion?: number;
   revisions?: SipUiRevision[];
   updatedAt?: number;
@@ -194,6 +200,9 @@ const FIELD_ALIAS: Record<string, string> = {
   heading: "title",
   topic: "title",
   mode: "mode",
+  role: "role",
+  stage: "role",
+  phase: "role",
   variant: "variant",
   type: "type",
   kind: "kind",
@@ -551,8 +560,8 @@ function parseLorsRecords(rawCode: string): {
   if (sections.length === 0) return { header: {}, records: [] };
 
   // Distinguish header section from first item section.
-  // If section 0 only carries meta keys (title/mode/variant/columns/checkable/type/kind), treat as header.
-  const metaKeys = new Set(["title", "mode", "variant", "columns", "checkable", "type", "kind"]);
+  // If section 0 only carries meta keys (title/mode/role/variant/columns/checkable/type/kind), treat as header.
+  const metaKeys = new Set(["title", "mode", "role", "variant", "columns", "checkable", "type", "kind"]);
   const firstKeys = Object.keys(sections[0]!);
   const firstIsPureHeader = firstKeys.every((k) => metaKeys.has(k));
   if (firstIsPureHeader) {
@@ -656,7 +665,7 @@ function parseJsonFallback(rawCode: string, streaming: boolean): {
       !rec.head &&
       !rec.q &&
       !rec.term &&
-      (rec.title || rec.columns || rec.mode || rec.variant || rec.type || rec.kind);
+      (rec.title || rec.columns || rec.mode || rec.role || rec.variant || rec.type || rec.kind);
     if (isMeta && Object.keys(header).length === 0) {
       Object.assign(header, rec);
     } else {
@@ -683,6 +692,47 @@ function parseAnswerIndex(raw: string, optionCount: number): number | undefined 
     if (n >= 1 && n <= optionCount) return n - 1;
   }
   return undefined;
+}
+
+function normalizeRecallRole(raw: string): SipUiRecallRole | undefined {
+  const v = raw.trim().toLowerCase();
+  if (v === "probe" || v === "predict" || v === "check" || v === "transfer") {
+    return v;
+  }
+  return undefined;
+}
+
+const CONFIDENCE_LABEL: Record<SipUiConfidence, string> = {
+  sure: "很确定",
+  unsure: "不太确定",
+  dont_know: "不知道",
+};
+
+/** Formats a submitted teach-flow recall attempt into a canonical message for the Learning Assistant. */
+export function formatRecallSubmission(
+  item: SipUiRecallItem,
+  attempt: SipUiRecallAttempt,
+  role?: SipUiRecallRole
+): string {
+  const head = role ? `[学透作答] 阶段：${role}` : "[学透作答]";
+  const lines: string[] = [head, `题目：${item.q}`];
+  if (attempt.dontKnow) {
+    lines.push("回答：不知道");
+  } else if (typeof attempt.selectedIndex === "number" && item.options[attempt.selectedIndex]) {
+    const letter = String.fromCharCode(65 + attempt.selectedIndex);
+    lines.push(`选择：${letter}. ${item.options[attempt.selectedIndex]}`);
+  } else if (attempt.typedAnswer?.trim()) {
+    lines.push(`回答：${attempt.typedAnswer.trim()}`);
+  }
+  if (attempt.confidence && !attempt.dontKnow) {
+    lines.push(`把握度：${CONFIDENCE_LABEL[attempt.confidence]}`);
+  } else if (attempt.dontKnow) {
+    lines.push("把握度：不知道");
+  }
+  if (attempt.reasoning?.trim()) {
+    lines.push(`理由：${attempt.reasoning.trim()}`);
+  }
+  return lines.join("\n");
 }
 
 const DEFAULT_TITLES: Record<SipUiKind, string> = {
@@ -839,6 +889,7 @@ export function parseSipUiBlock(
     if (!streaming && items.length === 0) card.degraded = true;
   } else if (kind === "recall") {
     const rawMode = getStr(header, "mode").toLowerCase();
+    const role = normalizeRecallRole(getStr(header, "role"));
     const items: SipUiRecallItem[] = [];
     records.forEach((rec, i) => {
       const q = getStr(rec, "q") || getStr(rec, "claim") || getStr(rec, "head");
@@ -874,7 +925,7 @@ export function parseSipUiBlock(
           : rawMode === "choice" || items.some((it) => it.options.length >= 2)
             ? "choice"
             : "flip";
-    card.recallData = { mode, items };
+    card.recallData = { mode, ...(role ? { role } : {}), items };
     card.itemCount = items.length;
     if (!streaming && items.length === 0) card.degraded = true;
   } else if (kind === "lexicon") {
@@ -954,6 +1005,17 @@ export function sipUiToMarkdown(card: SipUiCard, state?: SipUiUserState): string
           const mark = attempt?.selectedIndex === oi ? "（已选）" : "";
           lines.push(`   - ${String.fromCharCode(65 + oi)}. ${opt}${mark}`);
         });
+      }
+      if (attempt?.dontKnow) {
+        lines.push("   作答：不知道");
+      } else if (attempt?.typedAnswer?.trim()) {
+        lines.push(`   作答：${attempt.typedAnswer.trim()}`);
+      }
+      if (attempt?.confidence && !attempt.dontKnow) {
+        lines.push(`   把握度：${CONFIDENCE_LABEL[attempt.confidence]}`);
+      }
+      if (attempt?.reasoning?.trim()) {
+        lines.push(`   理由：${attempt.reasoning.trim()}`);
       }
       if (attempt?.revealed) {
         lines.push(`   参考答案：${it.answerText}`);

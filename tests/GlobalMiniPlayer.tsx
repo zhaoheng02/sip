@@ -1,27 +1,41 @@
 /**
- * [INPUT]: 挂载真实的 GlobalMiniPlayer 并提供离线播客详情与音频控制按钮。
- * [OUTPUT]: 支持测试时间戳原地起播、同集二次跳转不重开、速度切换、关闭销毁以及与早报/朗读互斥。
+ * [INPUT]: 挂载真实的 GlobalMiniPlayer 与 AnswerSpeechButton，并提供离线播客、早报与朗读控制按钮。
+ * [OUTPUT]: 支持测试播客时间戳原地起播、纯悬浮朗读、双向互斥、回调解绑续播及回答朗读卸载自停。
  * [POS]: GlobalMiniPlayer.test.tsx 的离线测试窗口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { mount, Text, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { Window } from "nsh/desktop";
 import { sipApi } from "../src/api/client";
 import { sipSettings, unifiedSettings } from "../src/store/appStore";
 import { startBriefingAudio } from "../src/store/briefingAudio";
 import { playEpisodeInMiniPlayer } from "../src/store/globalAudio";
+import { AnswerSpeechButton } from "../src/components/AnswerSpeechButton";
 import { GlobalMiniPlayer } from "../src/components/GlobalMiniPlayer";
+import { sipTts } from "../src/utils/ttsController";
 import type { DailyBriefingPayload, EpisodeDetail, UnifiedSettings } from "../src/types";
 
 setLocale("zh-CN");
 sipApi.setEpisodeProgress = async () => ({ ok: true });
 sipApi.recordLearningHeartbeat = async () => ({ ok: true });
 sipApi.saveSettings = async (patch) => ({ ...unifiedSettings()!, ...patch });
+sipApi.updateTtsNowPlaying = async () => ({ ok: true });
+sipApi.lookupVocab = async (word) => ({
+  word,
+  ipa: "/kɑːm/",
+  meaning: "adj. 平静的；v. 使镇静",
+  tag: "",
+  source: "dict",
+});
+sipApi.synthesizeBookTts = async ({ text }) => ({
+  filePath: `/tmp/sip-mini-test-${encodeURIComponent(text.slice(0, 8))}.mp3`,
+  seconds: 1.0,
+});
 
 unifiedSettings.set({
   sip: { ...sipSettings(), autoFetchSubtitles: false, autoTranslateSubtitles: false },
-  subcast: {},
+  subcast: { ttsEngine: "system" },
   providers: [],
 } as unknown as UnifiedSettings);
 
@@ -69,6 +83,31 @@ const mockBriefing: DailyBriefingPayload = {
   briefs: [],
 };
 
+const showAnswerBtn = signal(true);
+const callbackLog = signal("none");
+
+function startMockArticleRead() {
+  sipTts.start({
+    ownerId: "article:art-1",
+    items: [
+      { text: "第一句朗读内容。" },
+      { text: "Modern software engineering rewards calm interfaces." },
+      { text: "第三句朗读内容。" },
+    ],
+    index: 0,
+    meta: {
+      kind: "article",
+      articleId: "art-1",
+      articleVersion: "original",
+      title: "跨页悬浮朗读示例",
+      subtitle: "细品测试源",
+    },
+    callbacks: {
+      onSegment: (_, idx) => callbackLog.set(`seg:${idx}`),
+    },
+  });
+}
+
 mount(() => (
   <Window id="main" title="Sip Mini Test" defaultSize={{ width: 960, height: 640 }}>
     <View class="flex-1 p-4 gap-3 bg-background">
@@ -96,6 +135,34 @@ mount(() => (
       >
         <Text>播早报</Text>
       </View>
+      <View
+        testID="trigger-article-read"
+        role="button"
+        onPress={startMockArticleRead}
+        class="px-3 py-2 rounded bg-secondary"
+      >
+        <Text>朗读文章</Text>
+      </View>
+      <View
+        testID="trigger-detach-read"
+        role="button"
+        onPress={() => sipTts.detachCallbacks("article:art-1")}
+        class="px-3 py-2 rounded bg-secondary"
+      >
+        <Text>解绑回调</Text>
+      </View>
+      <View
+        testID="toggle-answer-btn"
+        role="button"
+        onPress={() => showAnswerBtn.update((v) => !v)}
+        class="px-3 py-2 rounded bg-secondary"
+      >
+        <Text>切换回答按钮</Text>
+      </View>
+      <If when={showAnswerBtn()}>
+        <AnswerSpeechButton ownerId={() => "art-chat:1:0"} content={() => "这是 AI 回答的朗读内容。"} />
+      </If>
+      <Text testID="tts-state-debug">{`state:${sipTts.state()}|owner:${sipTts.ownerId() ?? "none"}|cb:${callbackLog()}`}</Text>
       <GlobalMiniPlayer walking={() => false} />
     </View>
   </Window>

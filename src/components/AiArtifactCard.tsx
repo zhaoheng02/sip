@@ -1,11 +1,13 @@
 /**
- * [INPUT]: depends on cleanup/Clipboard/signal/Text/View from "nsh", TextView from "nsh/base", aiArtifacts (AiArtifact, MindMapNode, splitAiArtifactSegments), markdownTable (ParsedMarkdownTable, splitMarkdownTables), ChatMarkdownTable, streamingReveal (createStreamingReveal), appStore (notify, openAiArtifactModal, sipSettings), bookStore (bookAppearance, bookServer), fonts (resolveBookWebFont), tokens (SIP_ACCENT), Icons, SipTooltip, AiChatEmptyIntro (AiStreamCaret)
- * [OUTPUT]: 统一转发视频编辑、换画幅、单镜重做与重绘，支持可选 fontFamily 透传至 SipUiCard。exports AiArtifactCard (inline interactive preview card for mindmap/svg/html artifacts inside AI chat bubbles) and AiArtifactMessage (drop-in Markdown + responsive table + Artifact renderer for Article, Media, Book, and Assistant AI Q&A)
+ * [INPUT]: computed 缓存每次可见回复的分段与表格。depends on cleanup/Clipboard/signal/Text/View from "nsh", TextView from "nsh/base", aiArtifacts (AiArtifact, MindMapNode, splitAiArtifactSegments), markdownTable (ParsedMarkdownTable, splitMarkdownTables), ChatMarkdownTable, streamingReveal (createStreamingReveal), appStore (notify, openAiArtifactModal, sipSettings), bookStore (bookAppearance, bookServer), fonts (resolveBookWebFont), tokens (SIP_ACCENT), Icons, SipTooltip, AiChatEmptyIntro (AiStreamCaret)
+ * [OUTPUT]: 无宿主回调时按回答收集可翻页图片。统一转发视频编辑、换画幅、单镜重做与重绘，支持可选 fontFamily 透传至 SipUiCard。exports AiArtifactCard (inline interactive preview card for mindmap/svg/html artifacts inside AI chat bubbles) and AiArtifactMessage (drop-in Markdown + responsive table + Artifact renderer for Article, Media, Book, and Assistant AI Q&A)
  * [POS]: Shared AI Artifact presentation layer mounted inside all 3 AI chat panels; clicking expand opens global AiArtifactModal
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { cleanup, Clipboard, colorScheme, effect, Image, signal, Text, View, WebView } from "nsh";
+import { cleanup, Clipboard, colorScheme, computed, effect, Image, signal, Text, View, WebView } from "nsh";
 import { TextView, type TextViewContextMenuSelectEvent, type TextViewMenuItem, type TextViewSelectionEvent } from "nsh/base";
+import { showImageContextMenu } from "../utils/mediaContextMenu";
+import { openDocumentImageLightbox, prepareDocumentImages, type ArticleImageItem } from "../utils/articleImages";
 import { notify, openAiArtifactModal, sipSettings } from "../store/appStore";
 import { bookAppearance, bookServer } from "../store/bookStore";
 import {
@@ -26,6 +28,9 @@ import { AiStreamCaret } from "./AiChatEmptyIntro";
 import { splitThinkingAndBody } from "./AiChatPrimitives";
 import { AiImageArtifactCard } from "./AiImageArtifactCard";
 import { AiVideoArtifactCard } from "./AiVideoArtifactCard";
+import { AiAudioArtifactCard } from "./AiAudioArtifactCard";
+import { AiFileArtifactCard } from "./AiFileArtifactCard";
+import { McpAppArtifactCard } from "./McpAppArtifactCard";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import { SipUiCard, type SipUiCardScope } from "./SipUiCard";
 import type { AiImageArtifactData } from "../utils/imageArtifacts";
@@ -90,6 +95,7 @@ export interface AiArtifactCardProps {
   onOpenSourceIndex?: (sourceIndex: number) => void;
   onLinkPress?: (event: { url: string }) => void;
   onDiscussItem?: (prompt: string, sourceQuote?: string) => void;
+  discussDisabled?: () => boolean;
   onImagePress?: (event: { image: { src: string } }) => void;
   onEditVideo?: VideoEditHandler;
   onOpenImageRedraw?: (image: AiImageArtifactData) => void;
@@ -108,6 +114,7 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
         onOpenSourceIndex={props.onOpenSourceIndex}
         onLinkPress={props.onLinkPress}
         onDiscussItem={props.onDiscussItem}
+        discussDisabled={props.discussDisabled}
       />
     );
   }
@@ -126,6 +133,27 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
         onImagePress={props.onImagePress}
         onOpenRedrawDialog={props.onOpenImageRedraw}
         onTurnIntoVideo={props.onImageToVideo}
+      />
+    );
+  }
+  if (props.artifact().kind === "audio" && props.artifact().audio) {
+    return <AiAudioArtifactCard audio={() => props.artifact().audio!} />;
+  }
+  if (props.artifact().kind === "file" && props.artifact().file) {
+    return <AiFileArtifactCard file={() => props.artifact().file!} />;
+  }
+  if (props.artifact().kind === "mcp-app" && props.artifact().mcpApp) {
+    const art = props.artifact();
+    return (
+      <McpAppArtifactCard
+        mcpApp={() => props.artifact().mcpApp!}
+        displayMode="inline"
+        onOpenFullscreen={() =>
+          openAiArtifactModal(art, props.onSeekSeconds, props.onDiscussItem)
+        }
+        onDiscussItem={
+          props.onDiscussItem ? (p) => props.onDiscussItem?.(p) : undefined
+        }
       />
     );
   }
@@ -172,7 +200,7 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
   const kindLabel = () => {
     const k = props.artifact().kind;
     if (k === "mindmap") return "思维导图";
-    if (k === "mermaid") return "Mermaid 图表";
+    if (k === "mermaid") return "图解";
     if (k === "infographic") return "矢量信息图";
     if (k === "svg") return "矢量图解";
     return "交互图解";
@@ -193,11 +221,19 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
       }
       return `思维导图 · ${art.mindmap.branchCount} 分支 · ${art.mindmap.nodeCount} 节点`;
     }
+    if (art.kind === "mermaid") {
+      return art.streaming ? "正在生成图解…" : "";
+    }
     if (art.streaming) {
       return `正在构建${kindLabel()}…`;
     }
     return `${kindLabel()} · 点击放大交互与导出`;
   };
+
+  const showHeaderTitle = () =>
+    props.artifact().kind !== "mermaid" ||
+    Boolean(props.artifact().title.trim()) ||
+    props.artifact().streaming;
 
   const branches = (): MindMapNode[] =>
     props.artifact().mindmap?.root.children ?? [];
@@ -208,23 +244,29 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
       class="rounded-xl border border-border bg-muted/25 overflow-hidden my-1"
     >
       {/* Header bar */}
-      <View class="flex-row items-center justify-between gap-2 px-3 py-2.5 border-b border-border/70 bg-card/70">
-        <View class="flex-row items-center gap-2 min-w-0 flex-1">
-          <View
-            class="w-6 h-6 rounded-lg items-center justify-center shrink-0"
-            style={{ backgroundColor: "rgba(212, 99, 30, 0.12)" }}
-          >
-            <Ico icon={kindIcon()} size={13} class="text-[#D4631E] dark:text-[#F08C4B]" />
+      <View
+        class={`flex-row items-center gap-2 px-3 py-2.5 border-b border-border/70 bg-card/70 ${showHeaderTitle() ? "justify-between" : "justify-end"}`}
+      >
+        <If when={showHeaderTitle()}>
+          <View class="flex-row items-center gap-2 min-w-0 flex-1">
+            <View
+              class="w-6 h-6 rounded-lg items-center justify-center shrink-0"
+              style={{ backgroundColor: "rgba(212, 99, 30, 0.12)" }}
+            >
+              <Ico icon={kindIcon()} size={13} class="text-[#D4631E] dark:text-[#F08C4B]" />
+            </View>
+            <View class="min-w-0 flex-1 gap-0.5">
+              <Text class="text-[12.5px] font-semibold text-foreground line-clamp-1">
+                {props.artifact().title || (props.artifact().streaming ? "正在生成图解…" : "")}
+              </Text>
+              <If when={Boolean(metaLine())}>
+                <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                  {metaLine()}
+                </Text>
+              </If>
+            </View>
           </View>
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Text class="text-[12.5px] font-semibold text-foreground line-clamp-1">
-              {props.artifact().title}
-            </Text>
-            <Text class="text-[11px] text-muted-foreground line-clamp-1">
-              {metaLine()}
-            </Text>
-          </View>
-        </View>
+        </If>
 
         <View class="flex-row items-center gap-1 shrink-0">
           <View
@@ -317,7 +359,7 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
                   <View class="px-3.5 py-3 gap-2">
                     <Text class="text-[12px] text-foreground/85 leading-[19px]">
                       {props.artifact().kind === "mermaid"
-                        ? "已生成 Mermaid 图表。为节省内存，较早的图表默认折叠为轻量占位。"
+                        ? "已生成图解。为节省内存，较早的图表默认折叠为轻量占位。"
                         : "已生成矢量信息图。为节省内存，较早的图表默认折叠为轻量占位。"}
                     </Text>
                     <View class="flex-row items-center gap-2">
@@ -537,6 +579,7 @@ export interface AiArtifactMessageProps {
   onSeekSeconds?: (seconds: number) => void;
   onOpenSourceIndex?: (sourceIndex: number) => void;
   onDiscussItem?: (prompt: string, sourceQuote?: string) => void;
+  discussDisabled?: () => boolean;
   onEditVideo?: VideoEditHandler;
   onOpenImageRedraw?: (image: AiImageArtifactData) => void;
   onImageToVideo?: (image: AiImageArtifactData) => void;
@@ -547,22 +590,31 @@ type MessageChunk =
   | { kind: "image"; alt: string; src: string }
   | { kind: "table"; table: ParsedMarkdownTable };
 
-const LOCAL_MD_IMAGE_RE = /!\[([^\]]*)\]\((file:\/\/[^\n)]+\.(?:png|jpe?g|webp|gif))\)/gi;
+// 独占一行的网络配图也使用原生菜单。保留行内图、链接、徽标与代码示例的排版。
+const CHAT_IMAGE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*|!\[([^\]\n]{0,512})\]\((file:\/\/[^\n)]+\.(?:png|jpe?g|webp|gif|avif))\)|^[ \t]{0,3}!\[([^\]\n]{0,512})\]\((https?:\/\/[^\s)]+)\)[ \t]*$/gim;
 
 function encodeFileUrl(raw: string): string {
   return raw.replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29");
 }
 
-function splitTextAndLocalImages(markdown: string): MessageChunk[] {
+function splitChatImages(markdown: string): MessageChunk[] {
+  if (!markdown.includes("![")) return [{ kind: "text", content: markdown.trim() || markdown }];
   const out: MessageChunk[] = [];
   let lastIndex = 0;
-  LOCAL_MD_IMAGE_RE.lastIndex = 0;
+  CHAT_IMAGE_RE.lastIndex = 0;
+  let fence = "";
   let m: RegExpExecArray | null;
-  while ((m = LOCAL_MD_IMAGE_RE.exec(markdown)) !== null) {
+  while ((m = CHAT_IMAGE_RE.exec(markdown)) !== null) {
+    if (m[1]) {
+      if (!fence) fence = m[1];
+      else if (m[1].startsWith(fence) && m[0].trim() === m[1]) fence = "";
+      continue;
+    }
+    if (fence) continue;
     const before = markdown.slice(lastIndex, m.index).trim();
     if (before) out.push({ kind: "text", content: before });
-    const alt = (m[1] ?? "").trim();
-    const src = encodeFileUrl((m[2] ?? "").trim());
+    const alt = (m[2] ?? m[4] ?? "").trim();
+    const src = m[5] ?? encodeFileUrl((m[3] ?? "").trim());
     if (src) out.push({ kind: "image", alt, src });
     lastIndex = m.index + m[0].length;
   }
@@ -577,7 +629,7 @@ function splitMarkdownChunks(markdown: string): MessageChunk[] {
     if (part.kind === "table") {
       out.push(part);
     } else {
-      out.push(...splitTextAndLocalImages(part.content));
+      out.push(...splitChatImages(part.content));
     }
   }
   return out.length > 0 ? out : [{ kind: "text", content: markdown }];
@@ -601,7 +653,9 @@ function ChatGeneratedImageCard(props: {
       onLayout={(e) => {
         if (e.bounds.size.width > 80) boxWidth.set(Math.floor(e.bounds.size.width));
       }}
+      testID="chat-markdown-image"
       onPress={props.onPress}
+      onContextMenu={e => showImageContextMenu({ src: props.src(), title: props.alt(), onZoom: props.onPress }, e.pagePosition)}
       role="button"
       style={{ cursor: "pointer" }}
       class="w-full rounded-xl overflow-hidden border border-border bg-muted/40 my-1 active:opacity-90"
@@ -613,7 +667,7 @@ function ChatGeneratedImageCard(props: {
             aspect.set(e.size.width / e.size.height);
           }
         }}
-        style={{ width: boxWidth(), height: imgHeight() }}
+        style={{ width: boxWidth(), height: imgHeight(), pointerEvents: "none" }}
         class="object-contain"
       />
     </View>
@@ -631,12 +685,32 @@ export function AiArtifactMessage(props: AiArtifactMessageProps) {
     () => Boolean(props.streaming?.())
   );
   cleanup(() => revealed.dispose());
-  const segments = () =>
+  const segments = computed(() =>
     splitAiArtifactSegments(
       revealed.text(),
       Boolean(props.streaming?.()),
       props.cardScope?.anchorValidator
-    );
+    ));
+
+  // 点击时再解析这一条回答。排除思考区、代码块和其他会话的图片。
+  function openImage(event: { image: { src: string } }) {
+    if (props.onImagePress) return props.onImagePress(event);
+    const items: ArticleImageItem[] = [];
+    for (const segment of segments()) {
+      if (segment.kind === "artifact") {
+        const image = segment.artifact.image;
+        if (image) items.push({ src: image.fileUrl, caption: image.title ?? null });
+      } else if (segment.content.includes("![")) {
+        for (const chunk of splitMarkdownChunks(segment.content)) {
+          if (chunk.kind === "image") items.push({ src: chunk.src, caption: chunk.alt });
+          if (chunk.kind === "text" && chunk.content.includes("![")) {
+            items.push(...prepareDocumentImages(TextView.parse(chunk.content)).images);
+          }
+        }
+      }
+    }
+    openDocumentImageLightbox(items, event.image.src);
+  }
 
   const mergedStyles = () => ({
     ...(props.styles ?? {}),
@@ -655,14 +729,16 @@ export function AiArtifactMessage(props: AiArtifactMessageProps) {
       <Each of={segments()} key="index">
         {(seg, idx) => {
           const isLast = () => idx() === segments().length - 1;
-          const chunks = () => {
-            const raw = (seg() as { kind: "text"; content: string }).content;
+          const chunks = computed(() => {
+            const part = seg();
+            if (part.kind !== "text") return [];
+            const raw = part.content;
             const prepared =
               props.streaming?.() && isLast()
                 ? repairStreamingMarkdown(raw)
                 : repairCjkBareUrls(raw);
             return splitMarkdownChunks(prepared);
-          };
+          });
           return (
             <If
               when={seg().kind === "artifact"}
@@ -682,7 +758,7 @@ export function AiArtifactMessage(props: AiArtifactMessageProps) {
                                   markdown={(chunk() as { kind: "text"; content: string }).content}
                                   selectable
                                   options={{ streaming: Boolean(props.streaming?.() && isLastChunk()) }}
-                                  onImagePress={props.onImagePress}
+                                  onImagePress={openImage}
                                   onLinkPress={props.onLinkPress}
                                   contextMenu={props.contextMenu}
                                   onContextMenuSelect={props.onContextMenuSelect}
@@ -718,7 +794,7 @@ export function AiArtifactMessage(props: AiArtifactMessageProps) {
                             src={() => (chunk() as { kind: "image"; src: string }).src}
                             alt={() => (chunk() as { kind: "image"; alt: string }).alt}
                             onPress={() =>
-                              props.onImagePress?.({
+                              openImage({
                                 image: { src: (chunk() as { kind: "image"; src: string }).src },
                               })
                             }
@@ -738,7 +814,8 @@ export function AiArtifactMessage(props: AiArtifactMessageProps) {
                 onOpenSourceIndex={props.onOpenSourceIndex}
                 onLinkPress={props.onLinkPress}
                 onDiscussItem={props.onDiscussItem}
-                onImagePress={props.onImagePress}
+                discussDisabled={props.discussDisabled}
+                onImagePress={openImage}
                 onEditVideo={props.onEditVideo}
                 onOpenImageRedraw={props.onOpenImageRedraw}
                 onImageToVideo={props.onImageToVideo}

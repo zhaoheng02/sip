@@ -1,11 +1,13 @@
 /**
- * [INPUT]: desktopPlatform 统一系统识别。depends on sipApi from ../api/client, unifiedSettings from ../store/appStore, and MacOsVoiceItem from ../types
- * [OUTPUT]: 设置与朗读弹窗共用系统音色和一次进行中的查询。exports TTS_VOICE_CATALOG (voices + selectable models), OPENAI_VOICES, TtsProfile, TtsModelOption, TtsRecentChoice, ttsPreviewTextForVoice, engine readiness & model-option helpers, voice label resolution, recent-choice LRU management (max 8, credential-free), and unified TTS settings persistence
- * [POS]: Single source of truth for TTS voice/model catalogs, active profile resolution, preview sample copy, and recent voice history across SettingsVoicePanel, TtsVoicePopover, and SipTtsController
+ * [INPUT]: providerKeys 提供密钥入口。M5 可用性取自 Mac 原生预设。desktopPlatform 统一系统识别。depends on sipApi from ../api/client, unifiedSettings from ../store/appStore, and MacOsVoiceItem from ../types
+ * [OUTPUT]: 首推已就绪的 NeuTTS，独立保存三个音色。 提供云端开通入口和推荐顺序。保存跨引擎高亮和双语朗读侧。 设置与朗读弹窗共用系统音色和一次进行中的查询。exports TTS_VOICE_CATALOG (voices + selectable models), OPENAI_VOICES, TtsProfile, TtsModelOption, TtsRecentChoice, ttsPreviewTextForVoice, engine readiness & model-option helpers, voice label resolution, recent-choice LRU management (max 8, credential-free), and unified TTS settings persistence
+ * [POS]: 两个选择器共享本机模型与音色映射。Single source of truth for TTS voice/model catalogs, active profile resolution, preview sample copy, and recent voice history across SettingsVoicePanel, TtsVoicePopover, and SipTtsController
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { providerKeys } from "./providerKeys";
 import { isMacPlatform } from "./desktopPlatform";
 import { signal } from "nsh";
+import { t } from "./i18n";
 import { sipApi } from "../api/client";
 import { unifiedSettings } from "../store/appStore";
 import type { MacOsVoiceItem } from "../types";
@@ -23,6 +25,8 @@ export interface TtsModelOption {
 export interface TtsVoiceCatalog {
   voices: TtsVoiceOption[];
   models?: TtsModelOption[];
+  keyUrl?: string;
+  setupUrl?: string;
   docsUrl?: string;
   docsLabel?: string;
 }
@@ -65,31 +69,21 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
     docsUrl: "https://learn.microsoft.com/zh-cn/azure/ai-services/speech-service/language-support?tabs=tts",
     docsLabel: "微软神经音色全表",
     voices: [
-      { id: "en-US-AvaMultilingualNeural", label: "Ava（英语美音 · 自然女声）" },
-      { id: "en-US-AndrewMultilingualNeural", label: "Andrew（英语美音 · 磁性男声）" },
-      { id: "en-GB-SoniaNeural", label: "Sonia（英语英音 · 知性女声）" },
-      { id: "en-GB-RyanNeural", label: "Ryan（英语英音 · 沉稳男声）" },
-      { id: "en-US-AriaNeural", label: "Aria（英语美音 · 清亮女声）" },
-      { id: "zh-CN-XiaoxiaoNeural", label: "晓晓（中文女声 · 自然清晰）" },
-      { id: "zh-CN-YunxiNeural", label: "云希（中文男声 · 沉稳播客）" },
-      { id: "zh-CN-YunjianNeural", label: "云健（中文男声 · 纪录片旁白）" },
-      { id: "zh-CN-XiaoyiNeural", label: "晓伊（中文女声 · 温和叙事）" },
-      { id: "zh-CN-YunyangNeural", label: "云扬（中文男声 · 新闻播报）" },
+      { id: "zh-CN-YunxiNeural", label: "云希（男 · 沉稳播客）" },
+      { id: "zh-CN-XiaoxiaoNeural", label: "晓晓（女 · 自然清晰）" },
+      { id: "zh-CN-YunjianNeural", label: "云健（男 · 纪录片旁白）" },
+      { id: "zh-CN-XiaoyiNeural", label: "晓伊（女 · 温和叙事）" },
+      { id: "zh-CN-YunyangNeural", label: "云扬（男 · 新闻播报）" },
       { id: "zh-HK-HiuGaaiNeural", label: "晓佳（粤语女声）" },
-      { id: "zh-TW-HsiaoChenNeural", label: "晓臻（繁中台湾女声）" },
-      { id: "ja-JP-NanamiNeural", label: "七海 Nanami（日语女声）" },
-      { id: "ja-JP-KeitaNeural", label: "圭太 Keita（日语男声）" },
-      { id: "ko-KR-SunHiNeural", label: "善姬 SunHi（韩语女声）" },
-      { id: "fr-FR-DeniseNeural", label: "Denise（法语女声）" },
-      { id: "de-DE-KatjaNeural", label: "Katja（德语女声）" },
-      { id: "es-ES-ElviraNeural", label: "Elvira（西班牙语女声）" },
-      { id: "ru-RU-SvetlanaNeural", label: "Svetlana（俄语女声）" },
-      { id: "it-IT-ElsaNeural", label: "Elsa（意大利语女声）" },
-      { id: "pt-BR-FranciscaNeural", label: "Francisca（葡萄牙语女声）" },
-      { id: "ar-SA-ZariyahNeural", label: "Zariyah（阿拉伯语女声）" },
+      { id: "zh-TW-HsiaoChenNeural", label: "晓臻（台湾女声）" },
+      { id: "en-US-AndrewMultilingualNeural", label: "Andrew（多语 · 英文男声）" },
+      { id: "en-US-AvaMultilingualNeural", label: "Ava（多语 · 英文女声）" },
+      { id: "en-US-AriaNeural", label: "Aria（英文女声）" },
     ],
   },
   doubao: {
+    keyUrl: providerKeys["speech-doubao"],
+    setupUrl: "https://docs.volcengine.com/docs/doubao-voice/console-guidance?lang=zh",
     docsUrl: "https://www.volcengine.com/docs/6561/1257544",
     docsLabel: "豆包 2.0 官方音色列表",
     models: [
@@ -102,21 +96,27 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
       { id: "zh_male_taocheng_uranus_bigtts", label: "小天 2.0（阳光青年）" },
       { id: "zh_male_m191_uranus_bigtts", label: "云舟 2.0（磁性男声）" },
       { id: "zh_male_ruyayichen_uranus_bigtts", label: "儒雅逸辰（温润男声）" },
-      { id: "zh_male_liufei_uranus_bigtts", label: "刘飞（资讯男声）" },
+      { id: "zh_male_liufei_uranus_bigtts", label: "刘飞 2.0（资讯男声）" },
+      { id: "zh_male_shenyeboke_uranus_bigtts", label: "深夜播客 2.0（播客男声）" },
+      { id: "zh_female_cancan_uranus_bigtts", label: "知性灿灿 2.0（知性女声）" },
       { id: "zh_male_sophie_uranus_bigtts", label: "魅力苏菲（多语情感）" },
       { id: "zh_female_peiqi_uranus_bigtts", label: "佩奇猪 2.0（趣味角色）" },
+      { id: "en_male_tim_uranus_bigtts", label: "Tim（英文男声）" },
     ],
   },
   deepseek: {
+    keyUrl: providerKeys["deepseek"],
+    setupUrl: "https://api-docs.deepseek.com/guides/tts/",
     docsUrl: "https://api-docs.deepseek.com/guides/tts",
     docsLabel: "DeepSeek TTS 官方文档",
     voices: [
-      { id: "stella", label: "Stella（温柔自然女声 · 默认）" },
+      { id: "stella", label: "Stella（温柔自然女声）" },
       { id: "tide", label: "Tide（清晰沉稳男声）" },
     ],
   },
   mimo: {
-    docsUrl: "https://platform.xiaomimimo.com/#/docs/api/text-to-speech/openai-api",
+    keyUrl: providerKeys["mimo"],
+    docsUrl: "https://mimo.mi.com/docs/zh-CN/api/audio/tts-post",
     docsLabel: "小米 MiMo 音色文档",
     models: [{ id: "mimo-v2.5-tts", label: "mimo-v2.5-tts" }],
     voices: [
@@ -132,6 +132,8 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
     ],
   },
   qwen: {
+    keyUrl: providerKeys["qwen-cn"],
+    setupUrl: "https://help.aliyun.com/zh/model-studio/get-api-key",
     docsUrl: "https://help.aliyun.com/zh/model-studio/qwen-tts",
     docsLabel: "通义 Qwen-TTS 音色列表",
     models: [
@@ -151,6 +153,8 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
     ],
   },
   openai: {
+    keyUrl: providerKeys["openai"],
+    setupUrl: "https://developers.openai.com/api/docs/guides/text-to-speech/",
     docsUrl: "https://platform.openai.com/docs/guides/text-to-speech#voice-options",
     docsLabel: "OpenAI 音色文档",
     models: [
@@ -161,6 +165,8 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
     voices: OPENAI_VOICES,
   },
   siliconflow: {
+    keyUrl: providerKeys["siliconflow"],
+    setupUrl: "https://docs.siliconflow.cn/docs/userguide/capabilities/text-to-speech",
     docsUrl: "https://docs.siliconflow.cn/cn/userguide/capabilities/text-to-speech",
     docsLabel: "硅基流动音色文档",
     models: [
@@ -179,6 +185,8 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
     ],
   },
   minimax: {
+    keyUrl: providerKeys["minimax-cn"],
+    setupUrl: "https://platform.minimax.cn/docs/guides/quickstart",
     docsUrl: "https://platform.minimaxi.com/document/T2A%20V2",
     docsLabel: "MiniMax 官方音色文档",
     models: [
@@ -200,6 +208,8 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
     ],
   },
   elevenlabs: {
+    keyUrl: "https://elevenlabs.io/app/api/api-keys",
+    setupUrl: "https://elevenlabs.io/docs/eleven-api/guides/cookbooks/text-to-speech",
     docsUrl: "https://elevenlabs.io/app/voice-library",
     docsLabel: "ElevenLabs 音色库",
     models: [
@@ -208,21 +218,33 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
       { id: "eleven_turbo_v2_5", label: "Turbo v2.5" },
     ],
     voices: [
-      { id: "JBFqnCBsd6RMkjVDRZzb", label: "George（沉稳英式男声）" },
-      { id: "EXAVITQu4vr4xnSDxMaL", label: "Sarah（柔和自然女声）" },
-      { id: "IKne3meq5aSn9XLyUdCD", label: "Charlie（自然澳洲男声）" },
-      { id: "21m00Tcm4TlvDq8ikWAM", label: "Rachel（经典叙事女声）" },
+      { id: "6WwXjDDEMyNmFG95zycZ", label: "Eldrin（沉稳英式男声）" },
+      { id: "OZ0L6eISlOejga3XjDFt", label: "Talia（柔和自然女声）" },
+      { id: "jSuBIjxMKhqIfb0wCK1F", label: "Baxter（自然澳洲男声）" },
     ],
+  },
+  neutts: {
+    voices: [{ id: "wei", label: "Wei" }, { id: "mei", label: "Mei" }, { id: "hao", label: "Hao" }],
+  },
+  m5: {
+    get voices() {
+      return [
+        { id: "joe", label: "向阳乔木" },
+        { id: "yun", label: t("m5.yun") },
+        { id: "night", label: t("m5.night") },
+        { id: "yuan", label: t("m5.yuan") },
+        { id: "qing", label: t("m5.qing") },
+      ];
+    },
   },
   local: {
     models: [
+      { id: "pokka", label: "Pokka Mini" },
+      { id: "mili", label: "MiliTTS" },
       { id: "melo", label: "MeloTTS" },
       { id: "kokoro", label: "Kokoro" },
     ],
-    voices: [
-      { id: "zf_001", label: "默认女声（zf_001）" },
-      { id: "zm_001", label: "默认男声（zm_001）" },
-    ],
+    get voices() { return localVoices("pokka"); },
   },
   custom: {
     docsUrl: "https://platform.openai.com/docs/api-reference/audio/createSpeech",
@@ -250,10 +272,58 @@ export function loadSystemVoices(): void {
     .finally(() => loadingSystemVoices.set(false));
 }
 
+export function localVoices(model: string): TtsVoiceOption[] {
+  if (model === "pokka") return [
+    { id: "auto", label: t("offlineVoice.auto") },
+    { id: "zh", label: t("offlineVoice.mandarin") },
+    { id: "en-us-f", label: t("offlineVoice.usF") },
+    { id: "en-us-m", label: t("offlineVoice.usM") },
+    { id: "en-gb-f", label: t("offlineVoice.ukF") },
+  ];
+  if (model === "mili") return [
+    { id: "suqing", label: "苏晴（温润女声）" },
+    { id: "linxi", label: "林溪（清亮女声）" },
+    { id: "luchuan", label: "陆川（沉稳男声）" },
+  ];
+  if (model === "melo") return [{ id: "zh_en", label: "MeloTTS" }];
+  if (model !== "kokoro") return [];
+  return ["zf_001","zf_002","zf_003","zf_004","zm_009","zm_010","zm_011","zm_012"]
+    .map(id => ({ id, label: id }));
+}
+
+export function localVoiceFor(model: string, saved?: string) {
+  const voices = localVoices(model);
+  return voices.find(v => v.id === saved)?.id ?? voices[0]?.id ?? "";
+}
+
+export function localModels() {
+  const models = unifiedSettings()?.localTts?.models ?? [];
+  return models.flatMap(m => {
+    const entry = TTS_VOICE_CATALOG.local.models?.find(item => item.id === m.id);
+    return entry ? [{ ...m, label: entry.label }] : [];
+  });
+}
+
+export function installedModel(saved?: string) {
+  const ready = localModels().filter(m => m.installed);
+  return ready.find(m => m.id === saved)?.id ?? ready[0]?.id ?? "";
+}
+
+export function ttsRecommendation(id: string) {
+  return id === "neutts" ? -1 : id === "deepseek" ? 0 : id === "doubao" ? 1 : 2;
+}
+
+export function ttsVoiceId(engine: string, id: string) {
+  if (engine === "neutts") return id === "mei" || id === "hao" ? id : "wei";
+  return engine === "deepseek" ? (id.trim().toLowerCase() === "tide" ? "tide" : "stella") : id;
+}
+
 export const TTS_ENGINE_LABELS: Record<string, string> = {
   edge: "Edge",
   macos: "Mac 本机",
   system: "系统语音",
+  neutts: "NeuTTS Mini 1",
+  m5: "M5",
   local: "本机模型",
   doubao: "豆包",
   deepseek: "DeepSeek",
@@ -270,59 +340,16 @@ export const TTS_PREVIEW_ZH = "你好，这是细品朗读试听，慢下来，�
 export const TTS_PREVIEW_EN = "Hello, welcome to Sip. Slow down and savor every great idea.";
 
 const ENGLISH_VOICE_IDS = new Set([
-  "JBFqnCBsd6RMkjVDRZzb",
-  "EXAVITQu4vr4xnSDxMaL",
-  "IKne3meq5aSn9XLyUdCD",
-  "21m00Tcm4TlvDq8ikWAM",
+  "6WwXjDDEMyNmFG95zycZ",
+  "OZ0L6eISlOejga3XjDFt",
+  "jSuBIjxMKhqIfb0wCK1F",
 ]);
 
-export interface MediaVoicePreset {
-  id: string;
-  targetLang: string;
-  voice: string;
-  label: string;
-  shortLabel: string;
-}
-
-export const MEDIA_VOICE_PRESETS: MediaVoicePreset[] = [
-  { id: "en-us-f", targetLang: "en", voice: "en-US-AvaMultilingualNeural", label: "英语（美音女声 · Ava）", shortLabel: "英语美音" },
-  { id: "en-us-m", targetLang: "en", voice: "en-US-AndrewMultilingualNeural", label: "英语（美音男声 · Andrew）", shortLabel: "英语男声" },
-  { id: "en-gb-f", targetLang: "en", voice: "en-GB-SoniaNeural", label: "英语（英音女声 · Sonia）", shortLabel: "英语英音" },
-  { id: "en-gb-m", targetLang: "en", voice: "en-GB-RyanNeural", label: "英语（英音男声 · Ryan）", shortLabel: "英音男声" },
-  { id: "zh-cn-f", targetLang: "zh-CN", voice: "zh-CN-XiaoxiaoNeural", label: "中文（普通话女声 · 晓晓）", shortLabel: "中文女声" },
-  { id: "zh-cn-m", targetLang: "zh-CN", voice: "zh-CN-YunxiNeural", label: "中文（普通话男声 · 云希）", shortLabel: "中文男声" },
-  { id: "zh-hk-f", targetLang: "zh-TW", voice: "zh-HK-HiuGaaiNeural", label: "粤语（晓佳女声）", shortLabel: "粤语" },
-  { id: "ja-jp-f", targetLang: "ja", voice: "ja-JP-NanamiNeural", label: "日语（七海 Nanami）", shortLabel: "日语" },
-  { id: "ko-kr-f", targetLang: "ko", voice: "ko-KR-SunHiNeural", label: "韩语（善姬 SunHi）", shortLabel: "韩语" },
-  { id: "fr-fr-f", targetLang: "fr", voice: "fr-FR-DeniseNeural", label: "法语（Denise）", shortLabel: "法语" },
-  { id: "de-de-f", targetLang: "de", voice: "de-DE-KatjaNeural", label: "德语（Katja）", shortLabel: "德语" },
-  { id: "es-es-f", targetLang: "es", voice: "es-ES-ElviraNeural", label: "西班牙语（Elvira）", shortLabel: "西班牙语" },
-  { id: "ru-ru-f", targetLang: "ru", voice: "ru-RU-SvetlanaNeural", label: "俄语（Svetlana）", shortLabel: "俄语" },
-  { id: "it-it-f", targetLang: "it", voice: "it-IT-ElsaNeural", label: "意大利语（Elsa）", shortLabel: "意大利语" },
-  { id: "pt-br-f", targetLang: "pt", voice: "pt-BR-FranciscaNeural", label: "葡萄牙语（Francisca）", shortLabel: "葡萄牙语" },
-  { id: "ar-sa-f", targetLang: "ar", voice: "ar-SA-ZariyahNeural", label: "阿拉伯语（Zariyah）", shortLabel: "阿拉伯语" },
-];
-
-export function defaultEdgeVoiceForLang(langCode: string): string {
-  const low = (langCode || "").trim().toLowerCase();
-  if (low.startsWith("en-gb")) return "en-GB-SoniaNeural";
-  if (low.startsWith("en")) return "en-US-AvaMultilingualNeural";
-  if (low.startsWith("zh-hk") || low === "yue") return "zh-HK-HiuGaaiNeural";
-  if (low.startsWith("zh-tw")) return "zh-TW-HsiaoChenNeural";
-  if (low.startsWith("zh")) return "zh-CN-XiaoxiaoNeural";
-  if (low.startsWith("ja")) return "ja-JP-NanamiNeural";
-  if (low.startsWith("ko")) return "ko-KR-SunHiNeural";
-  if (low.startsWith("fr")) return "fr-FR-DeniseNeural";
-  if (low.startsWith("de")) return "de-DE-KatjaNeural";
-  if (low.startsWith("es")) return "es-ES-ElviraNeural";
-  if (low.startsWith("ru")) return "ru-RU-SvetlanaNeural";
-  if (low.startsWith("it")) return "it-IT-ElsaNeural";
-  if (low.startsWith("pt")) return "pt-BR-FranciscaNeural";
-  if (low.startsWith("ar")) return "ar-SA-ZariyahNeural";
-  return "en-US-AvaMultilingualNeural";
-}
-
 export function ttsPreviewTextForVoice(engine: string, voice: string): string {
+  if (engine === "local" && voice.startsWith("en-")) return "I opened the book and began to read.";
+  if (engine === "local" && voice === "auto") return "打开书，听一段故事。Let’s read together.";
+  if (engine === "neutts") return "在 iPad 上打开 PDF。Please read the first page.";
+  if (engine === "m5") return "傍晚，雨停了。我沿着河边的小路，走进一家旧书店。";
   const v = voice.trim();
   if (
     /^en[-_]/i.test(v) ||
@@ -330,15 +357,6 @@ export function ttsPreviewTextForVoice(engine: string, voice: string): string {
   ) {
     return TTS_PREVIEW_EN;
   }
-  if (/^ja[-_]/i.test(v)) return "こんにちは、Sip の音声プレビューへようこそ。";
-  if (/^ko[-_]/i.test(v)) return "안녕하세요, Sip 다국어 음성 미리듣기입니다.";
-  if (/^fr[-_]/i.test(v)) return "Bonjour, bienvenue sur Sip pour apprendre les langues.";
-  if (/^de[-_]/i.test(v)) return "Hallo, willkommen bei Sip zum Sprachenlernen.";
-  if (/^es[-_]/i.test(v)) return "Hola, bienvenido a Sip para practicar idiomas.";
-  if (/^ru[-_]/i.test(v)) return "Здравствуйте, добро пожаловать в голосовой режим Sip.";
-  if (/^it[-_]/i.test(v)) return "Ciao, benvenuto su Sip per ascoltare in qualsiasi lingua.";
-  if (/^pt[-_]/i.test(v)) return "Olá, bem-vindo ao Sip para ouvir em qualquer idioma.";
-  if (/^ar[-_]/i.test(v)) return "مرحباً بك في Sip للاستماع بأي لغة.";
   return TTS_PREVIEW_ZH;
 }
 
@@ -405,12 +423,22 @@ export function resolveActiveTtsProfile(): TtsProfile {
   // Upgrade legacy mismatched default (system + doubao voice) seamlessly to free Edge Neural TTS
   const isLegacyUnconfiguredDefault =
     savedEngine === "system" && savedVoice === "zh_female_vv_uranus_bigtts";
-  const rawEngine = !savedEngine || isLegacyUnconfiguredDefault ? "edge" : savedEngine;
+  const initial = findTtsPreset("neutts") ? "neutts" : u?.neuttsSupported ? SYSTEM_TTS_ENGINE : "edge";
+  const rawEngine = !savedEngine || isLegacyUnconfiguredDefault ? initial : savedEngine;
+  // 迁移设置后若目标电脑缺少离线模型，只用系统音色。
+  if ((rawEngine === "m5" || rawEngine === "neutts") && !findTtsPreset(rawEngine)) {
+    return { engine: SYSTEM_TTS_ENGINE, protocol: "system", voice: "" };
+  }
   const system = rawEngine === "system" || rawEngine === "macos";
   const engine = system ? SYSTEM_TTS_ENGINE : rawEngine;
   const preset = findTtsPreset(engine);
   const services = (sub.ttsServices as Record<string, Record<string, unknown>> | undefined) ?? {};
   const svc = services[engine] ?? services[rawEngine] ?? {};
+  if (engine === "local") {
+    const model = (typeof svc.model === "string" && svc.model) || preset?.model || "melo";
+    if (installedModel(model) !== model) return { engine: SYSTEM_TTS_ENGINE, protocol: "system", voice: "" };
+    return { engine, protocol: "local", model, voice: localVoiceFor(model, typeof svc.voice === "string" ? svc.voice : savedVoice) };
+  }
   const voice =
     (typeof svc.voice === "string" && svc.voice.trim()) ||
     (!isLegacyUnconfiguredDefault && savedVoice) ||
@@ -418,7 +446,7 @@ export function resolveActiveTtsProfile(): TtsProfile {
     (system ? "" : "zh-CN-YunxiNeural");
   return {
     engine,
-    voice: engine === "system" && /^(?:Tingting|Samantha|.*Neural)$/.test(voice) ? "" : voice,
+    voice: engine === "system" && /^(?:Tingting|Samantha|.*Neural)$/.test(voice) ? "" : ttsVoiceId(engine, voice),
     protocol: system ? "system" : (typeof svc.protocol === "string" && svc.protocol) || preset?.protocol,
     model: (typeof svc.model === "string" && svc.model) || preset?.model,
     baseUrl: (typeof svc.baseUrl === "string" && svc.baseUrl) || preset?.baseUrl,
@@ -437,15 +465,18 @@ export function findTtsPreset(engine: string) {
 }
 
 export function isTtsEngineReady(engine: string): boolean {
-  if (engine === "edge" || engine === "macos" || engine === "system" || engine === "local") {
+  if (engine === "local") return Boolean(installedModel());
+  if (engine === "edge" || engine === "macos" || engine === "system") {
     return true;
   }
   const preset = findTtsPreset(engine);
-  if (!preset) return true;
+  if (!preset) return engine !== "m5" && engine !== "neutts";
   return !preset.needsKey || Boolean(preset.hasKey);
 }
 
 export function getTtsModelOptions(engine: string, currentModel?: string): TtsModelOption[] {
+  if (engine === "neutts" || engine === "m5" || engine === "deepseek") return [];
+  if (engine === "local") return localModels().filter(m => m.installed);
   const base = TTS_VOICE_CATALOG[engine]?.models ? [...(TTS_VOICE_CATALOG[engine]?.models ?? [])] : [];
   const presetModel = findTtsPreset(engine)?.model?.trim();
   if (presetModel && !base.some((m) => m.id === presetModel)) {
@@ -479,6 +510,14 @@ export function formatTtsVoiceLabel(
     const short = (found?.name || voice).replace(/\s*\((Enhanced|Premium|Compact)\)/i, "").trim();
     return `${engLabel} · ${short.slice(0, 14)}`;
   }
+  if (engine === "local") {
+    const model = TTS_VOICE_CATALOG.local.models?.find(m => localVoices(m.id).some(v => v.id === voice));
+    if (model) {
+      const rawLabel = localVoices(model.id).find(v => v.id === voice)?.label ?? "";
+      const short = rawLabel.split("（")[0].split("(")[0].trim();
+      return model.label + (model.id === "melo" || !short ? "" : " · " + short);
+    }
+  }
   const cat = TTS_VOICE_CATALOG[engine];
   const found = cat?.voices.find((v) => v.id === voice);
   if (found) {
@@ -508,7 +547,7 @@ export async function persistTtsProfile(profile: TtsProfile, opts?: { rate?: num
       },
     },
   };
-  if (typeof opts?.rate === "number" && opts.rate >= 0.5 && opts.rate <= 2) {
+  if (typeof opts?.rate === "number" && opts.rate >= 0.5 && opts.rate <= 3) {
     nextSubcast.ttsRate = opts.rate;
   }
   const saved = await sipApi.saveSettings({ subcast: nextSubcast });
@@ -525,4 +564,22 @@ export async function persistRecentTtsChoices(list: TtsRecentChoice[]): Promise<
     },
   });
   unifiedSettings.set(saved);
+}
+
+export const speechHighlight = () => unifiedSettings()?.subcast.sipSpeechHighlight !== false;
+export const speechSide = (zhFirst: boolean) => {
+  const side = unifiedSettings()?.subcast.sipSpeechSide;
+  return side === "zh" || side === "orig" ? side : zhFirst ? "zh" : "orig";
+};
+export async function saveSpeechOption(patch: {sipSpeechHighlight?:boolean; sipSpeechSide?:"orig"|"zh"}) {
+  const u = unifiedSettings();
+  if (!u) return;
+  const next = { ...u, subcast: { ...u.subcast, ...patch } };
+  unifiedSettings.set(next);
+  try {
+    await sipApi.saveSettings({ subcast: next.subcast });
+  } catch (err) {
+    if (unifiedSettings() === next) unifiedSettings.set(u);
+    throw err;
+  }
 }

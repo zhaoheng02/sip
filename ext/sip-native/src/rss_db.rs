@@ -1,7 +1,7 @@
 /**
  * [INPUT]: wechat_mp 统一公众号链接。rss_fts 升级并维护全文索引键。rss_unsubscribe 在单个事务内移除订阅和普通缓存。depends on rusqlite::{Connection, params}, crate::discovery::lookup_bestblogs_wechat_for_legacy_t5t6, serde, serde_json, chrono
- * [OUTPUT]: 改色按独立时间戳同步，保留批注和线型。支持轻量两级分组（`feed_folder_parents`、严格封顶两层、`create_feed_folder_with_parent`/`set_feed_folder_parent`/`folder_and_descendants`、同级上移下移、重命名级联与删除自动提升子分组，以及父分组文章聚合查询）。批量映射文章标题和来源。同毫秒反馈按行号倒排。迁移合并公众号重复文章和阅读记录。摘要刷新保留全文。音频随听字幕单独保存，旧设置默认开启。简报独立按文章 ID 查询与写入。混合文字中的英文字母忽略大小写。检索字面量并转义通配符。重复同步内容相同时只更新抓取时间。最新列表按末行 ID 续读。先筛选有效划线再分页。单源统计仅读取该源。批量已读区分文章 ID 和订阅源 ID。目录检查与名称查询跳过未读聚合。已退订源的保留文章不再混入订阅流。提供 `list_articles_paged` 偏移分页、记忆闪电多池召回（`AmbientArticleCandidate`/`recall_ambient_article_candidates`，含剪藏/收藏/剔除批量已读后的真实已读/库内延伸）与持久缓存/忽略表（`ambient_recall_cache`/`ambient_dismissed`）、旧 `rss.t5t6.com` 微信公众号订阅自动迁移至 BestBlogs 源及 `FTS5 trigram + 零分配 INSTR/LIKE 正文与作者融合召回`（覆盖 1–2 字中文短词、英文缩写与中英混合检索）。支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
- * [POS]: 单篇详情只读补齐旧网页视频。全文回填核对原文链接（含浏览器扩展按链接回填 `backfill_article_fulltext_by_link`）。仅为订阅补齐缺失的视频和封面。文章入库与 rss_bookmarks 共用事务。收藏按保存时间续页。订阅流隐藏未订阅的预览。正式订阅同时接管预览的来源编号与类型。为网页划线提供有效网址索引。提供本地订阅、文章、已读、标注与偏好存储。
+ * [OUTPUT]: 逐本读取全部有效划线。按单集编号补齐精选播客缺失的音频。改色按独立时间戳同步，保留批注和线型。支持轻量两级分组（`feed_folder_parents`、严格封顶两层、`create_feed_folder_with_parent`/`set_feed_folder_parent`/`folder_and_descendants`、同级上移下移、重命名级联与删除自动提升子分组，以及父分组文章聚合查询）。批量映射文章标题和来源。同毫秒反馈按行号倒排。迁移合并公众号重复文章和阅读记录。摘要刷新保留全文（`fulltext_at`）。备份、统计和同步使用不限量查询（`list_all_highlights`）。音频随听字幕单独保存，旧设置默认开启。简报独立按文章 ID 查询与写入。混合文字中的英文字母忽略大小写。检索字面量并转义通配符。重复同步内容相同时只更新抓取时间。最新列表按末行 ID 续读。先筛选有效划线再分页。单源统计仅读取该源。批量已读区分文章 ID 和订阅源 ID。目录检查与名称查询跳过未读聚合。已退订源的保留文章不再混入订阅流。提供 `list_articles_paged` 偏移分页、记忆闪电多池召回（`AmbientArticleCandidate`/`recall_ambient_article_candidates`，含剪藏/收藏/剔除批量已读后的真实已读/库内延伸）与持久缓存/忽略表（`ambient_recall_cache`/`ambient_dismissed`）、旧 `rss.t5t6.com` 微信公众号订阅自动迁移至 BestBlogs 源及 `FTS5 trigram + 零分配 INSTR/LIKE 正文与作者融合召回`（覆盖 1–2 字中文短词、英文缩写与中英混合检索）。支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
+ * [POS]: `feed_http_cache` 保存订阅的校验信息，退订时清除。单篇详情只读补齐旧网页视频。全文回填核对原文链接（含浏览器扩展按链接回填 `backfill_article_fulltext_by_link`）。仅为订阅补齐缺失的视频和封面。文章入库与 rss_bookmarks 共用事务。收藏按保存时间续页。订阅流隐藏未订阅的预览。正式订阅同时接管预览的来源编号与类型。为网页划线提供有效网址索引。提供本地订阅、文章、已读、标注与偏好存储。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use anyhow::Result;
@@ -104,6 +104,15 @@ impl Default for PersonalFeed {
     }
 }
 
+/// 订阅源上次成功入库时的 HTTP 校验信息。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FeedHttpCache {
+    pub etag: String,
+    pub last_modified: String,
+    pub body_hash: String,
+    pub item_count: i64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RssArticle {
@@ -195,6 +204,8 @@ pub struct HighlightItem {
     pub external_id: String,
     #[serde(default)]
     pub color_updated_at: i64,
+    #[serde(default)]
+    pub range_updated_at: i64,
 }
 
 fn default_true() -> bool { true }
@@ -304,6 +315,8 @@ pub struct SipSettings {
     // Customizable Sidebar Sections
     #[serde(default = "default_true")]
     pub show_discover: bool,
+    #[serde(default)]
+    pub show_history: bool,
     #[serde(default = "default_true")]
     pub show_for_you: bool,
     #[serde(default = "default_true")]
@@ -393,6 +406,10 @@ pub struct SipSettings {
     pub bilingual_style: String,
     #[serde(default = "default_bilingual_translate_style")]
     pub bilingual_translate_style: String,
+    #[serde(default = "default_auto")]
+    pub translation_target_lang: String,
+    #[serde(default)]
+    pub resolved_ui_language: String,
     #[serde(default = "default_english_level")]
     pub english_level: String,
     #[serde(default = "default_true")]
@@ -477,6 +494,8 @@ pub struct SipSettings {
     pub global_shortcuts: std::collections::BTreeMap<String, GlobalShortcutConfig>,
     #[serde(default)]
     pub reading_focus_shortcut: Option<String>,
+    #[serde(default)]
+    pub app_shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 fn default_global_clip_shortcut() -> String {
@@ -507,6 +526,7 @@ impl Default for SipSettings {
             max_width: default_max_width(),
             show_images: true,
             show_discover: true,
+            show_history: false,
             show_for_you: true,
             show_assistant: true,
             show_walk: true,
@@ -549,6 +569,8 @@ impl Default for SipSettings {
             bilingual_order: default_bilingual_order(),
             bilingual_style: default_bilingual_style(),
             bilingual_translate_style: default_bilingual_translate_style(),
+            translation_target_lang: default_auto(),
+            resolved_ui_language: String::new(),
             english_level: default_english_level(),
             auto_fetch_subtitles: true,
             poster_auto_save: false,
@@ -591,6 +613,7 @@ impl Default for SipSettings {
             global_shortcuts_enabled: true,
             global_shortcuts: std::collections::BTreeMap::new(),
             reading_focus_shortcut: None,
+            app_shortcuts: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -873,6 +896,18 @@ impl RssDb {
                 deleted_at INTEGER NOT NULL,
                 PRIMARY KEY (scope, item_id)
             );
+            CREATE TABLE IF NOT EXISTS feed_http_cache (
+                feed_id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                revision TEXT NOT NULL,
+                etag TEXT NOT NULL DEFAULT '',
+                last_modified TEXT NOT NULL DEFAULT '',
+                body_hash TEXT NOT NULL DEFAULT '',
+                item_count INTEGER NOT NULL DEFAULT 0
+            );
+            -- 退订会清理文章。重新订阅时必须完整拉取。
+            CREATE TRIGGER IF NOT EXISTS trg_feed_http_cache_ad AFTER DELETE ON personal_feeds
+            BEGIN DELETE FROM feed_http_cache WHERE feed_id = OLD.id; END;
             CREATE TABLE IF NOT EXISTS ambient_recall_cache (
                 article_id TEXT PRIMARY KEY,
                 hydrated INTEGER NOT NULL DEFAULT 0,
@@ -901,10 +936,13 @@ impl RssDb {
             "ALTER TABLE personal_feeds ADD COLUMN avatar_url TEXT",
             "ALTER TABLE personal_feeds ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE articles ADD COLUMN social_meta_json TEXT",
+            // 正文由原网页提取的时间。0 表示正文来自订阅源。
+            "ALTER TABLE articles ADD COLUMN fulltext_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE highlights ADD COLUMN position_order REAL NOT NULL DEFAULT 0",
             "ALTER TABLE highlights ADD COLUMN external_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE highlights ADD COLUMN deleted_at INTEGER",
             "ALTER TABLE highlights ADD COLUMN color_updated_at INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE highlights ADD COLUMN range_updated_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE qiaomu_sources ADD COLUMN custom_name TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE qiaomu_sources ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE qiaomu_sources ADD COLUMN subscribed INTEGER NOT NULL DEFAULT 1",
@@ -925,9 +963,19 @@ impl RssDb {
             [],
         );
         let _ = conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_articles_origin_source_ts ON articles(origin, source_id, published_ts DESC)",
+            // 末列带上编号，未读统计只读索引，不再逐行读取文章。
+            "CREATE INDEX IF NOT EXISTS idx_articles_origin_source_ts_id ON articles(origin, source_id, published_ts DESC, id)",
             [],
         );
+        let _ = conn.execute("DROP INDEX IF EXISTS idx_articles_origin_source_ts", []);
+        // 打开文章时要从已读历史里召回相关内容。缺少这些索引会逐篇扫描整张表。
+        for ddl in [
+            "CREATE INDEX IF NOT EXISTS idx_read_state_at ON read_state(read_at)",
+            "CREATE INDEX IF NOT EXISTS idx_behavior_item ON behavior_events(item_id, event_type)",
+            "CREATE INDEX IF NOT EXISTS idx_study_pulse_item ON study_pulse(item_id, seconds)",
+        ] {
+            let _ = conn.execute(ddl, []);
+        }
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_highlights_active_kind_source ON highlights(source_kind, source_id) WHERE deleted_at IS NULL",
             [],
@@ -941,6 +989,7 @@ impl RssDb {
         );
         let mut db = Self { conn };
         crate::rss_fts::install(&db.conn)?;
+        crate::x_bookmarks::ensure_x_tables_conn(&db.conn)?;
         let _ = db.migrate_clean_highlight_colors();
         let _ = db.migrate_qiaomu_wechat_opt_in();
         let _ = db.migrate_legacy_t5t6_wechat_feeds();
@@ -1472,6 +1521,10 @@ impl RssDb {
         &self.conn
     }
 
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub fn get_sip_settings(&self) -> SipSettings {
         let raw: Option<String> = self
             .conn
@@ -1780,11 +1833,12 @@ impl RssDb {
             if feed.id.trim().is_empty() || feed.url.trim().is_empty() {
                 continue;
             }
-            let kind = if feed.feed_kind.trim().is_empty() {
-                "rss"
-            } else {
-                feed.feed_kind.as_str()
-            };
+            let kind = sip_sync_core::normalize_desktop_feed_kind(
+                &feed.id,
+                &feed.feed_kind,
+                &feed.platform,
+                &feed.url,
+            );
             let created_at = if feed.created_at > 0 { feed.created_at } else { now };
             tx.execute(
                 "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error, feed_kind, platform, handle, avatar_url, created_at)
@@ -1793,7 +1847,12 @@ impl RssDb {
                    title = excluded.title,
                    group_name = excluded.group_name,
                    site_url = COALESCE(excluded.site_url, personal_feeds.site_url),
-                   feed_kind = CASE WHEN excluded.feed_kind != '' THEN excluded.feed_kind ELSE personal_feeds.feed_kind END,
+                   feed_kind = CASE
+                     WHEN personal_feeds.feed_kind = 'social' OR excluded.feed_kind = 'social' THEN 'social'
+                     WHEN excluded.feed_kind IN ('rss', 'social') THEN excluded.feed_kind
+                     WHEN personal_feeds.feed_kind != '' THEN personal_feeds.feed_kind
+                     ELSE 'rss'
+                   END,
                    platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE personal_feeds.platform END,
                    handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE personal_feeds.handle END,
                    avatar_url = COALESCE(excluded.avatar_url, personal_feeds.avatar_url),
@@ -1838,7 +1897,12 @@ impl RssDb {
     }
 
     pub fn upsert_personal_feed(&self, feed: &PersonalFeed) -> Result<()> {
-        let kind = if feed.feed_kind.trim().is_empty() { "rss" } else { feed.feed_kind.as_str() };
+        let kind = sip_sync_core::normalize_desktop_feed_kind(
+            &feed.id,
+            &feed.feed_kind,
+            &feed.platform,
+            &feed.url,
+        );
         let created_at = if feed.created_at > 0 {
             feed.created_at
         } else {
@@ -1853,7 +1917,12 @@ impl RssDb {
                site_url = COALESCE(excluded.site_url, personal_feeds.site_url),
                updated_at = excluded.updated_at,
                last_error = excluded.last_error,
-               feed_kind = CASE WHEN excluded.feed_kind != '' THEN excluded.feed_kind ELSE personal_feeds.feed_kind END,
+               feed_kind = CASE
+                 WHEN personal_feeds.feed_kind = 'social' OR excluded.feed_kind = 'social' THEN 'social'
+                 WHEN excluded.feed_kind IN ('rss', 'social') THEN excluded.feed_kind
+                 WHEN personal_feeds.feed_kind != '' THEN personal_feeds.feed_kind
+                 ELSE 'rss'
+               END,
                platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE personal_feeds.platform END,
                handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE personal_feeds.handle END,
                avatar_url = COALESCE(excluded.avatar_url, personal_feeds.avatar_url),
@@ -2332,6 +2401,8 @@ impl RssDb {
             let _ = self.create_feed_folder(g);
         }
         self.set_kv("media_show_groups", &serde_json::to_string(&map)?)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let _ = self.set_kv("subscriptions_org_updated_at", &now.to_string());
         Ok(map)
     }
 
@@ -2354,7 +2425,37 @@ impl RssDb {
             map.insert(show_id.to_string(), clean.to_string());
         }
         self.set_kv("media_show_names", &serde_json::to_string(&map)?)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let _ = self.set_kv("subscriptions_org_updated_at", &now.to_string());
         Ok(map)
+    }
+
+    /// 只返回地址与解析版本均未变化的校验信息。
+    pub(crate) fn feed_http_cache(&self, feed_id: &str, url: &str, revision: &str) -> Result<Option<FeedHttpCache>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT etag, last_modified, body_hash, item_count FROM feed_http_cache
+                 WHERE feed_id = ?1 AND url = ?2 AND revision = ?3",
+            )?
+            .query_row(params![feed_id, url, revision], |r| {
+                Ok(FeedHttpCache {
+                    etag: r.get(0)?,
+                    last_modified: r.get(1)?,
+                    body_hash: r.get(2)?,
+                    item_count: r.get(3)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub(crate) fn save_feed_http_cache(&self, feed_id: &str, url: &str, revision: &str, c: &FeedHttpCache) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO feed_http_cache(feed_id, url, revision, etag, last_modified, body_hash, item_count)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![feed_id, url, revision, c.etag, c.last_modified, c.body_hash, c.item_count],
+        )?;
+        Ok(())
     }
 
     pub fn set_personal_feed_error(&self, id: &str, err: Option<&str>) -> Result<()> {
@@ -2446,7 +2547,9 @@ impl RssDb {
             let mut touch = tx.prepare_cached(
                 "UPDATE articles SET fetched_at=?18 WHERE id=?1 AND
                  (source_id,source_name,origin,title,title_zh,summary,link,image,
-                  audio_url,video_url,published,published_ts,content_html,
+                  audio_url,video_url,published,published_ts,
+                  CASE WHEN fulltext_at > 0 AND length(COALESCE(content_html, '')) >= length(COALESCE(?14, ''))
+                       THEN ?14 ELSE content_html END,
                   rewrite_title,rewrite_body,translation_md,social_meta_json)
                  IS (?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?19)",
             )?;
@@ -2517,7 +2620,7 @@ impl RssDb {
                       AND COALESCE(excluded.content_html, '') NOT LIKE '%x-article-body%'
                       AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
                      THEN articles.content_html
-                     WHEN (articles.id LIKE 'art:%' OR articles.link LIKE '%mp.weixin.qq.com%')
+                     WHEN (articles.fulltext_at > 0 OR articles.id LIKE 'art:%' OR articles.link LIKE '%mp.weixin.qq.com%')
                       AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
                      THEN articles.content_html
                      ELSE COALESCE(excluded.content_html, articles.content_html)
@@ -2588,10 +2691,11 @@ impl RssDb {
         self.conn.execute(
             "UPDATE articles SET
                content_html = COALESCE(?3, content_html),
+               fulltext_at = CASE WHEN ?3 IS NULL THEN fulltext_at ELSE ?6 END,
                video_url = CASE WHEN trim(COALESCE(video_url, '')) = '' THEN ?4 ELSE video_url END,
                image = CASE WHEN trim(COALESCE(image, '')) = '' THEN ?5 ELSE image END
              WHERE id = ?1 AND link = ?2 AND origin IN ('personal', 'newsletter_pool', 'qiaomu')",
-            params![id, link, article.fulltext_body(), article.video_url, article.lead_image],
+            params![id, link, article.fulltext_body(), article.video_url, article.lead_image, chrono::Utc::now().timestamp_millis()],
         )?;
         Ok(())
     }
@@ -2607,14 +2711,24 @@ impl RssDb {
         let updated = self.conn.execute(
             "UPDATE articles SET
                content_html = ?3,
+               fulltext_at = ?6,
                video_url = CASE WHEN trim(COALESCE(video_url, '')) = '' THEN ?4 ELSE video_url END,
                image = CASE WHEN trim(COALESCE(image, '')) = '' THEN ?5 ELSE image END
              WHERE (link = ?1 OR link = ?2)
                AND origin IN ('personal', 'newsletter_pool', 'qiaomu')
                AND length(COALESCE(content_html, '')) < length(?3)",
-            params![canonical_link, raw_link, content_html, video_url, lead_image],
+            params![canonical_link, raw_link, content_html, video_url, lead_image, chrono::Utc::now().timestamp_millis()],
         )?;
         Ok(updated)
+    }
+
+    pub(crate) fn backfill_qiaomu_audio(&self, id: &str, url: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE articles SET audio_url = ?2
+             WHERE id = ?1 AND origin = 'qiaomu' AND trim(COALESCE(audio_url, '')) = ''",
+            params![id, url],
+        )?;
+        Ok(())
     }
 
     pub fn update_article_versions(
@@ -2697,6 +2811,7 @@ impl RssDb {
         // 收藏夹按保存时间排序。订阅内的“仅看收藏”保留原频道顺序。
         let saved_order = only_bookmarked
             && [origin, source_id, divider, group_name].into_iter().all(|v| v.is_none_or(str::is_empty));
+        let x_bookmark_order = !saved_order && origin == Some(crate::x_bookmarks::X_ORIGIN);
         let mut parsed = query
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -2728,9 +2843,12 @@ impl RssDb {
         if !only_bookmarked {
             sql.push_str("LEFT ");
         }
+        sql.push_str("JOIN bookmarks bm ON bm.article_id = a.id");
+        if x_bookmark_order {
+            sql.push_str(" LEFT JOIN x_bookmarks_meta xm ON xm.article_id = a.id");
+        }
         sql.push_str(
-            "JOIN bookmarks bm ON bm.article_id = a.id
-             LEFT JOIN qiaomu_sources qs ON qs.id = a.source_id
+            " LEFT JOIN qiaomu_sources qs ON qs.id = a.source_id
              LEFT JOIN personal_feeds pf ON pf.id = a.source_id
              LEFT JOIN obsidian_sources os ON os.id = a.source_id
              LEFT JOIN read_state rs ON rs.article_id = a.id
@@ -2746,6 +2864,23 @@ impl RssDb {
             )?.query_row([id], |r| Ok([r.get::<_, i64>(0)?, r.get(1)?])).optional()?;
             if let Some(keys) = cursor {
                 sql.push_str(" AND (bm.saved_at, bm.rowid) < (CAST(? AS INTEGER), CAST(? AS INTEGER))");
+                bind.extend(keys.map(|key| key.to_string()));
+                safe_offset = 0;
+            }
+        } else if let Some(id) = cursor_id.filter(|_| x_bookmark_order) {
+            let cursor = self.conn.prepare_cached(
+                "SELECT COALESCE(xm.bookmarked_at, a.published_ts), a.fetched_at, a.rowid
+                 FROM articles a
+                 LEFT JOIN x_bookmarks_meta xm ON xm.article_id = a.id
+                 WHERE a.id = ?"
+            )?.query_row([id], |r| {
+                Ok([r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?])
+            }).optional()?;
+            if let Some(keys) = cursor {
+                sql.push_str(
+                    " AND (COALESCE(xm.bookmarked_at, a.published_ts), a.fetched_at, -a.rowid) <
+                      (CAST(? AS INTEGER), CAST(? AS INTEGER), -CAST(? AS INTEGER))",
+                );
                 bind.extend(keys.map(|key| key.to_string()));
                 safe_offset = 0;
             }
@@ -2841,6 +2976,8 @@ impl RssDb {
         // 复合条件逐条匹配，收满本页即停。固定候选上限会截断稀疏结果。
         sql.push_str(if saved_order {
             " ORDER BY bm.saved_at DESC, bm.rowid DESC"
+        } else if x_bookmark_order {
+            " ORDER BY COALESCE(xm.bookmarked_at, a.published_ts) DESC, a.fetched_at DESC, a.rowid ASC"
         } else {
             " ORDER BY a.published_ts DESC, a.fetched_at DESC, a.rowid ASC"
         });
@@ -3276,8 +3413,8 @@ impl RssDb {
             "INSERT OR REPLACE INTO highlights(
                 id, source_kind, source_id, source_title, source_author, source_url,
                 quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
-                color, tags_json, anchor_json, position_order, external_id, deleted_at, color_updated_at
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?18)",
+                color, tags_json, anchor_json, position_order, external_id, deleted_at, color_updated_at, range_updated_at
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?18,?19)",
             params![
                 h.id,
                 h.source_kind,
@@ -3296,17 +3433,63 @@ impl RssDb {
                 anchor_json,
                 h.position_order,
                 h.external_id,
-                h.color_updated_at
+                h.color_updated_at,
+                h.range_updated_at
             ],
         )?;
         let _ = self.clear_sync_tombstone("highlight", &h.id);
         Ok(())
     }
 
+    /// 供界面列表和检索使用，最多返回 500 条。导出、同步、去重和统计须用 `list_all_highlights`。
     pub fn list_highlights(
         &self,
         kind: Option<&str>,
         query: Option<&str>,
+    ) -> Result<Vec<HighlightItem>> {
+        self.query_highlights(kind, query, Some(500))
+    }
+
+    /// 返回全部有效划线，不设条数上限。
+    pub fn list_all_highlights(&self, kind: Option<&str>) -> Result<Vec<HighlightItem>> {
+        self.query_highlights(kind, None, None)
+    }
+
+    /// 单本书的全部划线，新的在前。与同步合并结果的顺序一致，避免签名反复变化。
+    pub fn list_book_highlights(&self, book_id: &str) -> Result<Vec<HighlightItem>> {
+        let mut items = self.list_highlights_for_source(book_id)?;
+        items.retain(|h| h.source_kind == "book");
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.id.cmp(&b.id)));
+        Ok(items)
+    }
+
+    pub fn count_articles(&self) -> Result<usize> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get::<_, i64>(0))? as usize)
+    }
+
+    /// 全库文章编号，新的在前。导出时逐篇读取正文，避免一次载入全部内容。
+    pub fn list_all_article_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM articles ORDER BY published_ts DESC, fetched_at DESC, rowid ASC",
+        )?;
+        let ids = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// 全库文章的链接与编号，供导入去重。
+    pub fn list_all_article_links(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT link, id FROM articles WHERE link != ''")?;
+        let links = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(links)
+    }
+
+    fn query_highlights(
+        &self,
+        kind: Option<&str>,
+        query: Option<&str>,
+        cap: Option<usize>,
     ) -> Result<Vec<HighlightItem>> {
         let parsed = query
             .map(str::trim)
@@ -3318,7 +3501,7 @@ impl RssDb {
                     quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
                     COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
                     COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, ''),
-                    COALESCE(color_updated_at, 0)
+                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0)
              FROM highlights WHERE deleted_at IS NULL",
         );
         let mut bind: Vec<String> = Vec::new();
@@ -3342,7 +3525,11 @@ impl RssDb {
                 }
             }
         }
-        sql.push_str(" ORDER BY created_at DESC LIMIT 500");
+        sql.push_str(" ORDER BY created_at DESC");
+        // 复合条件在下方逐条匹配，收满才停。先截断会漏掉较早的结果。
+        if let Some(cap) = cap.filter(|_| !use_dsl) {
+            sql.push_str(&format!(" LIMIT {cap}"));
+        }
         let mut stmt = self.conn.prepare(&sql)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             bind.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
@@ -3368,6 +3555,7 @@ impl RssDb {
                 position_order: r.get(15)?,
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
+                range_updated_at: r.get(18)?,
             })
         })?;
         let mut items: Vec<HighlightItem> = Vec::new();
@@ -3378,6 +3566,9 @@ impl RssDb {
                 }
             }
             items.push(h);
+            if cap.is_some_and(|cap| items.len() >= cap) {
+                break;
+            }
         }
         Ok(items)
     }
@@ -3420,7 +3611,7 @@ impl RssDb {
                     .collect()
             })
             .unwrap_or_default();
-        let rows = stmt.query_map(params![limit.clamp(1, 500)], |r| {
+        let rows = stmt.query_map(params![limit.max(1)], |r| {
             let article_id: String = r.get(0)?;
             let doc_note: String = r.get(1)?;
             let labels_raw: String = r.get(2)?;
@@ -3462,6 +3653,7 @@ impl RssDb {
                 position_order: 0.0,
                 external_id: String::new(),
                 color_updated_at: 0,
+        range_updated_at: 0,
             })
         })?;
         let mut items = Vec::new();
@@ -3509,7 +3701,7 @@ impl RssDb {
                     quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
                     COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
                     COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, ''),
-                    COALESCE(color_updated_at, 0)
+                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0)
              FROM highlights WHERE deleted_at IS NULL
              ORDER BY created_at DESC LIMIT ?1",
         )?;
@@ -3535,6 +3727,7 @@ impl RssDb {
                 position_order: r.get(15)?,
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
+                range_updated_at: r.get(18)?,
             })
         })?;
         Ok(rows.flatten().collect())
@@ -3575,7 +3768,7 @@ impl RssDb {
                     quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
                     COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
                     COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, ''),
-                    COALESCE(color_updated_at, 0)
+                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0)
              FROM highlights
              WHERE deleted_at IS NULL AND (",
         );
@@ -3617,6 +3810,7 @@ impl RssDb {
                 position_order: r.get(15)?,
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
+                range_updated_at: r.get(18)?,
             })
         })?;
         Ok(rows.flatten().collect())
@@ -3647,7 +3841,7 @@ impl RssDb {
                     h.quote_orig, h.quote_zh, h.note, h.time_label, h.timestamp_sec, h.created_at,
                     COALESCE(h.color, 'amber'), COALESCE(h.tags_json, '[]'),
                     COALESCE(h.anchor_json, '{}'), COALESCE(h.position_order, 0), COALESCE(h.external_id, ''),
-                    COALESCE(h.color_updated_at, 0)
+                    COALESCE(h.color_updated_at, 0), COALESCE(h.range_updated_at, 0)
              FROM highlights h
              JOIN highlights_fts f ON f.highlight_id = h.id
              WHERE highlights_fts MATCH ?1 AND h.deleted_at IS NULL
@@ -3676,6 +3870,7 @@ impl RssDb {
                 position_order: r.get(15)?,
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
+                range_updated_at: r.get(18)?,
             })
         })?;
         Ok(rows.flatten().collect())
@@ -4006,10 +4201,11 @@ impl RssDb {
         );
 
         // 3. L2 Genuinely read articles (exclude bulk mark_all_read noise)
+        // 批量标为已读会留下大量相同时间，数到 4 条即可判断。
         const GENUINE_READ_WHERE: &str = "rs.article_id IS NOT NULL AND (
             EXISTS (SELECT 1 FROM study_pulse sp WHERE sp.item_id = a.id AND sp.seconds >= 12.0)
             OR EXISTS (SELECT 1 FROM behavior_events be WHERE be.item_id = a.id AND be.event_type IN ('read', 'dwell', 'open', 'bookmark', 'highlight'))
-            OR (SELECT COUNT(*) FROM read_state rs2 WHERE rs2.read_at = rs.read_at) <= 3
+            OR (SELECT COUNT(*) FROM (SELECT 1 FROM read_state rs2 WHERE rs2.read_at = rs.read_at LIMIT 4)) <= 3
         )";
         recall_pool(
             "",
@@ -4050,7 +4246,7 @@ impl RssDb {
                         quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
                         COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
                         COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, ''),
-                        COALESCE(color_updated_at, 0)
+                        COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0)
                  FROM highlights WHERE id = ?1 AND deleted_at IS NULL",
             )?
             .query_row(
@@ -4077,6 +4273,7 @@ impl RssDb {
                         position_order: r.get(15)?,
                         external_id: r.get(16)?,
                         color_updated_at: r.get(17)?,
+                range_updated_at: r.get(18)?,
                     })
                 },
             )
@@ -4103,10 +4300,33 @@ impl RssDb {
     }
 
     pub fn update_highlight_color(&self, id: &str, color: &str) -> Result<String> {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Some((base_raw, style_raw)) = color.split_once(':') {
+            let base = parse_strict_highlight_color(base_raw).ok_or_else(|| {
+                anyhow::anyhow!("无效的划线颜色: {color}（支持 amber/rose/violet/sky/emerald）")
+            })?;
+            let stored = match style_raw.trim().to_ascii_lowercase().as_str() {
+                "marker" => base.to_string(),
+                "underline" => format!("{base}:underline"),
+                "wavy" => format!("{base}:wavy"),
+                _ => anyhow::bail!("无效的划线样式: {color}（支持 marker/underline/wavy）"),
+            };
+            return self
+                .conn
+                .query_row(
+                    "UPDATE highlights
+                     SET color = ?2,
+                         color_updated_at = MAX(COALESCE(color_updated_at, 0) + 1, ?3)
+                     WHERE id = ?1 AND deleted_at IS NULL RETURNING color",
+                    params![id, stored, now],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| anyhow::anyhow!("未找到划线: {id}"));
+        }
         let norm_color = parse_strict_highlight_color(color).ok_or_else(|| {
             anyhow::anyhow!("无效的划线颜色: {color}（支持 amber/rose/violet/sky/emerald）")
         })?;
-        let now = chrono::Utc::now().timestamp_millis();
         // 改色保留原划线的直线或波浪线。单条语句返回实际保存值。
         self.conn.query_row(
             "UPDATE highlights
@@ -4119,6 +4339,49 @@ impl RssDb {
             params![id, norm_color, now],
             |row| row.get(0),
         ).optional()?.ok_or_else(|| anyhow::anyhow!("未找到划线: {id}"))
+    }
+
+    pub fn update_highlight_range(
+        &self,
+        id: &str,
+        quote_orig: &str,
+        quote_zh: Option<&str>,
+        anchor_json: Option<&str>,
+        position_order: Option<f64>,
+        source_url: Option<&str>,
+    ) -> Result<HighlightItem> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let clean_orig = quote_orig.trim();
+        anyhow::ensure!(!clean_orig.is_empty(), "划线原文不能为空");
+        let existing = self
+            .get_highlight(id)?
+            .ok_or_else(|| anyhow::anyhow!("未找到划线: {id}"))?;
+        let next_zh = quote_zh.map(str::trim).unwrap_or(&existing.quote_zh);
+        let next_anchor = anchor_json
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(if existing.anchor_json.is_empty() {
+                "{}"
+            } else {
+                &existing.anchor_json
+            });
+        let next_pos = position_order.unwrap_or(existing.position_order);
+        let next_url = source_url
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&existing.source_url);
+        let updated = self.conn.execute(
+            "UPDATE highlights
+             SET quote_orig = ?2,
+                 quote_zh = ?3,
+                 anchor_json = ?4,
+                 position_order = ?5,
+                 source_url = ?6,
+                 range_updated_at = MAX(COALESCE(range_updated_at, 0) + 1, ?7)
+             WHERE id = ?1 AND deleted_at IS NULL",
+            params![id, clean_orig, next_zh, next_anchor, next_pos, next_url, now],
+        )?;
+        anyhow::ensure!(updated > 0, "未找到划线: {id}");
+        self.get_highlight(id)?
+            .ok_or_else(|| anyhow::anyhow!("未找到划线: {id}"))
     }
 
     pub fn delete_highlight(&self, id: &str) -> Result<()> {
@@ -4530,11 +4793,12 @@ impl RssDb {
     }
 
     pub fn upsert_personal_feed_raw(&self, f: &PersonalFeed) -> Result<()> {
-        let kind = if f.feed_kind.trim().is_empty() {
-            "rss"
-        } else {
-            f.feed_kind.as_str()
-        };
+        let kind = sip_sync_core::normalize_desktop_feed_kind(
+            &f.id,
+            &f.feed_kind,
+            &f.platform,
+            &f.url,
+        );
         self.conn.execute(
             "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error, feed_kind, platform, handle, avatar_url, created_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11)
@@ -4543,7 +4807,12 @@ impl RssDb {
                group_name = excluded.group_name,
                site_url = COALESCE(excluded.site_url, personal_feeds.site_url),
                updated_at = MAX(personal_feeds.updated_at, excluded.updated_at),
-               feed_kind = CASE WHEN excluded.feed_kind != '' THEN excluded.feed_kind ELSE personal_feeds.feed_kind END,
+               feed_kind = CASE
+                 WHEN personal_feeds.feed_kind = 'social' OR excluded.feed_kind = 'social' THEN 'social'
+                 WHEN excluded.feed_kind IN ('rss', 'social') THEN excluded.feed_kind
+                 WHEN personal_feeds.feed_kind != '' THEN personal_feeds.feed_kind
+                 ELSE 'rss'
+               END,
                platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE personal_feeds.platform END,
                handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE personal_feeds.handle END,
                avatar_url = COALESCE(excluded.avatar_url, personal_feeds.avatar_url),
@@ -4565,6 +4834,182 @@ impl RssDb {
         Ok(())
     }
 
+    /// Idempotent self-heal for databases polluted by older mobile `sip-sync-v2` echoes:
+    /// 1) removes `rss:*` / media-typed mirror rows from `personal_feeds` (without writing
+    ///    sync tombstones and while preserving any bookmarked/highlighted/annotated articles),
+    /// 2) restores downgraded `social:*` feeds back to `feed_kind = 'social'` and clears errors,
+    /// 3) normalizes stray `feed_kind = 'article'` back to `'rss'`.
+    pub fn repair_sync_polluted_feeds(
+        &self,
+        media_show_urls: &std::collections::HashSet<String>,
+    ) -> Result<(usize, usize)> {
+        let media_keys: std::collections::BTreeSet<String> = media_show_urls
+            .iter()
+            .map(|u| sip_sync_core::canonical_feed_key(u))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let rows: Vec<(String, String, String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, url, COALESCE(feed_kind, ''), COALESCE(platform, '') FROM personal_feeds",
+            )?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
+            .filter_map(Result::ok)
+            .collect()
+        };
+
+        let mut to_remove = Vec::new();
+        let mut to_social = Vec::new();
+        let mut to_rss = Vec::new();
+        for (id, url, feed_kind, platform) in rows {
+            if sip_sync_core::is_polluted_media_feed(&id, &feed_kind, &url, &media_keys) {
+                to_remove.push(id);
+            } else if sip_sync_core::is_social_feed_identity(&id, &feed_kind, &platform, &url)
+                && feed_kind != "social"
+            {
+                let inferred = if platform.trim().is_empty() {
+                    sip_sync_core::infer_social_platform(&url).to_string()
+                } else {
+                    platform
+                };
+                to_social.push((id, inferred));
+            } else if feed_kind.eq_ignore_ascii_case("article") {
+                to_rss.push(id);
+            }
+        }
+        if to_remove.is_empty() && to_social.is_empty() && to_rss.is_empty() {
+            return Ok((0, 0));
+        }
+
+        let tx = self.conn.unchecked_transaction()?;
+        let mut removed = 0usize;
+        let mut repaired = 0usize;
+        for id in &to_remove {
+            tx.execute(
+                "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
+                 AND NOT EXISTS (SELECT 1 FROM bookmarks WHERE article_id = articles.id)
+                 AND NOT EXISTS (SELECT 1 FROM highlights WHERE source_id = articles.id AND deleted_at IS NULL)
+                 AND NOT EXISTS (SELECT 1 FROM article_meta WHERE article_id = articles.id
+                                 AND (TRIM(doc_note) != '' OR labels_json != '[]' OR triage_status != ''))
+                 AND NOT EXISTS (SELECT 1 FROM kv_settings WHERE key = 'article_chat:' || articles.id AND value != '[]')",
+                params![id],
+            )?;
+            removed += tx.execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
+        }
+        for (id, platform) in &to_social {
+            repaired += tx.execute(
+                "UPDATE personal_feeds
+                 SET feed_kind = 'social',
+                     last_error = NULL,
+                     platform = CASE WHEN COALESCE(platform, '') = '' THEN ?2 ELSE platform END
+                 WHERE id = ?1",
+                params![id, platform],
+            )?;
+        }
+        for id in &to_rss {
+            repaired += tx.execute(
+                "UPDATE personal_feeds SET feed_kind = 'rss' WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok((removed, repaired))
+    }
+
+    /// Lists recent articles from `personal_feeds` for mobile `sync_v2` delivery.
+    /// Prioritizes desktop-only feeds (`social` and `wechat-mp://`) before ordinary public RSS feeds.
+    pub fn list_recent_articles_for_mobile_sync(
+        &self,
+        per_source_limit: usize,
+        total_limit: usize,
+    ) -> Result<Vec<(RssArticle, String)>> {
+        if per_source_limit == 0 || total_limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut sources: Vec<(String, String, String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, url, COALESCE(feed_kind, 'rss'), COALESCE(platform, '')
+                 FROM personal_feeds
+                 WHERE TRIM(url) != ''
+                 ORDER BY
+                   CASE
+                     WHEN COALESCE(feed_kind, '') = 'social' THEN 0
+                     WHEN LOWER(url) LIKE 'wechat-mp://%' THEN 1
+                     ELSE 2
+                   END,
+                   updated_at DESC",
+            )?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
+            .filter_map(Result::ok)
+            .collect()
+        };
+        sources.retain(|(id, url, kind, plat)| {
+            !sip_sync_core::is_media_feed_kind(kind)
+                && (kind == "social"
+                    || !plat.is_empty()
+                    || !sip_sync_core::is_media_show_url(url)
+                    || !id.starts_with("rss:"))
+        });
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_id, source_name, origin, title, title_zh, summary, link, image,
+                    audio_url, video_url, published, published_ts, content_html,
+                    rewrite_title, rewrite_body, translation_md, social_meta_json
+             FROM articles
+             WHERE source_id = ?1 AND origin IN ('personal', 'social')
+             ORDER BY published_ts DESC
+             LIMIT ?2",
+        )?;
+        let mut out = Vec::new();
+        for (source_id, source_url, _, _) in sources {
+            if out.len() >= total_limit {
+                break;
+            }
+            let remaining = total_limit - out.len();
+            let take = remaining.min(per_source_limit) as i64;
+            let rows = stmt.query_map(params![source_id, take], |r| {
+                Ok(RssArticle {
+                    id: r.get(0)?,
+                    source_id: r.get(1)?,
+                    source_name: r.get(2)?,
+                    origin: r.get(3)?,
+                    title: r.get(4)?,
+                    title_zh: r.get(5)?,
+                    summary: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                    link: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                    image: r.get(8)?,
+                    audio_url: r.get(9)?,
+                    video_url: r.get(10)?,
+                    published: r.get(11)?,
+                    published_ts: r.get::<_, Option<i64>>(12)?.unwrap_or(0),
+                    content_html: r.get(13)?,
+                    rewrite_title: r.get(14)?,
+                    rewrite_body: r.get(15)?,
+                    translation_md: r.get(16)?,
+                    social_meta_json: r.get(17)?,
+                    ..Default::default()
+                })
+            })?;
+            for row in rows.filter_map(Result::ok) {
+                out.push((row, source_url.clone()));
+            }
+        }
+        Ok(out)
+    }
+
     pub fn list_all_read_state_recent(&self, min_ts: i64, limit: usize) -> Result<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare(
             "SELECT article_id, read_at FROM read_state
@@ -4576,6 +5021,76 @@ impl RssDb {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?;
         Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn get_article_links_map(
+        &self,
+        ids: &[String],
+    ) -> std::collections::HashMap<String, String> {
+        let mut out = std::collections::HashMap::new();
+        for chunk in ids.chunks(400) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let placeholders = std::iter::repeat("?")
+                .take(chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT id, link FROM articles WHERE id IN ({placeholders}) AND TRIM(COALESCE(link, '')) != ''"
+            );
+            if let Ok(mut stmt) = self.conn.prepare(&sql) {
+                let params: Vec<&dyn rusqlite::ToSql> =
+                    chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                if let Ok(rows) = stmt.query_map(params.as_slice(), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for (id, link) in rows.filter_map(Result::ok) {
+                        out.insert(id, link);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn resolve_article_id_by_key_or_url(&self, key: &str, url: &str) -> Option<String> {
+        let k = key.trim();
+        if !k.is_empty() {
+            if let Ok(Some(id)) = self
+                .conn
+                .query_row("SELECT id FROM articles WHERE id = ?1 LIMIT 1", [k], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+            {
+                return Some(id);
+            }
+        }
+        let target = sip_sync_core::canonical_feed_key(url);
+        if target.is_empty() {
+            return None;
+        }
+        let trimmed = url.trim();
+        let no_slash = trimmed.trim_end_matches('/');
+        let with_slash = format!("{no_slash}/");
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, link FROM articles
+             WHERE link IN (?1, ?2, ?3)
+                OR LOWER(RTRIM(link, '/')) = LOWER(?2)
+             LIMIT 10",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![trimmed, no_slash, with_slash], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (id, link) in rows.filter_map(Result::ok) {
+                    if sip_sync_core::canonical_feed_key(&link) == target {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn upsert_read_state_batch(&self, items: &[(String, i64)]) -> Result<usize> {
@@ -4665,7 +5180,7 @@ impl RssDb {
     }
 
     pub fn list_all_non_book_highlights(&self) -> Result<Vec<HighlightItem>> {
-        let all = self.list_highlights(None, None)?;
+        let all = self.list_all_highlights(None)?;
         Ok(all.into_iter().filter(|h| h.source_kind != "book").collect())
     }
 
@@ -5233,6 +5748,7 @@ fn fts5_trigram_search_readonly_pool_and_batch_highlights() -> Result<()> {
         position_order: 1.0,
         external_id: String::new(),
         color_updated_at: 0,
+        range_updated_at: 0,
     })?;
     db.insert_highlight(&HighlightItem {
         id: "hl-book".into(),
@@ -5253,6 +5769,7 @@ fn fts5_trigram_search_readonly_pool_and_batch_highlights() -> Result<()> {
         position_order: 1.0,
         external_id: String::new(),
         color_updated_at: 0,
+        range_updated_at: 0,
     })?;
 
     let ro = RssDb::open_readonly(&path)?;
@@ -5384,6 +5901,7 @@ fn two_char_cjk_ascii_and_mixed_queries_recall_body_and_use_fts_narrowing() -> R
         position_order: 1.0,
         external_id: String::new(),
         color_updated_at: 0,
+        range_updated_at: 0,
     })?;
 
     // 1. 2-char CJK body-only recall ("路亚" is ONLY in content_html, not title/summary)
@@ -5662,7 +6180,9 @@ fn sip_settings_sidebar_visibility_roundtrip() -> Result<()> {
     let db = RssDb::open(&dir)?;
 
     let mut s = db.get_sip_settings();
+    assert!(!s.show_history);
     s.show_discover = false;
+    s.show_history = true;
     s.show_for_you = false;
     s.show_walk = false;
     s.show_featured = false;
@@ -5689,6 +6209,7 @@ fn sip_settings_sidebar_visibility_roundtrip() -> Result<()> {
 
     let loaded = db.get_sip_settings();
     assert!(!loaded.show_discover);
+    assert!(loaded.show_history);
     assert!(!loaded.show_for_you);
     assert!(!loaded.show_walk);
     assert!(!loaded.show_featured);
@@ -6100,6 +6621,7 @@ fn update_highlight_color_normalizes_preserves_note_and_rejects_missing_id() -> 
         position_order: 0.0,
         external_id: String::new(),
         color_updated_at: 0,
+        range_updated_at: 0,
     };
     db.insert_highlight(&hl)?;
 
@@ -6147,6 +6669,146 @@ fn update_highlight_color_normalizes_preserves_note_and_rejects_missing_id() -> 
     assert!(final_row.color_updated_at > after_violet.color_updated_at);
     assert_eq!(final_row.note, "Keep this thought untouched");
 
+    // Explicit style updates (color:style) and rejection of unknown styles
+    assert_eq!(db.update_highlight_color(&hl.id, "sky:underline")?, "sky:underline");
+    assert_eq!(db.get_highlight(&hl.id)?.unwrap().color, "sky:underline");
+    assert_eq!(db.update_highlight_color(&hl.id, "rose:wavy")?, "rose:wavy");
+    assert_eq!(db.get_highlight(&hl.id)?.unwrap().color, "rose:wavy");
+    assert_eq!(db.update_highlight_color(&hl.id, "amber:marker")?, "amber");
+    assert_eq!(db.get_highlight(&hl.id)?.unwrap().color, "amber");
+    assert!(db.update_highlight_color(&hl.id, "amber:dotted").is_err());
+    assert_eq!(db.get_highlight(&hl.id)?.unwrap().color, "amber");
+
     assert!(db.update_highlight_color("hl-missing", "sky").is_err());
+    Ok(())
+}
+
+#[test]
+fn upsert_personal_feed_raw_never_downgrades_social_to_article_or_rss() -> Result<()> {
+    let db = RssDb::open(Path::new(":memory:"))?;
+    let jike_url = "https://web.okjike.com/u/8FB3DB5E-4971-4B31-8FC6-B18B8C847D3F";
+    db.upsert_personal_feed_raw(&PersonalFeed {
+        id: "social:jike1".into(),
+        title: "张小珺".into(),
+        url: jike_url.into(),
+        feed_kind: "social".into(),
+        platform: "jike".into(),
+        handle: "jike:8FB3".into(),
+        updated_at: 100,
+        ..Default::default()
+    })?;
+    db.upsert_personal_feed_raw(&PersonalFeed {
+        id: "rss:mobile".into(),
+        title: "张小珺".into(),
+        url: jike_url.into(),
+        feed_kind: "article".into(),
+        updated_at: 200,
+        ..Default::default()
+    })?;
+    let feeds = db.list_personal_feeds()?;
+    assert_eq!(feeds.len(), 1);
+    assert_eq!(feeds[0].feed_kind, "social");
+    assert_eq!(feeds[0].platform, "jike");
+    assert_eq!(feeds[0].handle, "jike:8FB3");
+    assert_eq!(feeds[0].id, "social:jike1");
+    Ok(())
+}
+
+#[test]
+fn repair_sync_polluted_feeds_heals_social_kinds_and_removes_media_mirrors_preserving_annotations() -> Result<()> {
+    let mut db = RssDb::open(Path::new(":memory:"))?;
+    db.conn().execute(
+        "INSERT INTO personal_feeds(id, title, url, feed_kind, platform, last_error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            "rss:bili1",
+            "硅谷101",
+            "https://space.bilibili.com/508452265",
+            "podcast",
+            "",
+            "RSS/Atom XML 解析失败"
+        ],
+    )?;
+    db.conn().execute(
+        "INSERT INTO personal_feeds(id, title, url, feed_kind, platform, last_error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            "rss:yt1",
+            "罗永浩的十字路口",
+            "https://www.youtube.com/feeds/videos.xml?playlist_id=UULF33VP",
+            "video",
+            "",
+            None::<String>
+        ],
+    )?;
+    db.conn().execute(
+        "INSERT INTO personal_feeds(id, title, url, feed_kind, platform, last_error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            "social:jike1",
+            "张小珺",
+            "https://web.okjike.com/u/8FB3DB5E",
+            "article",
+            "",
+            "RSS/Atom XML 解析失败"
+        ],
+    )?;
+    db.conn().execute(
+        "INSERT INTO personal_feeds(id, title, url, feed_kind, platform, last_error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            "feed:wx1",
+            "甲木未来派",
+            "wechat-mp://MzkxNjY0MzM1MA==",
+            "article",
+            "",
+            None::<String>
+        ],
+    )?;
+    db.upsert_articles(&[
+        RssArticle {
+            id: "yt-cache".into(),
+            source_id: "rss:yt1".into(),
+            origin: "personal".into(),
+            title: "cached".into(),
+            ..Default::default()
+        },
+        RssArticle {
+            id: "yt-saved".into(),
+            source_id: "rss:yt1".into(),
+            origin: "personal".into(),
+            title: "saved".into(),
+            ..Default::default()
+        },
+    ])?;
+    db.set_bookmark("yt-saved", true)?;
+
+    let media_urls: std::collections::HashSet<String> = [
+        "https://space.bilibili.com/508452265".to_string(),
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULF33VP".to_string(),
+    ]
+    .into_iter()
+    .collect();
+    let (removed, repaired) = db.repair_sync_polluted_feeds(&media_urls)?;
+    assert_eq!(removed, 2);
+    assert_eq!(repaired, 2);
+
+    // Tombstones must NOT be written when cleaning mirrors
+    assert!(db.list_sync_tombstones("feed_url").is_empty());
+    // Unannotated mirror article removed; bookmarked article kept
+    assert!(db.get_article("yt-cache")?.is_none());
+    assert!(db.get_article("yt-saved")?.is_some());
+
+    let feeds = db.list_personal_feeds()?;
+    assert_eq!(feeds.len(), 2);
+    let jike = feeds.iter().find(|f| f.id == "social:jike1").unwrap();
+    assert_eq!(jike.feed_kind, "social");
+    assert_eq!(jike.platform, "jike");
+    assert!(jike.last_error.is_none());
+    let wx = feeds.iter().find(|f| f.id == "feed:wx1").unwrap();
+    assert_eq!(wx.feed_kind, "rss");
+
+    // Second pass is a no-op
+    assert_eq!(db.repair_sync_polluted_feeds(&media_urls)?, (0, 0));
     Ok(())
 }

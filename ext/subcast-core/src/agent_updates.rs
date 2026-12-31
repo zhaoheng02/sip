@@ -516,6 +516,7 @@ echo 'update diagnostic' >&2
     fn parses_and_compares_semver_and_cursor_calendar_versions() {
         assert_eq!(parse_cli_version(Kind::Claude, "claude 1.2.3 (Claude Code)"), Some("1.2.3".into()));
         assert_eq!(parse_cli_version(Kind::Codex, "codex-cli v0.126.0"), Some("0.126.0".into()));
+        assert_eq!(parse_cli_version(Kind::Doubao, "doubao 2.43.1"), Some("2.43.1".into()));
         assert_eq!(
             parse_cli_version(Kind::Cursor, "2026.10.21-abcdef1"),
             Some("2026.10.21".into())
@@ -612,5 +613,13 @@ echo 'update diagnostic' >&2
         let native_mimo = update_plan(Kind::Mimo, "1.0.0", "/Users/me/.mimocode/bin/mimo", "mimo");
         assert!(native_mimo.runnable);
         assert_eq!(native_mimo.args, vec!["upgrade"]);
+
+        let doubao = update_plan(Kind::Doubao, "2.43.1", "/usr/local/bin/doubao", "doubao");
+        assert!(!doubao.runnable);
+        assert_eq!(doubao.command, "npm install -g @bytedance/doubao-cli@latest");
+        assert_eq!(
+            release_source(Kind::Doubao, "2.43.1", "/usr/local/bin/doubao"),
+            ReleaseSource::Npm { package: "@bytedance/doubao-cli" }
+        );
     }
 }

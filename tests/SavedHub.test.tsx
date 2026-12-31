@@ -14,13 +14,13 @@ import {
   loadOlderEpisodes, moreArticles, moreEpisodes, obsidianSources, openArticle,
   openEpisode, openPreviewArticle, pagingArticles, pagingEpisodes, personalFeeds, previewSession, readerReturnStack,
   reloadAfterCloudSync, remoteHistoryExhausted, rescanObsidianSource, restoreDeletedArticle, restoreTranscript, saveArticleMeta,
-  searchQuery, selectedArticleId, selectedEpisodeId, streamError, streamFilter, streamLoading, streamModality,
-  toggleArticleBookmark, toggleArticleRead, toggleEpisodeFavorite, unmountObsidianSource, vaultRevision, visibleArticles, visibleEpisodes,
+  searchQuery, selectedArticleId, selectedEpisodeId, streamError, streamFilter, streamLoading, streamModality, streamSortMode,
+  toggleArticleBookmark, toggleArticleRead, toggleEpisodeFavorite, unifiedSettings, unmountObsidianSource, vaultRevision, visibleArticles, visibleEpisodes,
 } from "../src/store/appStore";
 import { refreshXStatus, xBookmarkCount, xStatus, xFolders } from "../src/store/xBookmarks";
 import { lastSavedTab, readSavedPage, refreshSavedCounts, savedCounts } from "../src/store/saved";
 import { clearPrefetchCache, getPrefetchedArticle, setPrefetchedArticle } from "../src/utils/articlePrefetch";
-import type { MediaEpisode, ObsidianSource, RssArticle, XBookmarksStatus } from "../src/types";
+import type { MediaEpisode, ObsidianSource, RssArticle, UnifiedSettings, XBookmarksStatus } from "../src/types";
 
 const sidebar = "id:sidebar-saved-btn";
 const mediaTab = "id:saved-tab-media";
@@ -570,4 +570,24 @@ test("X 书签状态刷新乱序返回，文件夹和总数保留最近值", iso
   expect(xBookmarkCount()).toBe(7);
   expect(xStatus()?.total).toBe(7);
   expect(xFolders()[0].count).toBe(7);
+}));
+
+test("全局开启推荐排序时，打开 X 书签仍默认按书签顺序请求 latest", isolated(async () => {
+  const prevSettings = unifiedSettings();
+  const captured: Array<Parameters<typeof sipApi.listArticles>[0]> = [];
+  try {
+    unifiedSettings.set({ sip: { streamSortMode: "recommended" } } as UnifiedSettings);
+    sipApi.listArticles = async (params) => {
+      captured.push(params);
+      return { articles: [], hasMore: false };
+    };
+    activeChannel.set({ mode: "x_bookmarks", label: "X 书签" });
+    expect(streamSortMode()).toBe("latest");
+    await loadCurrentStream(false);
+    expect(captured.length).toBeGreaterThan(0);
+    expect(captured[0]?.origin).toBe("x_bookmark");
+    expect(captured[0]?.sort).toBe("latest");
+  } finally {
+    unifiedSettings.set(prevSettings);
+  }
 }));

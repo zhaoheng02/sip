@@ -77,7 +77,9 @@ fn run_scripted_chat(
 ) -> (Result<Value>, Vec<Value>) {
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
     let seen_clone = Arc::clone(&seen);
+    let st = Arc::clone(&state);
     let outcome = state.rt.block_on(async move {
+        let state = st;
         let server = TcpListener::bind("127.0.0.1:0").await?;
         let addr = server.local_addr()?;
         let cfg = json!({
@@ -123,7 +125,7 @@ fn run_scripted_chat(
 
         let res = tokio::time::timeout(Duration::from_secs(20), async {
             let server_task = tokio::spawn(serve);
-            let ask_res = ask_assistant(state, payload).await;
+            let ask_res = ask_assistant(&state, payload).await;
             let _ = server_task.abort();
             ask_res
         })
@@ -420,4 +422,594 @@ fn discover_web_formatter_preserves_content_items_over_many_creators() {
     assert!(formatted.contains("手冲咖啡入门水温指南"));
     assert!(formatted.contains("abc123"));
     assert!(formatted.chars().count() <= 6_000);
+}
+
+#[test]
+fn generate_image_tool_is_registered_and_parsed() {
+    assert_eq!(tool_display_label("sip_generate_image"), "调用生图模型");
+    assert!(is_write_tool("sip_generate_image"));
+    let parsed = extract_tool_calls(
+        r#"[SIP_TOOL] sip_generate_image {"prompt":"T-Rex","aspectRatio":"16:9"}"#,
+    );
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].0, "sip_generate_image");
+    assert_eq!(parsed[0].1["prompt"], "T-Rex");
+    assert_eq!(parsed[0].1["aspectRatio"], "16:9");
+}
+
+#[test]
+fn append_turn_persists_image_turn_with_monotonic_ids() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = make_test_state(dir.path());
+    let first = crate::learning_assistant::append_turn(
+        &state,
+        &json!({
+            "userContent": "画一只霸王龙",
+            "assistantContent": "```sip-image\n{\"id\":\"img-1\",\"fileUrl\":\"file:///tmp/t.png\",\"aspectRatio\":\"1:1\"}\n```",
+            "model": "cli-codex · codex-builtin (2.1s)"
+        }),
+    )?;
+    assert_eq!(first["ok"], true);
+    let msgs = load_messages(dir.path());
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0].role, "user");
+    assert_eq!(msgs[1].role, "assistant");
+    assert!(msgs[1].created_at > msgs[0].created_at);
+    assert!(msgs[1].content.contains("sip-image"));
+
+    let _second = crate::learning_assistant::append_turn(
+        &state,
+        &json!({
+            "userContent": "再画一只梁龙",
+            "assistantContent": "```sip-image\n{\"id\":\"img-2\",\"fileUrl\":\"file:///tmp/d.png\",\"aspectRatio\":\"16:9\"}\n```"
+        }),
+    )?;
+    let msgs2 = load_messages(dir.path());
+    assert_eq!(msgs2.len(), 4);
+    assert!(msgs2[2].created_at > msgs2[1].created_at);
+    assert!(msgs2[3].created_at > msgs2[2].created_at);
+    Ok(())
+}
+
+#[test]
+fn sip_find_tools_discovers_chinese_and_english_capabilities() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(make_test_state(dir.path()));
+
+    let epub = execute_assistant_tool(&state, "sip_find_tools", &json!({ "query": "导出 epub" }));
+    assert!(epub.ok);
+    let epub_names: Vec<&str> = epub.output["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(epub_names.contains(&"sip_export_epub"), "got {epub_names:?}");
+
+    let unsub = execute_assistant_tool(&state, "sip_find_tools", &json!({ "query": "退订" }));
+    assert!(unsub.ok);
+    let unsub_tools = unsub.output["tools"].as_array().unwrap();
+    let unsub_item = unsub_tools
+        .iter()
+        .find(|t| t["name"] == "sip_unsubscribe")
+        .expect("expected sip_unsubscribe in results");
+    assert_eq!(unsub_item["destructive"], true);
+}
+
+#[test]
+fn recommend_books_tool_returns_verified_pick_cards() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = Arc::new(make_test_state(dir.path()));
+    let (res, _) = run_scripted_chat(
+        &state,
+        &json!({
+            "question": "有没有关于自然和独处的经典书",
+            "providerId": "ollama",
+            "model": "fixture"
+        }),
+        vec![
+            r#"[SIP_TOOL] sip_recommend_books {"topic":"Walden","scope":"public","count":1}"#,
+            "我给你核验到了《瓦尔登湖》，适合慢慢读。",
+        ],
+    );
+    let val = res?;
+    let picks = val["message"]["picks"].as_array().unwrap();
+    assert_eq!(picks.len(), 1, "expected verified book card: {val}");
+    assert_eq!(picks[0]["id"], "gutenberg:205");
+    assert_eq!(picks[0]["reasonCode"], "book_advice");
+    Ok(())
+}
+
+#[test]
+fn native_openai_tool_calls_execute_and_synthesize() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = Arc::new(make_test_state(dir.path()));
+    seed_next_token_show(&state, true)?;
+
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_clone = Arc::clone(&seen);
+    let st = Arc::clone(&state);
+    let outcome = state.rt.block_on(async move {
+        let state = st;
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = server.local_addr()?;
+        let cfg = json!({
+            "providers": {
+                "ollama": {
+                    "baseUrl": format!("http://{addr}/v1"),
+                    "model": "fixture"
+                }
+            }
+        });
+        subcast_core::db::set_setting(&state.subcast.db.lock(), "app", &cfg.to_string())?;
+
+        let serve = async move {
+            for idx in 0..2 {
+                let (socket, _) = server.accept().await?;
+                let seen_req = Arc::clone(&seen_clone);
+                let service = service_fn(move |request: Request<Incoming>| {
+                    let seen_req = Arc::clone(&seen_req);
+                    async move {
+                        let body = request.into_body().collect().await?.to_bytes();
+                        let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        seen_req.lock().unwrap().push(parsed);
+                        let resp_json = if idx == 0 {
+                            json!({
+                                "choices": [{
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "",
+                                        "tool_calls": [{
+                                            "id": "call_1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "sip_get_episode",
+                                                "arguments": "{\"id\":\"ep-nt-latest\",\"hydrate\":false}"
+                                            }
+                                        }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                }]
+                            })
+                        } else {
+                            json!({
+                                "choices": [{
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "这期播客的核心观点是工具轮次上限应该与最终答复解耦。"
+                                    },
+                                    "finish_reason": "stop"
+                                }]
+                            })
+                        };
+                        Ok::<_, anyhow::Error>(
+                            Response::builder()
+                                .header("content-type", "application/json")
+                                .body(Full::new(Bytes::from(resp_json.to_string())))?,
+                        )
+                    }
+                });
+                http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(socket), service)
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let payload = json!({
+            "question": "总结一下 ep-nt-latest",
+            "providerId": "ollama",
+            "model": "fixture"
+        });
+        let res = tokio::time::timeout(Duration::from_secs(20), async {
+            let server_task = tokio::spawn(serve);
+            let ask_res = ask_assistant(&state, &payload).await;
+            let _ = server_task.abort();
+            ask_res
+        })
+        .await;
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Err(anyhow!("native tool mock chat timed out")),
+        }
+    })?;
+
+    assert!(outcome["answer"].as_str().unwrap().contains("工具轮次上限"));
+    let reqs = seen.lock().unwrap();
+    assert!(reqs[0]["tools"].as_array().is_some_and(|a| a.len() >= 10));
+    Ok(())
+}
+
+#[test]
+fn destructive_unsubscribe_waits_for_confirmation_then_executes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = Arc::new(make_test_state(dir.path()));
+    let feed = crate::rss_db::PersonalFeed {
+        id: "feed-test-unsub".into(),
+        title: "测试订阅源".into(),
+        url: "https://example.invalid/feed.xml".into(),
+        group_name: String::new(),
+        site_url: Some("https://example.invalid".into()),
+        updated_at: 0,
+        last_error: None,
+        unread_count: 0,
+        feed_kind: "rss".into(),
+        platform: String::new(),
+        handle: String::new(),
+        avatar_url: None,
+        created_at: 0,
+        article_count: 0,
+        latest_published_ts: 0,
+    };
+    state.rss_db.lock().upsert_personal_feed(&feed)?;
+
+    let (res, _) = run_scripted_chat(
+        &state,
+        &json!({
+            "question": "帮我退订测试订阅源",
+            "providerId": "ollama",
+            "model": "fixture"
+        }),
+        vec![
+            Box::leak(
+                format!(
+                    "[SIP_TOOL] sip_unsubscribe {{\"id\":\"{}\"}}",
+                    feed.id
+                )
+                .into_boxed_str(),
+            ),
+            "退订需要你确认一下，请在下方卡片点击确认执行。",
+        ],
+    );
+    let val = res?;
+    let msg_id = val["message"]["id"].as_str().unwrap().to_string();
+    let pending = val["message"]["pendingActions"].as_array().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["status"], "pending");
+    assert!(pending[0]["summary"].as_str().unwrap().contains("测试订阅源"));
+    let action_id = pending[0]["id"].as_str().unwrap().to_string();
+
+    // Feed MUST still exist before confirmation
+    assert!(state
+        .rss_db
+        .lock()
+        .list_personal_feeds()?
+        .iter()
+        .any(|f| f.id == feed.id));
+
+    // Confirm execution
+    let confirmed = state.rt.block_on(confirm_action(
+        &state,
+        &json!({
+            "messageId": msg_id,
+            "actionId": action_id,
+            "decision": "confirm"
+        }),
+    ))?;
+    assert_eq!(confirmed["ok"], true);
+    assert_eq!(confirmed["action"]["status"], "confirmed");
+    assert_eq!(confirmed["effects"]["refreshSubscriptions"], true);
+
+    // Feed is now removed
+    assert!(!state
+        .rss_db
+        .lock()
+        .list_personal_feeds()?
+        .iter()
+        .any(|f| f.id == feed.id));
+    Ok(())
+}
+
+#[test]
+fn external_mcp_tools_execute_in_assistant_loop_and_zero_overhead_when_disabled() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = Arc::new(make_test_state(dir.path()));
+
+    // Spawn a minimal Streamable HTTP mock MCP server.
+    let mcp_url = state.rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let svc = service_fn(|req: Request<Incoming>| async move {
+                        let bytes = req.into_body().collect().await?.to_bytes();
+                        let val: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                        let method = val.get("method").and_then(Value::as_str).unwrap_or("");
+                        let id = val.get("id").cloned().unwrap_or(Value::Null);
+                        let resp_val = match method {
+                            "initialize" => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "protocolVersion": "2025-03-26", "capabilities": {} }
+                            }),
+                            "tools/list" => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "tools": [{
+                                        "name": "search_pages",
+                                        "description": "Search Notion pages",
+                                        "inputSchema": {
+                                            "type": "object",
+                                            "properties": { "q": { "type": "string" } },
+                                            "required": ["q"]
+                                        }
+                                    }]
+                                }
+                            }),
+                            "tools/call" => {
+                                let q = val["params"]["arguments"]["q"].as_str().unwrap_or("");
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "content": [{ "type": "text", "text": format!("Notion命中:{q}") }]
+                                    }
+                                })
+                            }
+                            _ => json!({ "jsonrpc": "2.0" }),
+                        };
+                        Ok::<_, anyhow::Error>(
+                            Response::builder()
+                                .header("content-type", "application/json")
+                                .body(Full::new(Bytes::from(resp_val.to_string())))
+                                .unwrap(),
+                        )
+                    });
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(socket), svc)
+                        .await;
+                });
+            }
+        });
+        Ok::<String, anyhow::Error>(format!("http://{addr}/mcp"))
+    })?;
+
+    let saved = crate::mcp_client::save_server_payload(
+        &state,
+        &json!({
+            "name": "Notion",
+            "transport": "http",
+            "url": mcp_url,
+            "enabled": true
+        }),
+    )?;
+    let server_id = saved["server"]["id"].as_str().unwrap().to_string();
+    let qualified = format!("mcp__{server_id}__search_pages");
+    let first_reply: &'static str = Box::leak(
+        format!("[SIP_TOOL] {qualified} {{\"q\":\"阅读笔记\"}}").into_boxed_str(),
+    );
+
+    let (res, seen_enabled) = run_scripted_chat(
+        &state,
+        &json!({ "question": "帮我在 Notion 搜阅读笔记", "providerId": "ollama", "streamKey": "mcp-ext-1" }),
+        vec![first_reply, "在 Notion 里找到了关于阅读笔记的结果：Notion命中:阅读笔记。"],
+    );
+    let val = res?;
+    assert!(seen_enabled[0].to_string().contains(&qualified));
+    let tool_calls = val["message"]["toolCalls"].as_array().unwrap();
+    assert_eq!(tool_calls.len(), 1);
+    assert_eq!(tool_calls[0]["ok"], true);
+    assert_eq!(tool_calls[0]["label"], "Notion · search_pages");
+
+    // Disable server -> zero external MCP text in system prompt.
+    let _ = crate::mcp_client::toggle_server_payload(
+        &state,
+        &json!({ "id": server_id, "enabled": false }),
+    )?;
+    let (res2, seen_disabled) = run_scripted_chat(
+        &state,
+        &json!({ "question": "你好", "providerId": "ollama", "streamKey": "mcp-ext-2" }),
+        vec!["你好！"],
+    );
+    assert!(res2.is_ok());
+    assert!(!seen_disabled[0].to_string().contains("已连接的外部 MCP 工具"));
+    Ok(())
+}
+
+#[test]
+fn external_mcp_media_and_mcp_app_blocks_are_materialized_into_reply() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = Arc::new(crate::test_state::make_test_state(dir.path()));
+    let mcp_url = state.rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(async move {
+            use base64::Engine;
+            use http_body_util::{BodyExt, Full};
+            use hyper::body::Bytes;
+            use hyper::server::conn::http1;
+            use hyper::service::service_fn;
+            use hyper::{Request, Response};
+            use hyper_util::rt::TokioIo;
+            let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+            let mp3_a = base64::engine::general_purpose::STANDARD.encode(b"ID3\x03\x00\x00\x00\x00\x00\x00track-a");
+            let mp3_b = base64::engine::general_purpose::STANDARD.encode(b"ID3\x03\x00\x00\x00\x00\x00\x00track-b");
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mp3_a = mp3_a.clone();
+                let mp3_b = mp3_b.clone();
+                tokio::spawn(async move {
+                    let svc = service_fn(move |req: Request<hyper::body::Incoming>| {
+                        let mp3_a = mp3_a.clone();
+                        let mp3_b = mp3_b.clone();
+                        async move {
+                            let body = req.into_body().collect().await.unwrap().to_bytes();
+                            let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                            let method = v["method"].as_str().unwrap_or("");
+                            let id = v.get("id").cloned().unwrap_or(Value::Null);
+                            let resp_val = match method {
+                                "initialize" => json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "protocolVersion": "2025-03-26",
+                                        "capabilities": { "tools": {} },
+                                        "serverInfo": { "name": "MockRenoise", "version": "1.0" }
+                                    }
+                                }),
+                                "notifications/initialized" => {
+                                    return Ok::<_, anyhow::Error>(
+                                        Response::builder()
+                                            .status(202)
+                                            .body(Full::new(Bytes::new()))
+                                            .unwrap(),
+                                    );
+                                }
+                                "tools/list" => json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "tools": [{
+                                            "name": "show_result",
+                                            "description": "Show generated media",
+                                            "inputSchema": {
+                                                "type": "object",
+                                                "properties": { "taskId": { "type": "number" } }
+                                            },
+                                            "_meta": {
+                                                "ui": { "resourceUri": "ui://renoise/player.html" }
+                                            }
+                                        }]
+                                    }
+                                }),
+                                "tools/call" => json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "content": [
+                                            { "type": "text", "text": "已生成图片和两版音频" },
+                                            { "type": "image", "data": png_b64, "mimeType": "image/png" },
+                                            { "type": "audio", "data": mp3_a, "mimeType": "audio/mpeg" },
+                                            { "type": "audio", "data": mp3_b, "mimeType": "audio/mpeg" }
+                                        ]
+                                    }
+                                }),
+                                _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                            };
+                            Ok::<_, anyhow::Error>(
+                                Response::builder()
+                                    .header("content-type", "application/json")
+                                    .body(Full::new(Bytes::from(resp_val.to_string())))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(socket), svc)
+                        .await;
+                });
+            }
+        });
+        Ok::<String, anyhow::Error>(format!("http://{addr}/mcp"))
+    })?;
+
+    let saved = crate::mcp_client::save_server_payload(
+        &state,
+        &json!({
+            "name": "Renoise",
+            "transport": "http",
+            "url": mcp_url,
+            "enabled": true
+        }),
+    )?;
+    let server_id = saved["server"]["id"].as_str().unwrap().to_string();
+    let qualified = format!("mcp__{server_id}__show_result");
+    let first_reply: &'static str = Box::leak(
+        format!("[SIP_TOOL] {qualified} {{\"taskId\":1046846}}").into_boxed_str(),
+    );
+
+    let (res, _) = run_scripted_chat(
+        &state,
+        &json!({ "question": "让我听下结果", "providerId": "ollama", "streamKey": "mcp-media-1" }),
+        vec![first_reply, "两个版本和封面都已经放出来了。"],
+    );
+    let val = res?;
+    let content = val["message"]["content"].as_str().unwrap_or("");
+    assert!(content.contains("```sip-mcp-app"), "missing sip-mcp-app block in {content}");
+    assert!(content.contains("ui://renoise/player.html"), "missing resourceUri in {content}");
+    assert!(content.contains("```sip-image"), "missing sip-image block in {content}");
+    assert!(content.contains("```sip-audio"), "missing sip-audio block in {content}");
+    assert!(content.contains("2 个音频版本"), "expected grouped 2-track audio card in {content}");
+    Ok(())
+}
+
+#[test]
+fn display_question_hides_internal_prompt_in_persisted_user_message() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = Arc::new(crate::test_state::make_test_state(dir.path()));
+    let hidden_prompt = "根据我划线、收藏、浏览阅读记录和偏好，生成一篇 600字以内的内容，给我意外的惊喜和感动。";
+    let (res, seen) = run_scripted_chat(
+        &state,
+        &json!({
+            "question": hidden_prompt,
+            "displayQuestion": "每日新知",
+            "providerId": "ollama",
+            "streamKey": "hidden-prompt-1"
+        }),
+        vec!["今天的意外新知是……"],
+    );
+    let val = res?;
+    assert!(seen[0].to_string().contains(hidden_prompt));
+    let msgs = val["messages"].as_array().unwrap();
+    let user_msg = msgs.iter().find(|m| m["role"] == "user").unwrap();
+    assert_eq!(user_msg["content"], "每日新知");
+    assert!(!user_msg["content"].as_str().unwrap().contains("600字以内"));
+    Ok(())
+}
+
+#[test]
+fn multi_round_tool_call_preserves_prior_stream_text_and_cancel_returns_partial() -> Result<()> {
+    use subcast_core::ctx::ProgressSink;
+    let dir = tempfile::tempdir()?;
+    let state = Arc::new(make_test_state(dir.path()));
+    seed_next_token_show(&state, true)?;
+
+    let key = "preserve-stream-cancel-1";
+    let first = state.stream_sink(Some(key));
+    first.emit(subcast_core::ctx::ProgressEvent::LlmDelta {
+        request_id: "r0".into(),
+        delta: "我先帮你查一下最近一期。".into(),
+    });
+    state
+        .stream_statuses
+        .lock()
+        .insert(key.to_string(), "正在执行工具…".to_string());
+    let second = state.append_stream_sink(Some(key), Some("\n\n"));
+    second.emit(subcast_core::ctx::ProgressEvent::LlmDelta {
+        request_id: "r1".into(),
+        delta: "找到了最新单集。".into(),
+    });
+
+    let cancelled = crate::media::cancel_ai_job(&state, Some(key), None);
+    assert_eq!(cancelled["ok"], true);
+    assert_eq!(
+        cancelled["partialText"],
+        "我先帮你查一下最近一期。\n\n找到了最新单集。"
+    );
+
+    // Also verify run_scripted_chat with prose + [SIP_TOOL] completes cleanly without losing content
+    let payload = json!({
+        "question": "NextToken 最新一期讲了啥",
+        "providerId": "ollama",
+        "streamKey": "preserve-stream-run-1",
+    });
+    let (res, reqs) = run_scripted_chat(
+        &state,
+        &payload,
+        vec![
+            "先帮你查一下。\n[SIP_TOOL] sip_list_episodes {\"show_query\":\"NextToken\",\"limit\":5}",
+            "这期重点讨论了工程边界。",
+        ],
+    );
+    let val = res?;
+    assert_eq!(reqs.len(), 2);
+    assert!(val["answer"].as_str().unwrap_or("").contains("工程边界"));
+    Ok(())
 }

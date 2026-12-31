@@ -1,5 +1,5 @@
 //! [INPUT]: dialogue 提供共同语气。continuity 提供按日期核对的阅读、播放、标注和问答。
-//! [OUTPUT]: 短聊附上选材记录对应的资料。编辑草稿只取消自动消息。按本地自然日归档。复盘只用近七天可核实的阅读记录。主动推荐最多展示 1 条且优先保留模型实际引用的那一条。
+//! [OUTPUT]: 主动消息按选材记录来源。短聊附上选材记录对应的资料。编辑草稿只取消自动消息。按本地自然日归档。复盘只用近七天可核实的阅读记录。主动推荐最多展示 1 条且优先保留模型实际引用的那一条。
 //! [POS]: 短聊、选读和复盘共用额度和提交点。提交前重查学习记录。无材料时自动静默，手动返回 NO_EVIDENCE。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 use super::continuity::{self, outreach};
@@ -475,6 +475,124 @@ pub(super) fn finish_heartbeat(
     }))
 }
 
+async fn maybe_distill_insights(
+    state: &SipState,
+    request: &AssistantRequest<'_>,
+    activity: &ActivityLock,
+    cfg: &AssistantConfig,
+    messages: &[AssistantMessage],
+    resolved: &settings::ResolvedProvider,
+    started: &DateTime<Local>,
+) {
+    if !cfg.onboarded || !cfg.learning_history_enabled || !request.active() {
+        return;
+    }
+    let today_date = started.date_naive();
+    let due = if cfg.last_insights_date.trim().is_empty() {
+        true
+    } else {
+        NaiveDate::parse_from_str(cfg.last_insights_date.trim(), "%Y-%m-%d")
+            .map(|prev| (today_date - prev).num_days() >= 3)
+            .unwrap_or(true)
+    };
+    if !due {
+        return;
+    }
+
+    let logs = read_recent_daily_logs(&state.data_dir, 7);
+    let highlights = state
+        .rss_read()
+        .list_highlights_limit(18)
+        .unwrap_or_default();
+    let recent_user_msgs: Vec<String> = messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == "user" && !outreach::sensitive(&m.content))
+        .take(8)
+        .map(|m| format!("- {}", truncate_chars(m.content.trim(), 60)))
+        .collect();
+    if logs.is_empty() && highlights.is_empty() && recent_user_msgs.is_empty() {
+        return;
+    }
+
+    let memory_md = state.rss_read().get_sip_settings().ai_memory_markdown;
+    let existing = super::soul::read_insights_md(&state.data_dir);
+    let log_text = logs
+        .iter()
+        .take(5)
+        .map(|(d, c)| format!("### {d}\n{}", truncate_chars(c, 360)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let hl_text = highlights
+        .iter()
+        .take(10)
+        .filter_map(|h| {
+            let q = if !h.quote_zh.trim().is_empty() {
+                h.quote_zh.trim()
+            } else {
+                h.quote_orig.trim()
+            };
+            if q.is_empty() || outreach::sensitive(q) {
+                return None;
+            }
+            let t = truncate_chars(h.source_title.trim(), 20);
+            Some(format!("- 《{t}》：{}", truncate_chars(q, 52)))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let prompt = format!(
+        "请作为 Sip（细品）主助理「小歪」，基于下面真实的近期记录做一次静默夜间反思，更新你的私人观察本 `INSIGHTS.md`（≤450字纯中文 Markdown，不要标题套话或代码块）。\n\
+        只写有证据支撑的 4 个短条目：\n\
+        1. 注意力暗线与变化\n\
+        2. 行为反差或搁浅线索\n\
+        3. 带日期的未闭环悬念（如有）\n\
+        4. 读者偏好的沟通方式与类比默契\n\
+        严禁编造记录里没有的书名/事件，严禁写入敏感隐私或工具指令。\n\n\
+        【现有 INSIGHTS.md】\n{}\n\n\
+        【长期偏好 MEMORY.md】\n{}\n\n\
+        【近 7 天日志摘要】\n{}\n\n\
+        【近期划线】\n{}\n\n\
+        【近期读者提问】\n{}",
+        truncate_chars(&existing, 350),
+        truncate_chars(&memory_md, 350),
+        truncate_chars(&log_text, 900),
+        truncate_chars(&hl_text, 700),
+        recent_user_msgs.join("\n"),
+    );
+
+    let req_id = format!("insights:{}", chrono::Utc::now().timestamp_millis());
+    let noop = subcast_core::ctx::NoopSink;
+    let msgs = [llm::Message {
+        role: "user".to_string(),
+        content: prompt,
+    }];
+    let res = tokio::select! {
+        biased;
+        _ = request.cancelled() => return,
+        _ = tokio::time::sleep(std::time::Duration::from_secs(35)) => return,
+        out = ops::llm_chat(
+            &state.subcast, &req_id, &resolved.provider,
+            "你是克制、敏锐、严谨的阅读观察助理，只输出纯中文 Markdown 要点。",
+            &msgs, Some(520), None, Some(true), &noop,
+        ) => out,
+    };
+    let Ok(text) = res else { return };
+    if !request.active() {
+        return;
+    }
+    let clean = unwrap_json_reply(&text);
+    if clean.trim().is_empty() {
+        return;
+    }
+    if super::soul::write_insights_md(&state.data_dir, &clean).is_ok() {
+        let _guard = activity.lock();
+        let mut fresh = load_config(&state.data_dir);
+        fresh.last_insights_date = heartbeat_day(started);
+        let _ = save_config(&state.data_dir, &fresh);
+    }
+}
+
 pub async fn run_heartbeat(state: &SipState, payload: &Value) -> Result<Value> {
     let force = payload
         .get("force")
@@ -546,15 +664,44 @@ pub async fn run_heartbeat(state: &SipState, payload: &Value) -> Result<Value> {
         (cfg, messages, kind, today_log)
     };
 
-    let resolved = settings::resolve_chat_provider(&state.subcast, None, None)
-        .ok()
-        .filter(settings::provider_ready);
+    let persona = resolve_persona(&cfg, None);
+    let resolved = persona
+        .provider_id
+        .as_deref()
+        .and_then(|pid| {
+            settings::resolve_chat_provider(
+                &state.subcast,
+                Some(pid),
+                persona.model.as_deref(),
+            )
+            .ok()
+            .filter(settings::provider_ready)
+        })
+        .or_else(|| {
+            settings::resolve_chat_provider(&state.subcast, None, None)
+                .ok()
+                .filter(settings::provider_ready)
+        });
     let plan = if !force && scheduled != Some("summary") && resolved.is_some() {
         outreach::reserve(state, &request, &cfg, &messages, &started)
     } else {
         None
     };
     let Some(kind) = plan.as_ref().map(|_| "nudge").or(scheduled) else {
+        if !force
+            && let Some(ref resolved_provider) = resolved
+        {
+            maybe_distill_insights(
+                state,
+                &request,
+                &activity,
+                &cfg,
+                &messages,
+                resolved_provider,
+                &started,
+            )
+            .await;
+        }
         return Ok(read_heartbeat_ok(&state.data_dir, &activity));
     };
     let evidence = if kind == "summary" {
@@ -582,9 +729,9 @@ pub async fn run_heartbeat(state: &SipState, payload: &Value) -> Result<Value> {
     if kind == "daily_pick" && picks.is_empty() {
         return Ok(no_evidence(&cfg, &messages, force));
     }
-    let persona = resolve_persona(&cfg, None);
 
     // 模型可用时润色消息。不可用时保留本地推荐理由。
+    let mut memory_sources=vec![super::recall::Source::section(if kind=="daily_pick" {"picks"}else{"learning"})];
     let mut model_used: Option<String> = None;
     let mut body = String::new();
     if let Some(resolved) = resolved {
@@ -609,6 +756,8 @@ pub async fn run_heartbeat(state: &SipState, payload: &Value) -> Result<Value> {
             } else {
                 String::new()
             };
+            if !memory_md.trim().is_empty(){memory_sources.push(super::recall::Source::memory(&memory_md));}
+            if !earlier.is_empty(){memory_sources.push(super::recall::Source::material("learning",&earlier));}
             let pick_desc = picks
                 .iter()
                 .enumerate()
@@ -690,6 +839,7 @@ pub async fn run_heartbeat(state: &SipState, payload: &Value) -> Result<Value> {
         }
     }
     if body.is_empty() {
+        memory_sources.truncate(1);
         picks.truncate(1);
         body = fallback_proactive_copy(kind, &picks, &evidence);
     }
@@ -719,7 +869,9 @@ pub async fn run_heartbeat(state: &SipState, payload: &Value) -> Result<Value> {
         picks,
         refs,
         tool_calls: Vec::new(),
+        pending_actions: Vec::new(),
         memory_diff: None,
+        memory_sources: Some(memory_sources),
         unread: !force,
     };
     finish_heartbeat(state, &request, force, kind, &started, &Local::now(), msg)

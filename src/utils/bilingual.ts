@@ -1,7 +1,7 @@
 /**
  * [INPUT]: BilingualDisplayMode 与 BilingualSourceFormat 定义显示方式与源格式。调用方提供翻译接口和任务有效性检查。
  * [OUTPUT]: exports BilingualBlockKind, BilingualSourceFormat, TranslatableBlock, isNonChineseText, isPredominantlyForeignArticle, extractTranslatableBlocks, translateArticleBatches, and composeBilingualHtml
- * [POS]: 阅读器和动态流共用 HTML/Markdown 段落切分。按原生接口上限串行翻译，每批只交付当前任务的有效译文。
+ * [POS]: 阅读器和动态流共用 HTML/Markdown 段落切分。剪藏图片与链接按字符或括号组匹配地址。每批 10 段，首批单独请求，其余两路并行，每批只交付当前任务的有效译文。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { signal } from "nsh";
@@ -108,8 +108,9 @@ export function isNonChineseText(raw: string): boolean {
 }
 
 export function stripMarkdownToPlain(md: string): string {
-  const withoutImages = (md || "").replace(/!\[[^\]]*\]\((?:[^()]+|\([^)]*\))*\)/g, " ");
-  const unwrappedLinks = withoutImages.replace(/\[([^\]]+)\]\((?:[^()]+|\([^)]*\))*\)/g, "$1");
+  // 地址每轮只消费单个普通字符或一个括号组。整行图片判断也遵循此规则，避免相邻图片触发指数回溯。
+  const withoutImages = (md || "").replace(/!\[[^\]]*\]\((?:[^()]|\([^)]*\))*\)/g, " ");
+  const unwrappedLinks = withoutImages.replace(/\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)/g, "$1");
   const stripped = unwrappedLinks
     .replace(/^\s{0,3}#{1,6}\s+/gm, "")
     .replace(/^\s*(?:>\s?)+/gm, "")
@@ -232,8 +233,9 @@ function splitParagraphInnerLines(part: string): string[] {
   return [pMatch ? trimmed : `<p>${trimmed}</p>`];
 }
 
-// /article/bilingual-translate 每次只接收前 48 段，限制应作用于单次请求。
-const ARTICLE_BATCH_SIZE = 48;
+// 与 Rust 每次请求模型的段数一致。更大的批次在后端仍会拆开串行，只会推迟首段译文。
+const ARTICLE_BATCH_SIZE = 10;
+const ARTICLE_BATCH_LANES = 2;
 
 export async function translateArticleBatches(
   texts: string[],
@@ -242,12 +244,21 @@ export async function translateArticleBatches(
   apply: (translations: Record<string, string>) => void,
 ): Promise<number> {
   let count = 0;
-  for (let start = 0; start < texts.length; start += ARTICLE_BATCH_SIZE) {
-    if (!isCurrent()) break;
-    const batch = texts.slice(start, start + ARTICLE_BATCH_SIZE);
-    const result = await request(batch);
+  let next = 0;
+  let failed = false;
+  const runNext = async (): Promise<boolean> => {
+    if (failed || next >= texts.length || !isCurrent()) return false;
+    const batch = texts.slice(next, next + ARTICLE_BATCH_SIZE);
+    next += batch.length;
+    let result: { translations: (string | null)[] };
+    try {
+      result = await request(batch);
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
     // 等待期间可能已经切换文章，旧请求不能写入新文章或继续发起下一批。
-    if (!isCurrent()) break;
+    if (!isCurrent()) return false;
     const translated: Record<string, string> = Object.create(null);
     batch.forEach((text, index) => {
       const zh = result?.translations?.[index]?.trim();
@@ -257,13 +268,22 @@ export async function translateArticleBatches(
       }
     });
     if (Object.keys(translated).length) apply(translated);
-  }
+    return true;
+  };
+  // 首批独占请求，先显示开头。其余批次两路并行。
+  if (!(await runNext())) return count;
+  const lane = async () => {
+    while (await runNext()) { /* 继续取下一批 */ }
+  };
+  const lanes = await Promise.allSettled(Array.from({ length: ARTICLE_BATCH_LANES }, lane));
+  const broken = lanes.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (broken) throw broken.reason;
   return count;
 }
 
 const MD_FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 const MD_RULE_RE = /^ {0,3}(?:-\s*){3,}$|^ {0,3}(?:\*\s*){3,}$|^ {0,3}(?:_\s*){3,}$/;
-const MD_IMAGE_ONLY_RE = /^\s*!\[[^\]]*\]\((?:[^()]+|\([^)]*\))*\)\s*$/;
+const MD_IMAGE_ONLY_RE = /^\s*!\[[^\]]*\]\((?:[^()]|\([^)]*\))*\)\s*$/;
 const MD_HEADING_RE = /^ {0,3}#{1,6}\s+/;
 const MD_QUOTE_RE = /^ {0,3}>/;
 const MD_LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s+/;

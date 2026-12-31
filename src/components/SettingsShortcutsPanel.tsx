@@ -18,6 +18,15 @@ import {
   resolveGlobalShortcuts,
   resolveReadingFocusShortcut,
 } from "../utils/globalShortcuts";
+import {
+  APP_SHORTCUT_DEFS,
+  type AppShortcutActionId,
+  areAppShortcutsAtDefault,
+  buildAppShortcutsPatch,
+  findAppShortcutConflict,
+  resolveAppShortcuts,
+} from "../utils/appShortcuts";
+import { t } from "../utils/i18n";
 import { SIP_ACCENT } from "../utils/tokens";
 import { Ico, Keyboard, RotateCcw } from "./Icons";
 import {
@@ -44,19 +53,18 @@ const IN_APP_SHORTCUT_GROUPS: readonly ReferenceShortcutGroup[] = [
       ["Mod+]", "前进到下一栏目"],
       ["Mod+Shift+A", "后台任务中心"],
       ["Mod+V", "剪贴板链接直读或预览"],
-      ["[ / ]", "切换侧栏 / 伴读或字幕栏"],
-      ["Esc", "关闭弹层 / 退出全屏"],
+      ["Esc", "关闭弹层 / 收起目录 / 退出全屏"],
     ],
   },
   {
     title: "阅读与双语",
     items: [
       ["F / Esc", "专注阅读 / 恢复分栏"],
-      ["T", "切换双语 / 中文 / 原文"],
-      ["j / k", "下一篇 / 上一篇（含漫步）"],
+      ["Space / ⇧Space", "正文下/上翻屏"],
+      ["↑ / ↓", "正文上下滚动"],
+      ["j / k", "下一篇 / 上一篇（含今日细品与漫步）"],
       ["e", "标为已读并继续下一篇"],
-      ["s / m", "收藏 / 已读"],
-      ["r / o", "朗读 / 打开原文"],
+      ["o", "打开原文"],
       ["1 / 2 / 3", "改写 / 翻译 / 原文"],
     ],
   },
@@ -95,10 +103,68 @@ function formatRefTokens(raw: string): string[] {
 
 export function SettingsShortcutsPanel() {
   const conflictMap = signal<Partial<Record<GlobalShortcutActionId, ShortcutConflictInfo>>>({});
+  const appConflictMap = signal<Partial<Record<AppShortcutActionId, ShortcutConflictInfo>>>({});
   const readingFocusIssue = signal<ShortcutConflictInfo | null>(null);
   const resetting = signal(false);
+  const resettingApp = signal(false);
 
   const resolved = computed(() => resolveGlobalShortcuts(sipSettings()));
+  const resolvedApp = computed(() => resolveAppShortcuts(sipSettings()));
+  const appAtDefault = computed(() => areAppShortcutsAtDefault(sipSettings()));
+  const appCategories = [
+    { id: "toc" as const, titleKey: "appShortcuts.catToc" as const },
+    { id: "selection" as const, titleKey: "appShortcuts.catSelection" as const },
+    { id: "reading" as const, titleKey: "appShortcuts.catReading" as const },
+  ];
+
+  async function applyAppShortcut(id: AppShortcutActionId, canonical: string) {
+    const cur = sipSettings();
+    const res = resolveAppShortcuts(cur);
+    if (!canonical) {
+      appConflictMap.update((m) => ({ ...m, [id]: undefined }));
+      await updateSipTypography(buildAppShortcutsPatch(cur, { [id]: "" }));
+      return;
+    }
+    const conflictId = findAppShortcutConflict(res, id, canonical);
+    if (conflictId) {
+      const conflictDef = APP_SHORTCUT_DEFS.find((d) => d.id === conflictId);
+      const conflictTitle = conflictDef ? t(conflictDef.titleKey) : conflictId;
+      const oldMine = res[id];
+      appConflictMap.update((m) => ({
+        ...m,
+        [id]: {
+          message: t("appShortcuts.conflict", { name: conflictTitle }),
+          swapLabel: t("appShortcuts.swap"),
+          onSwap: () => {
+            appConflictMap.update((prev) => ({ ...prev, [id]: undefined, [conflictId]: undefined }));
+            void updateSipTypography(
+              buildAppShortcutsPatch(sipSettings(), {
+                [id]: canonical,
+                [conflictId]: oldMine,
+              })
+            );
+            notify(t("appShortcuts.swapped", { name: conflictTitle }));
+          },
+          onDismiss: () => appConflictMap.update((prev) => ({ ...prev, [id]: undefined })),
+        },
+      }));
+      return;
+    }
+    appConflictMap.update((m) => ({ ...m, [id]: undefined }));
+    await updateSipTypography(buildAppShortcutsPatch(cur, { [id]: canonical }));
+  }
+
+  async function resetAppShortcuts() {
+    if (resettingApp() || appAtDefault()) return;
+    resettingApp.set(true);
+    appConflictMap.set({});
+    try {
+      await updateSipTypography({ appShortcuts: {} });
+      notify(t("appShortcuts.resetDone"));
+    } finally {
+      resettingApp.set(false);
+    }
+  }
   const readingFocusShortcut = computed(() => resolveReadingFocusShortcut(sipSettings()));
   const inAppShortcutGroups = computed<readonly ReferenceShortcutGroup[]>(() => {
     const focusCombo = readingFocusShortcut();
@@ -409,35 +475,91 @@ export function SettingsShortcutsPanel() {
 
       {/* Card 2: Grouped In-App Shortcuts Reference */}
       <View class="rounded-2xl border border-border bg-card p-5 gap-4">
-        <View class="gap-1">
-          <Text class="text-[14px] font-semibold text-foreground">应用内快捷键</Text>
-          <Text class="text-[11.5px] text-muted-foreground">
-            在 Sip 窗口获得焦点且非文字输入态时生效，自动按当前视图隔离。
-          </Text>
-        </View>
-
-        <View
-          testID="shortcut-row-readingFocus"
-          class="rounded-xl border border-border/80 bg-muted/35 px-4 py-3 flex-row items-start justify-between gap-4"
-        >
-          <View class="flex-1 min-w-0 gap-1">
-            <Text class="text-[13px] font-medium text-foreground">文章专注阅读</Text>
-            <Text class="text-[11.5px] leading-[17px] text-muted-foreground">
-              隐藏侧栏、列表与右侧 AI 伴读栏进入专注阅读（默认 {formatGlobalShortcutLabel(DEFAULT_READING_FOCUS_SHORTCUT)}，单键 F 与 Esc 仍可用）
+        <View class="flex-row items-start justify-between gap-3">
+          <View class="gap-1 flex-1 min-w-0">
+            <Text class="text-[14px] font-semibold text-foreground">{t("appShortcuts.title")}</Text>
+            <Text class="text-[11.5px] text-muted-foreground">
+              {t("appShortcuts.subtitle")}
             </Text>
           </View>
-          <View class="shrink-0 pt-0.5">
-            <ShortcutRecorderControl
-              actionId="readingFocus"
-              value={readingFocusShortcut}
-              defaultShortcut={DEFAULT_READING_FOCUS_SHORTCUT}
-              issue={readingFocusIssue}
-              onChange={(next) => void applyReadingFocusShortcut(next)}
-            />
-          </View>
+          <SipButton
+            testID="app-shortcuts-reset-btn"
+            size="xs"
+            variant="ghost"
+            icon={RotateCcw}
+            label={t("appShortcuts.reset")}
+            loading={resettingApp}
+            disabled={() => appAtDefault()}
+            onPress={() => void resetAppShortcuts()}
+          />
         </View>
 
-        <View class="gap-4">
+        <View class="gap-3">
+          <View
+            testID="shortcut-row-readingFocus"
+            class="rounded-xl border border-border/80 bg-muted/35 px-4 py-3 flex-row items-start justify-between gap-4"
+          >
+            <View class="flex-1 min-w-0 gap-1">
+              <Text class="text-[13px] font-medium text-foreground">文章专注阅读</Text>
+              <Text class="text-[11.5px] leading-[17px] text-muted-foreground">
+                隐藏侧栏、列表与右侧 AI 伴读栏进入专注阅读（默认 {formatGlobalShortcutLabel(DEFAULT_READING_FOCUS_SHORTCUT)}，单键 F 与 Esc 仍可用）
+              </Text>
+            </View>
+            <View class="shrink-0 pt-0.5">
+              <ShortcutRecorderControl
+                actionId="readingFocus"
+                value={readingFocusShortcut}
+                defaultShortcut={DEFAULT_READING_FOCUS_SHORTCUT}
+                issue={readingFocusIssue}
+                onChange={(next) => void applyReadingFocusShortcut(next)}
+              />
+            </View>
+          </View>
+          <Each of={appCategories}>
+            {(cat) => (
+              <View class="rounded-xl border border-border/80 bg-muted/25 overflow-hidden">
+                <View class="px-4 py-2 border-b border-border/60 bg-muted/40">
+                  <Text class="text-[11px] font-semibold tracking-wider text-muted-foreground">
+                    {t(cat().titleKey)}
+                  </Text>
+                </View>
+                <Each of={APP_SHORTCUT_DEFS.filter((d) => d.category === cat().id)}>
+                  {(def, idx) => (
+                    <View
+                      testID={`app-shortcut-row-${def().id}`}
+                      class={
+                        idx() > 0
+                          ? "border-t border-border/60 px-4 py-2.5 flex-row items-center justify-between gap-4 hover:bg-accent/35"
+                          : "px-4 py-2.5 flex-row items-center justify-between gap-4 hover:bg-accent/35"
+                      }
+                    >
+                      <View class="flex-1 min-w-0 gap-0.5">
+                        <Text class="text-[12.5px] font-medium text-foreground">
+                          {t(def().titleKey)}
+                        </Text>
+                        <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                          {t(def().descKey)}
+                        </Text>
+                      </View>
+                      <View class="shrink-0">
+                        <ShortcutRecorderControl
+                          actionId={`app:${def().id}`}
+                          value={() => resolvedApp()[def().id]}
+                          defaultShortcut={def().defaultShortcut}
+                          allowSingleKey
+                          issue={() => appConflictMap()[def().id] ?? null}
+                          onChange={(next) => void applyAppShortcut(def().id, next)}
+                        />
+                      </View>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            )}
+          </Each>
+        </View>
+
+        <View class="gap-4 pt-2 border-t border-border">
           <Each of={[...inAppShortcutGroups()]}>
             {(group) => (
               <View class="gap-2">

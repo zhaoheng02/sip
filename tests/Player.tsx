@@ -1,5 +1,5 @@
 /**
- * [INPUT]: voiceFixture 模拟听写。Storage 提供长精读、长导读、上下分栏、换位和自选标签。 SipShell 与合成的节目、字幕、精读文章。
+ * [INPUT]: media.dual 给合成视频附加播客音频。voiceFixture 模拟听写。Storage 提供长精读、长导读、上下分栏、换位和自选标签。 SipShell 与合成的节目、字幕、精读文章。
  * [OUTPUT]: Storage 记录实际写入的可选标签。内存设置支持跨工作区回读。校验双语预览请求与首选字幕内容。延迟首次字体预览。用内存任务验证画质、字幕与取消。模拟万句双语轨、校订、转写和版本交换。提供独立播放器窗口，用内存保存设置。
  * [POS]: 供 Player 和 VideoDownload 测试验证手势、朗读与下载。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -17,8 +17,9 @@ let settings={sip:{...sipSettings(),autoFetchSubtitles:false,autoTranslateSubtit
   subcast:{ttsEngine:"system",asrModel:"qwen3-asr",asrEngine:"local"},providers:[],
   localModels:[{name:"Qwen3-ASR 0.6B",id:"qwen3-asr",installed:true},{name:"Cohere Nano",id:"cohere-transcribe-2.0-nano",installed:true}],
   asrPresets:[{id:"demo",name:"测试服务",needsKey:true,hasKey:true}]} as unknown as UnifiedSettings;
-const episode={id:"v1",showId:"test",guid:"v1",title:"山间的清晨",showTitle:"自然笔记",videoId:"test",duration:120,progress:0,hasTranscript:true,deep:true};
+const episode: import("../src/types").MediaEpisode={id:"v1",showId:"test",guid:"v1",title:"山间的清晨",showTitle:"自然笔记",videoId:"test",duration:120,progress:0,hasTranscript:true,deep:true};
 sipApi.bootstrap=async()=>{
+  if (await Storage.getItem("media.dual")) episode.audioUrl = "https://example.invalid/episode.mp3";
   if (await Storage.getItem("media.below")) settings.sip.mediaLayout="below";
   const tabs=await Storage.getItem("media.tabs");
   if (tabs) settings.subcast.sipMediaTabs=JSON.parse(tabs);
@@ -32,6 +33,10 @@ sipApi.saveSettings=async patch=>{
   return settings={...settings,...patch};
 };
 sipApi.setEpisodeProgress=async()=>({ok:true});
+sipApi.setEpisodeWatched=async(id,watched)=>{
+  episode.watchedOverride=watched;
+  return {ok:true,episodeId:id,showId:episode.showId,progress:episode.progress,duration:episode.duration,watchedOverride:watched,isWatched:watched==="done",unplayed:watched==="done"?0:1};
+};
 let stage="";
 let download: TaskStatus | null = null;
 sipApi.videoDownloadOptions=async()=>({

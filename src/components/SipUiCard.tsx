@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (Clipboard, computed, openUrl, signal, Text, View), Input from "nsh/base", sipApi from "../api/client", sipUiState (getSipUiCardState, recordSipUiBinding, updateSipUiCardState), sipUi parser/projections, tokens (SIP_ACCENT), fonts (resolveFontFamily), i18n (t), SipButton, SipTooltip, SipSpinner, Icons
- * [OUTPUT]: exports SipUiCard rendering the 5 native Sip Learning UI primitives (digest, compare, sequence, recall, lexicon) with responsive width switching (<460pt compact mode), offline in-place "考考我" quiz overlay, Socratic progressive hints, AnchorBus anti-hallucination pills, in-place v1/v2 evolution, and FSRS/note write-back
+ * [OUTPUT]: exports SipUiCard rendering the 5 native Sip Learning UI primitives (digest, compare, sequence, recall, lexicon) with responsive width switching (<460pt compact mode), Socratic progressive hints, AnchorBus anti-hallucination pills, in-place v1/v2 evolution, and FSRS/note write-back
  * [POS]: Zero-WebView native presentation layer invoked by AiArtifactCard for ```sip-ui blocks across Assistant, Article, Book, and Media AI chat surfaces
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,17 +17,20 @@ import {
   type SipUiSurface,
 } from "../store/sipUiState";
 import {
+  formatRecallSubmission,
   parseSipUiBlock,
   sipUiToMarkdown,
   type SipUiAnchor,
   type SipUiAnchorValidator,
   type SipUiCard as SipUiCardData,
   type SipUiCompareData,
+  type SipUiConfidence,
   type SipUiDigestItem,
   type SipUiKind,
   type SipUiLexiconItem,
   type SipUiRecallData,
   type SipUiRecallItem,
+  type SipUiRecallRole,
   type SipUiSequenceData,
   type SipUiUserState,
 } from "../utils/sipUi";
@@ -43,7 +46,6 @@ import {
   Circle,
   Columns2,
   Copy,
-  Eye,
   Feather,
   GitBranch,
   GraduationCap,
@@ -79,6 +81,7 @@ export interface SipUiCardProps {
   onOpenSourceIndex?: (sourceIndex: number) => void;
   onLinkPress?: (event: { url: string }) => void;
   onDiscussItem?: (prompt: string, sourceQuote?: string) => void;
+  discussDisabled?: () => boolean;
 }
 
 function kindMeta(kind: SipUiKind): { label: string; icon: string } {
@@ -178,15 +181,7 @@ function DigestBody(props: {
     <View class="p-3 gap-2">
       <Each of={props.items} key="index">
         {(item, idx) => {
-          const masked = () =>
-            Boolean(props.state().quizOverlay) && !props.state().quizRevealed?.[item().id];
           const saved = () => Boolean(props.state().savedNotes?.[item().id]);
-          const revealOne = () => {
-            updateSipUiCardState(props.meta(), (prev) => ({
-              ...prev,
-              quizRevealed: { ...(prev.quizRevealed ?? {}), [item().id]: true },
-            }));
-          };
           return (
             <View
               testID={`sip-ui-digest-item-${idx()}`}
@@ -209,28 +204,11 @@ function DigestBody(props: {
                     {item().claim}
                   </Text>
                   <If when={Boolean(item().evidence)}>
-                    <If
-                      when={!masked()}
-                      else={
-                        <View
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          onPress={revealOne}
-                          class="rounded-lg bg-secondary/70 px-2.5 py-1.5 flex-row items-center gap-1.5 hover:bg-accent active:opacity-75"
-                        >
-                          <Ico icon={Eye} size={11.5} class="text-muted-foreground" />
-                          <Text class="text-[11.5px] text-muted-foreground">
-                            {t("sipUi.tapToRevealEvidence")}
-                          </Text>
-                        </View>
-                      }
-                    >
-                      <Text class="text-[12.5px] leading-[19px] text-foreground/85">
-                        {item().evidence}
-                      </Text>
-                    </If>
+                    <Text class="text-[12.5px] leading-[19px] text-foreground/85">
+                      {item().evidence}
+                    </Text>
                   </If>
-                  <If when={Boolean(item().caveat) && !masked()}>
+                  <If when={Boolean(item().caveat)}>
                     <View class="rounded-lg bg-secondary/50 px-2.5 py-1.5">
                       <Text class="text-[11.5px] leading-[17px] text-muted-foreground">
                         {`${t("sipUi.caveatPrefix")}${item().caveat}`}
@@ -306,13 +284,6 @@ function CompareBody(props: {
   onLinkPress?: (event: { url: string }) => void;
   onDiscussItem?: (prompt: string, sourceQuote?: string) => void;
 }) {
-  const revealCell = (key: string) => {
-    updateSipUiCardState(props.meta(), (prev) => ({
-      ...prev,
-      quizRevealed: { ...(prev.quizRevealed ?? {}), [key]: true },
-    }));
-  };
-
   return (
     <If
       when={!props.compact()}
@@ -327,46 +298,22 @@ function CompareBody(props: {
                 </Text>
                 <View class="gap-1.5">
                   <Each of={props.data.columns} key="index">
-                    {(col, cIdx) => {
-                      const maskKey = `${row().id}:${cIdx()}`;
-                      const masked = () =>
-                        Boolean(props.state().quizOverlay) &&
-                        cIdx() > 0 &&
-                        !props.state().quizRevealed?.[maskKey];
-                      return (
-                        <View class="rounded-lg bg-secondary/45 px-2.5 py-2 gap-1">
-                          <Text class="text-[10.5px] font-medium text-muted-foreground">
-                            {col()}
-                          </Text>
-                          <If
-                            when={!masked()}
-                            else={
-                              <View
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                                onPress={() => revealCell(maskKey)}
-                                class="flex-row items-center gap-1 active:opacity-75"
-                              >
-                                <Ico icon={Eye} size={11} class="text-muted-foreground" />
-                                <Text class="text-[11.5px] text-muted-foreground">
-                                  {t("sipUi.tapToReveal")}
-                                </Text>
-                              </View>
-                            }
-                          >
-                            <Text class="text-[12px] leading-[18px] text-foreground/90">
-                              {row().cells[cIdx()] || "—"}
-                            </Text>
-                            <AnchorPills
-                              anchors={row().cellAnchors[cIdx()] ?? []}
-                              onSeekSeconds={props.onSeekSeconds}
-                              onOpenSourceIndex={props.onOpenSourceIndex}
-                              onLinkPress={props.onLinkPress}
-                            />
-                          </If>
-                        </View>
-                      );
-                    }}
+                    {(col, cIdx) => (
+                      <View class="rounded-lg bg-secondary/45 px-2.5 py-2 gap-1">
+                        <Text class="text-[10.5px] font-medium text-muted-foreground">
+                          {col()}
+                        </Text>
+                        <Text class="text-[12px] leading-[18px] text-foreground/90">
+                          {row().cells[cIdx()] || "—"}
+                        </Text>
+                        <AnchorPills
+                          anchors={row().cellAnchors[cIdx()] ?? []}
+                          onSeekSeconds={props.onSeekSeconds}
+                          onOpenSourceIndex={props.onOpenSourceIndex}
+                          onLinkPress={props.onLinkPress}
+                        />
+                      </View>
+                    )}
                   </Each>
                 </View>
                 <If when={Boolean(row().note)}>
@@ -432,43 +379,19 @@ function CompareBody(props: {
                   </If>
                 </View>
                 <Each of={props.data.columns} key="index">
-                  {(_, cIdx) => {
-                    const maskKey = `${row().id}:${cIdx()}`;
-                    const masked = () =>
-                      Boolean(props.state().quizOverlay) &&
-                      cIdx() > 0 &&
-                      !props.state().quizRevealed?.[maskKey];
-                    return (
-                      <View class="flex-1 min-w-0 gap-1">
-                        <If
-                          when={!masked()}
-                          else={
-                            <View
-                              role="button"
-                              style={{ cursor: "pointer" }}
-                              onPress={() => revealCell(maskKey)}
-                              class="rounded-md bg-secondary/70 px-2 py-1 flex-row items-center gap-1 hover:bg-accent active:opacity-75"
-                            >
-                              <Ico icon={Eye} size={11} class="text-muted-foreground" />
-                              <Text class="text-[11px] text-muted-foreground">
-                                {t("sipUi.tapToReveal")}
-                              </Text>
-                            </View>
-                          }
-                        >
-                          <Text class="text-[12px] leading-[19px] text-foreground/90">
-                            {row().cells[cIdx()] || "—"}
-                          </Text>
-                          <AnchorPills
-                            anchors={row().cellAnchors[cIdx()] ?? []}
-                            onSeekSeconds={props.onSeekSeconds}
-                            onOpenSourceIndex={props.onOpenSourceIndex}
-                            onLinkPress={props.onLinkPress}
-                          />
-                        </If>
-                      </View>
-                    );
-                  }}
+                  {(_, cIdx) => (
+                    <View class="flex-1 min-w-0 gap-1">
+                      <Text class="text-[12px] leading-[19px] text-foreground/90">
+                        {row().cells[cIdx()] || "—"}
+                      </Text>
+                      <AnchorPills
+                        anchors={row().cellAnchors[cIdx()] ?? []}
+                        onSeekSeconds={props.onSeekSeconds}
+                        onOpenSourceIndex={props.onOpenSourceIndex}
+                        onLinkPress={props.onLinkPress}
+                      />
+                    </View>
+                  )}
                 </Each>
               </View>
               <If when={Boolean(row().note)}>
@@ -500,20 +423,12 @@ function SequenceBody(props: {
       checked: { ...(prev.checked ?? {}), [id]: !prev.checked?.[id] },
     }));
   };
-  const revealOne = (id: string) => {
-    updateSipUiCardState(props.meta(), (prev) => ({
-      ...prev,
-      quizRevealed: { ...(prev.quizRevealed ?? {}), [id]: true },
-    }));
-  };
 
   return (
     <View class="p-3 gap-2">
       <Each of={props.data.items} key="index">
         {(item, idx) => {
           const checked = () => Boolean(props.state().checked?.[item().id]);
-          const masked = () =>
-            Boolean(props.state().quizOverlay) && !props.state().quizRevealed?.[item().id];
           const color = () => BADGE_COLORS[idx() % BADGE_COLORS.length]!;
           const canSeek = () =>
             typeof item().timeSec === "number" && Boolean(props.onSeekSeconds);
@@ -565,26 +480,9 @@ function SequenceBody(props: {
                   {item().head}
                 </Text>
                 <If when={Boolean(item().detail)}>
-                  <If
-                    when={!masked()}
-                    else={
-                      <View
-                        role="button"
-                        style={{ cursor: "pointer" }}
-                        onPress={() => revealOne(item().id)}
-                        class="rounded-md bg-secondary/70 px-2 py-1 flex-row items-center gap-1 hover:bg-accent active:opacity-75"
-                      >
-                        <Ico icon={Eye} size={11} class="text-muted-foreground" />
-                        <Text class="text-[11px] text-muted-foreground">
-                          {t("sipUi.tapToReveal")}
-                        </Text>
-                      </View>
-                    }
-                  >
-                    <Text class="text-[12px] leading-[18px] text-foreground/85">
-                      {item().detail}
-                    </Text>
-                  </If>
+                  <Text class="text-[12px] leading-[18px] text-foreground/85">
+                    {item().detail}
+                  </Text>
                 </If>
                 <AnchorPills
                   anchors={item().anchors}
@@ -601,6 +499,19 @@ function SequenceBody(props: {
   );
 }
 
+function recallRoleLabel(role: SipUiRecallRole): string {
+  switch (role) {
+    case "probe":
+      return t("sipUi.roleProbe");
+    case "predict":
+      return t("sipUi.rolePredict");
+    case "check":
+      return t("sipUi.roleCheck");
+    case "transfer":
+      return t("sipUi.roleTransfer");
+  }
+}
+
 function RecallBody(props: {
   data: SipUiRecallData;
   state: () => SipUiUserState;
@@ -609,10 +520,13 @@ function RecallBody(props: {
   onOpenSourceIndex?: (sourceIndex: number) => void;
   onLinkPress?: (event: { url: string }) => void;
   onDiscussItem?: (prompt: string, sourceQuote?: string) => void;
+  discussDisabled?: () => boolean;
 }) {
   const activeIdx = signal(0);
   const items = () => props.data.items;
   const total = () => items().length;
+  const role = () => props.data.role;
+  const isGuided = () => Boolean(role());
   const current = (): SipUiRecallItem | undefined =>
     items()[Math.min(Math.max(0, activeIdx()), Math.max(0, total() - 1))];
 
@@ -631,8 +545,53 @@ function RecallBody(props: {
     }));
   };
 
+  const isCheckCollapsed = () =>
+    role() === "check" &&
+    !attempt().expanded &&
+    !attempt().submitted &&
+    !attempt().revealed;
+
+  const canSubmitGuided = () => {
+    const it = current();
+    if (!it || props.discussDisabled?.()) return false;
+    if (attempt().dontKnow) return true;
+    if (it.options.length >= 2) return typeof attempt().selectedIndex === "number";
+    return Boolean((attempt().typedAnswer ?? "").trim());
+  };
+
+  const submitGuided = () => {
+    const it = current();
+    if (!it || !canSubmitGuided()) return;
+    const cur = attempt();
+    const ok =
+      it.options.length >= 2 && !cur.dontKnow && typeof it.answerIndex === "number"
+        ? cur.selectedIndex === it.answerIndex
+        : undefined;
+    const nextAttempt = {
+      ...cur,
+      revealed: true,
+      submitted: true,
+      correct: ok,
+    };
+    patchAttempt(it.id, {
+      revealed: true,
+      submitted: true,
+      correct: ok,
+    });
+    props.onDiscussItem?.(
+      formatRecallSubmission(it, nextAttempt, role()),
+      it.q
+    );
+  };
+
   const hintCount = () => Math.max(0, attempt().hintsUsed ?? 0);
   const availableHints = () => current()?.hints ?? [];
+
+  const confidenceOptions: Array<{ id: SipUiConfidence; label: () => string }> = [
+    { id: "sure", label: () => t("sipUi.confidenceSure") },
+    { id: "unsure", label: () => t("sipUi.confidenceUnsure") },
+    { id: "dont_know", label: () => t("sipUi.confidenceDontKnow") },
+  ];
 
   return (
     <If when={Boolean(current())}>
@@ -668,8 +627,55 @@ function RecallBody(props: {
           </View>
         </If>
 
+        {/* Collapsed gate for teach-flow check cards so reading is never interrupted */}
+        <If
+          when={!isCheckCollapsed()}
+          else={
+            <View
+              testID="sip-ui-recall-check-toggle"
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="rounded-xl border border-border/75 bg-card hover:bg-accent active:opacity-80 px-3.5 py-2.5 flex-row items-center justify-between gap-2"
+              onPress={() => patchAttempt(current()!.id, { expanded: true })}
+            >
+              <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                <View
+                  class="w-6 h-6 rounded-lg items-center justify-center shrink-0"
+                  style={{ backgroundColor: "rgba(212, 99, 30, 0.12)" }}
+                >
+                  <Ico icon={GraduationCap} size={13} class={SIP_ACCENT.icon} />
+                </View>
+                <View class="min-w-0 flex-1 gap-0.5">
+                  <Text class="text-[12.5px] font-semibold text-foreground">
+                    {t("sipUi.checkCollapsedBtn")}
+                  </Text>
+                  <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                    {t("sipUi.checkCollapsedHint")}
+                  </Text>
+                </View>
+              </View>
+              <Ico icon={ChevronRight} size={14} class="text-muted-foreground shrink-0" />
+            </View>
+          }
+        >
         {/* Question card */}
         <View class="rounded-xl border border-border/65 bg-card px-3.5 py-3 gap-2.5">
+          <If when={Boolean(role())}>
+            <View class="flex-row items-center">
+              <View
+                testID={`sip-ui-recall-role-${role()}`}
+                class="rounded-md px-2 py-0.5"
+                style={{ backgroundColor: "rgba(212, 99, 30, 0.11)" }}
+              >
+                <Text
+                  class="text-[10.5px] font-semibold"
+                  style={{ color: SIP_ACCENT.mark }}
+                >
+                  {recallRoleLabel(role()!)}
+                </Text>
+              </View>
+            </View>
+          </If>
           <Text class="text-[13.5px] font-semibold leading-[21px] text-foreground">
             {current()!.q}
           </Text>
@@ -698,10 +704,18 @@ function RecallBody(props: {
                     <View
                       testID={`sip-ui-recall-opt-${oi()}`}
                       role="button"
-                      style={{ cursor: "pointer" }}
+                      style={{ cursor: revealed() && isGuided() ? "default" : "pointer" }}
                       class={`rounded-lg border px-3 py-2 flex-row items-center gap-2 active:opacity-80 ${boxClass()}`}
                       onPress={() => {
                         const it = current()!;
+                        if (isGuided()) {
+                          if (attempt().submitted || attempt().revealed) return;
+                          patchAttempt(it.id, {
+                            selectedIndex: oi(),
+                            dontKnow: false,
+                          });
+                          return;
+                        }
                         const ok = it.answerIndex === undefined ? undefined : oi() === it.answerIndex;
                         patchAttempt(it.id, {
                           selectedIndex: oi(),
@@ -726,15 +740,19 @@ function RecallBody(props: {
             </View>
           </If>
 
-          {/* Cloze mode */}
-          <If when={props.data.mode === "cloze" && current()!.options.length < 2}>
+          {/* Cloze / open-ended mode */}
+          <If when={(props.data.mode === "cloze" || isGuided()) && current()!.options.length < 2}>
             <View class="flex-row items-center gap-2">
               <Input
                 value={attempt().typedAnswer ?? ""}
-                placeholder={t("sipUi.clozePlaceholder")}
+                placeholder={isGuided() ? t("sipUi.openAnswerPlaceholder") : t("sipUi.clozePlaceholder")}
                 class="flex-1 h-9 px-3 rounded-lg bg-background border border-border text-[12.5px] text-foreground"
-                onChange={(e) => patchAttempt(current()!.id, { typedAnswer: e.value.slice(0, 200) })}
+                onChange={(e) => {
+                  const val = e.value.slice(0, 300);
+                  patchAttempt(current()!.id, isGuided() ? { typedAnswer: val, ...(val.trim() ? { dontKnow: false } : {}) } : { typedAnswer: val });
+                }}
                 onSubmit={() => {
+                  if (isGuided()) return;
                   const it = current()!;
                   const guess = (attempt().typedAnswer ?? "").trim().toLowerCase();
                   const target = it.answerText.trim().toLowerCase();
@@ -744,25 +762,27 @@ function RecallBody(props: {
                   });
                 }}
               />
-              <SipButton
-                size="sm"
-                variant="primary"
-                label={() => t("sipUi.checkAnswer")}
-                onPress={() => {
-                  const it = current()!;
-                  const guess = (attempt().typedAnswer ?? "").trim().toLowerCase();
-                  const target = it.answerText.trim().toLowerCase();
-                  patchAttempt(it.id, {
-                    revealed: true,
-                    correct: Boolean(guess && target && target.includes(guess)),
-                  });
-                }}
-              />
+              <If when={!isGuided()}>
+                <SipButton
+                  size="sm"
+                  variant="primary"
+                  label={() => t("sipUi.checkAnswer")}
+                  onPress={() => {
+                    const it = current()!;
+                    const guess = (attempt().typedAnswer ?? "").trim().toLowerCase();
+                    const target = it.answerText.trim().toLowerCase();
+                    patchAttempt(it.id, {
+                      revealed: true,
+                      correct: Boolean(guess && target && target.includes(guess)),
+                    });
+                  }}
+                />
+              </If>
             </View>
           </If>
 
-          {/* Flip mode */}
-          <If when={props.data.mode !== "cloze" && current()!.options.length < 2 && !attempt().revealed}>
+          {/* Flip mode (plain recall only) */}
+          <If when={!isGuided() && props.data.mode !== "cloze" && current()!.options.length < 2 && !attempt().revealed}>
             <SipButton
               testID="sip-ui-recall-flip"
               size="sm"
@@ -802,6 +822,78 @@ function RecallBody(props: {
             </View>
           </If>
 
+          {/* Teach-flow confidence, reasoning & submit controls */}
+          <If when={isGuided() && !attempt().revealed}>
+            <View class="gap-2 pt-0.5">
+              <View class="flex-row flex-wrap items-center gap-1.5">
+                {confidenceOptions.map((opt) => {
+                  const active = () =>
+                    opt.id === "dont_know"
+                      ? Boolean(attempt().dontKnow)
+                      : !attempt().dontKnow && attempt().confidence === opt.id;
+                  return (
+                    <View
+                      testID={`sip-ui-recall-conf-${opt.id}`}
+                      role="button"
+                      style={{ cursor: "pointer", height: 26 }}
+                      class={
+                        active()
+                          ? "px-2.5 rounded-lg border border-sip-accent bg-sip-dot/12 items-center justify-center active:opacity-80"
+                          : "px-2.5 rounded-lg border border-border/80 bg-secondary/35 hover:bg-accent items-center justify-center active:opacity-80"
+                      }
+                      onPress={() => {
+                        const it = current()!;
+                        if (opt.id === "dont_know") {
+                          patchAttempt(it.id, {
+                            confidence: "dont_know",
+                            dontKnow: true,
+                            selectedIndex: undefined,
+                          });
+                        } else {
+                          patchAttempt(it.id, {
+                            confidence: opt.id,
+                            dontKnow: false,
+                          });
+                        }
+                      }}
+                    >
+                      <Text
+                        class={
+                          active()
+                            ? "text-[11px] font-semibold text-foreground"
+                            : "text-[11px] text-muted-foreground"
+                        }
+                      >
+                        {opt.label()}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+
+              <Input
+                testID="sip-ui-recall-reasoning"
+                value={attempt().reasoning ?? ""}
+                placeholder={t("sipUi.reasoningPlaceholder")}
+                class="h-8 px-2.5 rounded-lg bg-background border border-border text-[12px] text-foreground"
+                onChange={(e) => patchAttempt(current()!.id, { reasoning: e.value.slice(0, 240) })}
+              />
+
+              <If when={Boolean(props.onDiscussItem)}>
+                <View class="flex-row items-center justify-end">
+                  <SipButton
+                    testID="sip-ui-recall-submit"
+                    size="sm"
+                    variant="primary"
+                    label={() => t("sipUi.submitToAssistant")}
+                    disabled={() => !canSubmitGuided()}
+                    onPress={submitGuided}
+                  />
+                </View>
+              </If>
+            </View>
+          </If>
+
           {/* Revealed explanation */}
           <If when={Boolean(attempt().revealed)}>
             <View class="rounded-lg bg-secondary/55 px-3 py-2.5 gap-1.5">
@@ -825,8 +917,13 @@ function RecallBody(props: {
                       patchAttempt(current()!.id, {
                         selectedIndex: undefined,
                         revealed: false,
+                        submitted: false,
                         correct: undefined,
                         flipped: false,
+                        dontKnow: false,
+                        confidence: undefined,
+                        reasoning: undefined,
+                        ...(role() === "check" ? { expanded: true } : {}),
                       })
                     }
                   />
@@ -848,30 +945,45 @@ function RecallBody(props: {
               />
               <If when={Boolean(props.onDiscussItem)}>
                 <View class="items-start pt-0.5">
-                  <SipButton
-                    size="xs"
-                    variant="secondary"
-                    icon={MessageSquare}
-                    label={() =>
-                      attempt().correct === false
-                        ? t("sipUi.explainMistake")
-                        : t("sipUi.discussItem")
+                  <If
+                    when={isGuided() && Boolean(attempt().submitted)}
+                    else={
+                      <SipButton
+                        size="xs"
+                        variant="secondary"
+                        icon={MessageSquare}
+                        label={() =>
+                          attempt().correct === false
+                            ? t("sipUi.explainMistake")
+                            : t("sipUi.discussItem")
+                        }
+                        onPress={() =>
+                          props.onDiscussItem?.(
+                            t("sipUi.discussRecallPrompt", {
+                              question: current()!.q,
+                              answer: current()!.answerText,
+                            }),
+                            current()!.q
+                          )
+                        }
+                      />
                     }
-                    onPress={() =>
-                      props.onDiscussItem?.(
-                        t("sipUi.discussRecallPrompt", {
-                          question: current()!.q,
-                          answer: current()!.answerText,
-                        }),
-                        current()!.q
-                      )
-                    }
-                  />
+                  >
+                    <SipButton
+                      size="xs"
+                      variant="secondary"
+                      icon={Check}
+                      disabled={() => true}
+                      label={() => t("sipUi.submittedToAssistant")}
+                      onPress={() => {}}
+                    />
+                  </If>
                 </View>
               </If>
             </View>
           </If>
         </View>
+        </If>
       </View>
     </If>
   );
@@ -943,15 +1055,7 @@ function LexiconBody(props: {
     <View class="p-3 gap-2">
       <Each of={props.items} key="index">
         {(item) => {
-          const masked = () =>
-            Boolean(props.state().quizOverlay) && !props.state().quizRevealed?.[item().id];
           const savedVocab = () => Boolean(props.state().savedVocab?.[item().id]);
-          const revealOne = () => {
-            updateSipUiCardState(props.meta(), (prev) => ({
-              ...prev,
-              quizRevealed: { ...(prev.quizRevealed ?? {}), [item().id]: true },
-            }));
-          };
           return (
             <View class="rounded-xl border border-border/65 bg-card/85 px-3 py-2.5 gap-1.5">
               <View class="flex-row items-center justify-between gap-2">
@@ -982,51 +1086,34 @@ function LexiconBody(props: {
                   />
                 </View>
               </View>
-              <If
-                when={!masked()}
-                else={
-                  <View
-                    role="button"
-                    style={{ cursor: "pointer" }}
-                    onPress={revealOne}
-                    class="rounded-lg bg-secondary/70 px-2.5 py-1.5 flex-row items-center gap-1.5 hover:bg-accent active:opacity-75"
-                  >
-                    <Ico icon={Eye} size={11.5} class="text-muted-foreground" />
-                    <Text class="text-[11.5px] text-muted-foreground">
-                      {t("sipUi.tapToRevealMeaning")}
-                    </Text>
-                  </View>
-                }
-              >
-                <Text class="text-[12.5px] leading-[19px] text-foreground/90">
-                  {item().meaning}
-                </Text>
-                <If when={Boolean(item().quote)}>
-                  <View class="rounded-lg bg-secondary/45 px-2.5 py-1.5">
-                    <Text class="text-[12px] leading-[18px] text-foreground/80">
-                      {item().quote}
-                    </Text>
-                  </View>
-                </If>
-                <If when={Boolean(item().nuance)}>
-                  <Text class="text-[11.5px] leading-[17px] text-muted-foreground">
-                    {`${t("sipUi.nuancePrefix")}${item().nuance}`}
+              <Text class="text-[12.5px] leading-[19px] text-foreground/90">
+                {item().meaning}
+              </Text>
+              <If when={Boolean(item().quote)}>
+                <View class="rounded-lg bg-secondary/45 px-2.5 py-1.5">
+                  <Text class="text-[12px] leading-[18px] text-foreground/80">
+                    {item().quote}
                   </Text>
-                </If>
-                <If when={Boolean(dictResults()[item().id])}>
-                  <View class="rounded-lg bg-secondary/55 px-2.5 py-1.5">
-                    <Text class="text-[11.5px] leading-[17px] text-foreground/85">
-                      {`${t("sipUi.dictPrefix")}${dictResults()[item().id]}`}
-                    </Text>
-                  </View>
-                </If>
-                <AnchorPills
-                  anchors={item().anchors}
-                  onSeekSeconds={props.onSeekSeconds}
-                  onOpenSourceIndex={props.onOpenSourceIndex}
-                  onLinkPress={props.onLinkPress}
-                />
+                </View>
               </If>
+              <If when={Boolean(item().nuance)}>
+                <Text class="text-[11.5px] leading-[17px] text-muted-foreground">
+                  {`${t("sipUi.nuancePrefix")}${item().nuance}`}
+                </Text>
+              </If>
+              <If when={Boolean(dictResults()[item().id])}>
+                <View class="rounded-lg bg-secondary/55 px-2.5 py-1.5">
+                  <Text class="text-[11.5px] leading-[17px] text-foreground/85">
+                    {`${t("sipUi.dictPrefix")}${dictResults()[item().id]}`}
+                  </Text>
+                </View>
+              </If>
+              <AnchorPills
+                anchors={item().anchors}
+                onSeekSeconds={props.onSeekSeconds}
+                onOpenSourceIndex={props.onOpenSourceIndex}
+                onLinkPress={props.onLinkPress}
+              />
             </View>
           );
         }}
@@ -1079,8 +1166,6 @@ export function SipUiCard(props: SipUiCardProps) {
   });
 
   const info = () => kindMeta(displayCard().kind);
-  const canQuizOverlay = () => displayCard().kind !== "recall" && !displayCard().streaming;
-  const quizActive = () => Boolean(state().quizOverlay);
   const allVersions = () => {
     const revs = state().revisions ?? [];
     return revs.length > 0 ? [1, ...revs.map((r) => r.version)] : [];
@@ -1231,23 +1316,6 @@ export function SipUiCard(props: SipUiCardProps) {
             </View>
           </If>
 
-          {/* Offline in-place Quiz Me toggle */}
-          <If when={canQuizOverlay()}>
-            <SipButton
-              testID={`sip-ui-quiz-toggle-${displayCard().kind}`}
-              size="xs"
-              variant={() => (quizActive() ? "primary" : "secondary")}
-              label={() => (quizActive() ? t("sipUi.exitQuiz") : t("sipUi.quizMe"))}
-              onPress={() =>
-                updateSipUiCardState(meta(), (prev) => ({
-                  ...prev,
-                  quizOverlay: !prev.quizOverlay,
-                  quizRevealed: prev.quizOverlay ? prev.quizRevealed : {},
-                }))
-              }
-            />
-          </If>
-
           {/* In-place Evolve */}
           <If when={!displayCard().streaming && !props.scope?.preview}>
             <View
@@ -1351,6 +1419,7 @@ export function SipUiCard(props: SipUiCardProps) {
           onOpenSourceIndex={props.onOpenSourceIndex}
           onLinkPress={props.onLinkPress}
           onDiscussItem={props.onDiscussItem}
+          discussDisabled={props.discussDisabled}
         />
       </If>
       <If when={displayCard().kind === "lexicon" && Boolean(displayCard().lexiconItems?.length)}>

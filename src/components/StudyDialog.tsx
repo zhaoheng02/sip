@@ -10,7 +10,7 @@ import {SipButton as Button} from "./SipButton";
 import {SipDialog} from "./SipDialog";
 import {sipSettings,companionPrefs,activeEpisodeDetail,applyEpisodeStudyDetail,episodes,selectedEpisodeId,notify,notifyFileSaved,getMediaAiJob} from "../store/appStore";
 import {sipApi} from "../api/client";
-import {pane,editLine,playhead,playbackTime,upNext,enqueue,sleepUntil,stamps,missing,serialize,subtitleCoverage,subtitleExportSummary,type Chapter,type OutputFormat,type Display} from "../store/study";
+import {alignBarOpen,pane,editLine,playhead,playbackTime,effectiveOffset,formatOffset,upNext,enqueue,sleepUntil,stamps,missing,serialize,subtitleCoverage,subtitleExportSummary,type Chapter,type OutputFormat,type Display} from "../store/study";
 import { exportPdfWithActivity, isExportingPdf } from "../store/activity";
 import { pdfSavedMessage, buildTranscriptPdfHtml } from "../utils/exportPdfHtml";
 import type {EpisodeDetail} from "../types";
@@ -50,7 +50,24 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
   const failed=computed(()=>missing(d()));
   const revision=()=>d().study?.revision;
   const offset=()=>d().study?.offset??0;
-  const source=()=>({youtube:"官方字幕","youtube-auto":"自动字幕",shared:"共享字幕",native:"本机识别",official:"官方字幕"} as Record<string,string>)[d().transcript?.source??""]??"当前字幕";
+  const source=()=>{
+    const raw=d().transcript?.source??"";
+    if(raw.startsWith("shared:"))return "共享字幕";
+    return ({
+      ted:"TED 官方字幕",
+      bilibili:"B 站官方字幕",
+      "bilibili-ai":"B 站 AI 字幕",
+      youtube:"官方字幕",
+      "youtube-auto":"自动字幕",
+      rss:"官方字幕",
+      qiaomu:"官方文稿",
+      "qiaomu-timed":"官方字幕",
+      podscribe:"Podscribe 字幕",
+      shared:"共享字幕",
+      native:"本机识别",
+      official:"官方字幕",
+    } as Record<string,string>)[raw]??"当前字幕";
+  };
   const hasLines=()=>!!lines().length;
   const disabled=()=>!!busy();
   const canExport=()=>!disabled() && (format()==="pdf"
@@ -75,7 +92,7 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
     try{await action();}catch(e){message(String(e).replace(/^Error: /,""),true);}
     finally{busy.set("");}
   }
-  function update(action:string,params:Record<string,unknown>={},done="已更新字幕"){
+  function update(action:string,params:Record<string,unknown>={},done="已更新字幕",keepOpen=false){
     const label:Record<string,string>={offset:"调整时间",track:"切换字幕",align:"校准",reset:"恢复时间",edit:"应用修改"};
     return run(label[action]??"更新",async()=>{
       const curId=id(), curRev=revision();
@@ -83,12 +100,13 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
       const updated=await sipApi.study<EpisodeDetail>(curId,action,{...params,revision:curRev});
       if(selectedEpisodeId()!==curId)return;
       applyEpisodeStudyDetail(updated);
-      if(alive)close();
+      if(alive && !keepOpen)close();
+      else message(done);
       notify(done);
     });
   }
   function shift(n:number){
-    return update("offset",{offset:Math.round(n*1000)/1000},"已调整字幕时间");
+    return update("offset",{offset:Math.round(n*1000)/1000},"已调整字幕时间",true);
   }
   function move(i:number,delta:number){
     const list=upNext().slice();
@@ -160,14 +178,17 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
         </If>
         <If when={!hasLines() && (pane()==="校准"||pane()==="校订"||pane()==="导出")}><Text class={hint}>请先生成字幕。</Text></If>
         <If when={pane()==="校准" && hasLines()}>
-          <Text class={title}>手动偏移 {offset()>0?"+":""}{Number(offset().toFixed(3))} 秒{d().study?.map?.pieces?.length?" · 已自动校准":""}</Text>
+          <Text class={title}>当前偏移 {formatOffset(effectiveOffset(d().study))}{d().study?.map?.pieces?.length?" · 已对齐":""}</Text>
           <View class={row}>
             <Button label="提前 0.5 秒" disabled={disabled} onPress={()=>shift(offset()-0.5)}/>
             <Button label="推后 0.5 秒" disabled={disabled} onPress={()=>shift(offset()+0.5)}/>
-            <Button label="重置" variant="ghost" disabled={disabled} onPress={()=>update("reset",{},"已还原字幕时间")}/>
+            <Button label="重置" variant="ghost" disabled={disabled} onPress={()=>update("reset",{},"已还原字幕时间",true)}/>
           </View>
-          <Text class={hint}>自动校准会读取节目音频，检查广告插入造成的时间差。</Text>
-          <Button label="自动校准" disabled={disabled} onPress={()=>update("align",{at:playhead()},"已核对字幕时间")}/>
+          <Text class={hint}>自动校准会分析音轨节奏与声纹，无需本机模型即可对齐任意来源字幕。</Text>
+          <View class={row}>
+            <Button label="自动校准" disabled={disabled} onPress={()=>update("align",{at:playhead()},"已核对字幕时间",true)}/>
+            <Button label="打开边播边点校准条" variant="secondary" disabled={disabled} onPress={()=>{close();alignBarOpen.set(true);}}/>
+          </View>
           <If when={current()}>{line=><View class="gap-2">
             <Text class={title}>{line().text}</Text>
             <Button label="把这句对到当前播放位置" disabled={disabled} onPress={()=>shift(playhead()-playbackTime(line().start,d().study)+offset())}/>

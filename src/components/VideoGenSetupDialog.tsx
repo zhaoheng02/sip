@@ -388,9 +388,10 @@ export function VideoGenSetupDialog(props: VideoGenSetupDialogProps) {
             </View>
           </View>
 
-          <If when={Boolean(runningJob()?.previewPath)}>
+          <If when={props.open() && Boolean(runningJob()?.previewPath)}>
             <View class="rounded-xl border border-border bg-black/90 overflow-hidden items-center">
               <Video
+                testID="video-setup-preview-video"
                 src={
                   toFileUrl(runningJob()!.previewPath!)
                 }

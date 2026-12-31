@@ -1,11 +1,13 @@
 /**
- * [INPUT]: readingProgress 保存全局选择。ReadingProgress 提供阅读器使用的淡出时序和文字。
- * [OUTPUT]: ReadingProgressSettings 提供三种显示方式和可滚动的文章预览。可选 borderedTop 控制外部分割线。
+ * [INPUT]: readingProgress 保存进度和滚轮偏好。ReadingProgress 提供阅读器使用的淡出时序和文字。
+ * [OUTPUT]: Mac 与 Windows 可调整文章滚轮并就地试滚。ReadingProgressSettings 提供三种显示方式和可滚动的文章预览。可选 borderedTop 控制外部分割线。
  * [POS]: 挂载在「阅读与输出 › 正文与布局 › 阅读体验」顶部。预览用独立的滚动位置，不改阅读记录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { reduceMotion, Scroll, signal, Text, View, type ScrollRef } from "nsh";
-import { readingProgressMode, setReadingProgressMode, type ReadingProgressMode } from "../store/readingProgress";
+import { platform, reduceMotion, Scroll, signal, Text, View, type ScrollRef } from "nsh";
+import { ArtToggle } from "./ArtControls";
+import type { ArticleWheelSpeed } from "../utils/scrollFollowIntent";
+import { articleWheel, wheelMotion, wheelSpeed, readingProgressMode, setReadingProgressMode, type ReadingProgressMode } from "../store/readingProgress";
 import { t } from "../utils/i18n";
 import { Play } from "./Icons";
 import { createReadingPulse, ReadingProgressText } from "./ReadingProgress";
@@ -76,11 +78,35 @@ export function ReadingProgressSettings(props: { borderedTop?: boolean } = {}) {
           <Text testID="settings-reading-progress-hint" class="text-[12px] leading-[18px] text-foreground">{hint()}</Text>
           <Text class="text-[11.5px] leading-[17px] text-muted-foreground">{t("readingProgress.scope")}</Text>
         </View>
+        <If when={platform.os === "macos" || platform.os === "windows"}>
+          <View class="gap-1 pt-2 border-t border-border">
+            <View class="flex-row items-center justify-between flex-wrap gap-2">
+              <Text class="text-[13px] font-medium text-foreground">{t("articleWheel.title")}</Text>
+              <SipSegmentedControl<ArticleWheelSpeed>
+                options={() => [
+                  { id: "slow", label: t("articleWheel.slow"), testID: "article-wheel-slow" },
+                  { id: "normal", label: t("articleWheel.normal"), testID: "article-wheel-normal" },
+                  { id: "fast", label: t("articleWheel.fast"), testID: "article-wheel-fast" },
+                ]}
+                value={wheelSpeed.read} onChange={value => { void wheelSpeed.set(value); }}
+              />
+            </View>
+            <If when={!reduceMotion()} else={
+              <Text class="text-[12px] text-muted-foreground">{t("articleWheel.reduced")}</Text>
+            }>
+              <ArtToggle id="article-wheel-smooth" label={t("articleWheel.smooth")}
+                value={() => wheelMotion.read() === "smooth"}
+                change={on => { void wheelMotion.set(on ? "smooth" : "direct"); }} />
+            </If>
+            <Text class="text-[11.5px] leading-[17px] text-muted-foreground">{t("articleWheel.hint")}</Text>
+          </View>
+        </If>
       </View>
 
       <View class="relative overflow-hidden rounded-xl border border-border bg-background pt-3"
         style={{ width: wide() ? 250 : "100%", height: previewHeight + 44, flexShrink: 0 }}>
-        <Scroll ref={ref => { sample = ref; }} smoothWheel scrollEventThrottle={32} contentClass="items-center"
+        <Scroll ref={ref => { sample = ref; }} smoothWheel={articleWheel().smoothWheel}
+          wheelLineHeight={articleWheel().wheelLineHeight} scrollEventThrottle={32} contentClass="items-center"
           testID="settings-reading-progress-preview" accessibilityLabel={t("readingProgress.preview")}
           style={{ height: previewHeight, flexShrink: 0 }}
           onScroll={e => record(e.offset.y)} onScrollEnd={e => record(e.offset.y)}>

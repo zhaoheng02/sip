@@ -97,6 +97,31 @@ pub fn parse_cues(body: &str) -> Vec<Segment> {
     out
 }
 
+fn finalize_youtube_cues(out: &mut Vec<Segment>) {
+    if out.is_empty() { return; }
+    let mut cleaned: Vec<Segment> = Vec::with_capacity(out.len());
+    for mut seg in out.drain(..) {
+        if let Some(prev) = cleaned.last_mut() {
+            if seg.start >= prev.start && prev.end > seg.start {
+                prev.end = seg.start;
+            }
+            if (seg.start - prev.end).abs() < 1.5 {
+                if let Some(trimmed) = trim_rolling_overlap(&prev.text, &seg.text) {
+                    if trimmed.is_empty() { continue; }
+                    if trimmed.len() != seg.text.trim().len() {
+                        seg.text = trimmed;
+                        seg.words = None;
+                    }
+                }
+            }
+        }
+        if !seg.text.trim().is_empty() {
+            cleaned.push(seg);
+        }
+    }
+    *out = cleaned;
+}
+
 /// Podcasting 2.0 JSON transcript: {"segments":[{"startTime":..,"endTime":..,"body":".."}]}
 pub fn parse_podcast_json(body: &str) -> Vec<Segment> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return vec![] };
@@ -138,20 +163,31 @@ pub fn parse_youtube(body: &str) -> Vec<Segment> {
                             let off = s["tOffsetMs"].as_f64().unwrap_or(0.0);
                             Some(((t + off) / 1000.0, w))
                         }).collect();
+                        let start_sec = raw_pieces.first().map(|p| p.0).unwrap_or(t / 1000.0);
                         for (idx, (ws, w)) in raw_pieces.iter().enumerate() {
                             let we = raw_pieces.get(idx + 1).map(|p| p.0).unwrap_or(ev_end).max(*ws + 0.04);
                             words.push(WordTiming::new(*ws, we, w.clone()));
                         }
+                        out.push(Segment {
+                            speaker: None,
+                            start: start_sec,
+                            end: ev_end.max(start_sec + 0.04),
+                            text,
+                            words: (!words.is_empty()).then_some(words),
+                        });
+                    } else {
+                        out.push(Segment {
+                            speaker: None,
+                            start: t / 1000.0,
+                            end: (t + d) / 1000.0,
+                            text,
+                            words: None,
+                        });
                     }
-                    out.push(Segment { speaker: None,
-                        start: t / 1000.0,
-                        end: (t + d) / 1000.0,
-                        text,
-                        words: (!words.is_empty()).then_some(words),
-                    });
                 }
             }
         }
+        finalize_youtube_cues(&mut out);
         return out;
     }
     if trimmed.starts_with("WEBVTT") || trimmed.contains("-->") {

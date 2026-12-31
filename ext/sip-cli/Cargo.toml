@@ -14,22 +14,16 @@ name = "sip-cli"
 path = "src/main.rs"
 
 [dependencies]
-sip-native = { path = "../sip-native" }
-subcast-core = { path = "../subcast-core" }
-clap = { version = "4", features = ["derive", "env", "wrap_help"] }
-clap_complete = "4"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util", "fs", "net", "process", "signal"] }
-anyhow = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-dirs = "5"
-regex = "1"
-url = "2"
+sip-native = { path = "../sip-native", features = ["cli"] }
 
 [dev-dependencies]
+serde_json = "1"
 tempfile = "3"
 
 [profile.release]
 opt-level = "s"
 codegen-units = 16
+
+[[test]]
+name = "packaged"
+harness = false

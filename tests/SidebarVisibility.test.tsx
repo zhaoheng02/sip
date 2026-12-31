@@ -76,10 +76,24 @@ test("sidebarVisibility 纯函数正确处理 auto 空集合、showHn 继承与�
   expect(isSidebarModuleVisible(makeSettings({ showSocial: false, showHn: true }), "hn")).toBe(true);
   expect(isSidebarModuleVisible(makeSettings({ showSocial: true, showHn: false }), "hn")).toBe(false);
 
+  // History menu defaults to hidden and can be toggled on
+  expect(isSidebarModuleVisible(base, "history")).toBe(false);
+  expect(isSidebarModuleVisible(makeSettings({ showHistory: true }), "history")).toBe(true);
+  expect(isChannelHiddenBySidebar({ mode: "history", label: "最近浏览" }, base)).toBe(true);
+  expect(
+    isChannelHiddenBySidebar({ mode: "history", label: "最近浏览" }, makeSettings({ showHistory: true }))
+  ).toBe(false);
+  expect(buildHideModulePatch(makeSettings({ showHistory: true }), "history")).toEqual({
+    patch: { showHistory: false },
+    undoPatch: { showHistory: true },
+  });
+  expect(DEFAULT_SIDEBAR_VISIBILITY_PATCH.showHistory).toBe(false);
+
   // Top nav & Study section auto-collapse (3-drawer layout)
   const minimal = makeSettings({
     showAssistant: false,
     showDiscover: false,
+    showHistory: false,
     showForYou: false,
     showWalk: false,
     showBookshelf: false,
@@ -93,6 +107,7 @@ test("sidebarVisibility 纯函数正确处理 auto 空集合、showHn 继承与�
     sidebarHiddenKeys: [makeFolderHiddenKey("AI"), "show:yt-1"],
   });
   expect(hasVisibleTopNav(minimal)).toBe(false);
+  expect(hasVisibleTopNav({ ...minimal, showHistory: true })).toBe(true);
   expect(hasVisibleStudySection(minimal)).toBe(false);
   expect(isChannelHiddenBySidebar({ mode: "qiaomu", label: "乔木精选" }, minimal)).toBe(true);
   expect(isChannelHiddenBySidebar({ mode: "obsidian", sourceId: "o1", label: "网页剪藏" }, minimal)).toBe(true);
@@ -252,6 +267,7 @@ test("三抽屉侧栏支持剪藏与导入聚合、原地隐藏单项与分组�
   await app.waitFor("id:sidebar-all-subs");
   await app.waitFor("id:sidebar-more-btn");
   await app.waitFor("id:sidebar-discover-btn");
+  expect(app.shows("id:sidebar-history-btn")).toBe(false);
   await app.waitFor("id:sidebar-bookshelf-btn");
   await app.waitFor("id:sidebar-clips-btn");
   await app.waitFor("id:sidebar-saved-btn");
@@ -260,6 +276,30 @@ test("三抽屉侧栏支持剪藏与导入聚合、原地隐藏单项与分组�
 
   // Duplicate top「精选栏目」entry removed (unified into 乔木精选)
   expect(app.shows("id:sidebar-featured-btn")).toBe(false);
+  // Header history icon removed; sidebar「最近浏览」menu defaults to hidden
+  expect(app.shows("id:sidebar-history")).toBe(false);
+  expect(app.shows("id:sidebar-history-btn")).toBe(false);
+  // Bottom-left plugin icon removed in favor of dedicated collapsible「插件」section
+  expect(app.shows("id:sidebar-plugins-btn")).toBe(false);
+  await app.waitFor("id:sidebar-study-toggle-btn");
+  await app.waitFor("id:sidebar-plugins-section");
+  await app.waitFor("id:sidebar-plugins-add-btn");
+  await app.waitFor("id:sidebar-plugins-toggle-btn");
+  await app.waitFor("id:sidebar-plugins-market-btn");
+
+  // Collapsing & re-expanding「书房」toggles its study entries cleanly
+  await app.press("id:sidebar-study-toggle-btn");
+  expect(app.shows("id:sidebar-bookshelf-btn")).toBe(false);
+  expect(app.shows("id:sidebar-clips-btn")).toBe(false);
+  await app.press("id:sidebar-study-toggle-btn");
+  await app.waitFor("id:sidebar-bookshelf-btn");
+  await app.waitFor("id:sidebar-clips-btn");
+
+  // Collapsing & re-expanding「插件」toggles plugin entries cleanly
+  await app.press("id:sidebar-plugins-toggle-btn");
+  expect(app.shows("id:sidebar-plugins-market-btn")).toBe(false);
+  await app.press("id:sidebar-plugins-toggle-btn");
+  await app.waitFor("id:sidebar-plugins-market-btn");
 
   // Clicking「剪藏与导入」opens unified 3-tab segmented hub (全部 / 文章 / 音视频)
   await app.press("id:sidebar-clips-btn");
@@ -279,6 +319,7 @@ test("三抽屉侧栏支持剪藏与导入聚合、原地隐藏单项与分组�
   await app.waitFor("id:sidebar-edit-done-btn");
   await app.waitFor("id:sidebar-edit-summary");
   await app.waitFor("id:sidebar-edit-discover");
+  await app.waitFor("id:sidebar-edit-history");
   await app.waitFor("id:sidebar-edit-clips");
   await app.waitFor("id:sidebar-edit-qiaomu-collection");
   await app.waitFor("id:sidebar-edit-folder-0");
@@ -290,7 +331,14 @@ test("三抽屉侧栏支持剪藏与导入聚合、原地隐藏单项与分组�
   expect(app.shows("id:sidebar-add-btn")).toBe(false);
   expect(app.shows("id:sidebar-more-btn")).toBe(false);
 
-  // Uncheck top items, all 4 study entries, qiaomu collection, and first custom folder
+  // Enable「最近浏览」via edit mode checklist and verify it appears below Discover
+  await app.press("id:sidebar-edit-history");
+  await app.press("id:sidebar-edit-done-btn");
+  await app.waitFor("id:sidebar-history-btn");
+
+  // Re-enter edit mode and uncheck top items, all 4 study entries, qiaomu collection, and first custom folder
+  await app.press("id:sidebar-edit-btn");
+  await app.waitFor("id:sidebar-edit-done-btn");
   await app.press("id:sidebar-edit-for-you");
   await app.press("id:sidebar-edit-walk");
   await app.press("id:sidebar-edit-discover");
@@ -323,6 +371,7 @@ test("三抽屉侧栏支持剪藏与导入聚合、原地隐藏单项与分组�
   await app.press("id:sidebar-edit-done-btn");
 
   await app.waitFor("id:sidebar-discover-btn");
+  expect(app.shows("id:sidebar-history-btn")).toBe(false);
   await app.waitFor("id:sidebar-bookshelf-btn");
   await app.waitFor("id:sidebar-clips-btn");
   await app.waitFor("id:sidebar-saved-btn");

@@ -1,6 +1,6 @@
 """
 [INPUT]: 通过测试的本机候选凭据、两端任务编号、已知的非公开草稿编号及文件摘要。
-[OUTPUT]: 正式草稿同时指定版本标签和提交。核对后登记续传记录。向同版自有草稿预传安装包，签名清单留在本机。显式发版才变更目标并公开。
+[OUTPUT]: 先发 Mac 时复核空草稿和双架构差分。正式草稿同时指定版本标签和提交。核对后登记续传记录。向同版自有草稿预传安装包，签名清单留在本机。显式发版才变更目标并公开。
 [POS]: 仅经 release.sh 调用。复用 release_transfer 的八件云端复制、公开验包和续传记录。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -166,3 +166,68 @@ def record_promotion(tag, build, source, commit, body, *paths):
     with path.open("x", encoding="utf-8") as target:
         json.dump(dict(plan=final, expected=expected), target)
     return final, files, expected
+
+
+def empty_candidate(number, version, build):
+    # 保留已有预传。单独查附件列表，草稿详情会略过中断上传的占位文件。
+    record = json.loads(path_for(version).read_bytes())
+    plan = record["plan"]
+    require((str(plan["id"]), plan["version"], str(plan["build"])) == (number, version, build)
+            and record["complete"] is False and not (transfer.RECORDS / f"{number}.json").exists(),
+            "只接手本机登记且未完成预传的同版草稿")
+    assert_unique("v" + version, plan["id"])
+    if record.get("job"):
+        require(github(f"actions/runs/{record['job']}")["status"] == "completed", "上次复制仍在进行")
+    require(not require_private(plan)["assets"] and not github(f"releases/{number}/assets?per_page=100"),
+            "已有附件或未完成的上传，保留原草稿并停止")
+
+
+def mac_first(action, number, version, build, source):
+    import ci_candidate
+    import ci_verify
+    import ci_dispatch
+    tag = "v" + version
+    candidate = f"{version}+{build}"
+    head = transfer.git("rev-parse", "HEAD")
+    transfer.ensure_main(tag, head)
+    ci_candidate.clean(ROOT, head)
+    empty_candidate(number, version, build)
+    proof = transfer.RECORDS / f"mac-first-{number}.json"
+    if action == "verify":
+        require(head == source and ci_dispatch.candidate(json.loads((ROOT / "nsh.json").read_bytes()))
+                == candidate, "仅允许当前主干的下个补丁版本")
+        notes = ci_candidate.release_notes(ROOT, version)
+        require(notes, "缺少四语更新说明")
+        files = ci_verify.inventory(OUT, candidate, notes, mac_only=True)
+        for arch in ci_verify.CPUS:
+            ci_verify.verify_mac(arch, candidate, files)
+        ci_verify.signed_inputs(candidate)
+        ci_verify.verify_deltas(version, mac_only=True)
+        transfer.ensure_main(tag, source)
+        write(proof, json.dumps(dict(source=source, files=files)).encode())
+        return
+    require(action == "publish" and transfer.git("rev-parse", "HEAD^") == source
+            and transfer.git("diff", "--name-only", source, "HEAD") == "nsh.json", "版本提交不符")
+    old = json.loads(transfer.git("show", source + ":nsh.json"))
+    require((ROOT / "nsh.json").read_text() == ci_verify.desktop.versioned(old, version, build),
+            "版本提交包含额外变化")
+    saved = json.loads(proof.read_bytes())
+    require(saved["source"] == source and saved["files"] ==
+            {p.name: transfer.signature(p) for p in OUT.iterdir()}, "已验收的 Mac 文件发生变化")
+    expected = upload_set(saved["files"])
+    expected.update({k: saved["files"][k] for k in transfer.MANIFESTS})
+    body = (OUT / "RELEASE_NOTES.md").read_text()
+    plan = dict(id=int(number), version=version, build=int(build), source=source, commit=head,
+                notes_sha=hashlib.sha256(body.strip().encode()).hexdigest())
+    result = transfer.write_release(f"releases/{number}", "PATCH", dict(
+        tag_name=tag, name="Sip · 细品 " + tag, draft=True, target_commitish=head, body=body))
+    require(result["id"] == plan["id"] and result["draft"], "草稿编号或状态改变")
+    transfer.compare(transfer.draft(plan), {})
+    with (transfer.RECORDS / f"{number}.json").open("x") as target:
+        json.dump(dict(plan=plan, expected=expected), target)
+    transfer.resume(number, tag, build, OUT)
+
+
+if __name__ == "__main__":
+    import sys
+    mac_first(*sys.argv[1:])

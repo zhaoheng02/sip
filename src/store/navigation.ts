@@ -6,7 +6,7 @@
  */
 import { computed, signal } from "nsh";
 import type { ChannelSelection, StreamModality } from "../types";
-export type StreamFilter = "all" | "unread" | "bookmarked" | "transcribed" | "highlighted";
+export type StreamFilter = "all" | "unread" | "watched" | "bookmarked" | "transcribed" | "highlighted";
 export type LinkPlatform = "all" | "youtube" | "bilibili" | "xiaoyuzhou" | "other" | "local";
 export type HnSort = "default" | "points" | "comments";
 
@@ -63,6 +63,7 @@ function destination(ch: ChannelSelection) {
     case "media": return ["media", ch.collection, ch.showId];
     case "book-reader": return ["book-reader", ch.bookId];
     case "x_bookmarks": return ["x_bookmarks", ch.folder];
+    case "plugin-catalog": return ["plugin-catalog", ch.pluginId];
     default: return [ch.mode];
   }
 }

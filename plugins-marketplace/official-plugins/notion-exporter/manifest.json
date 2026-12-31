@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 2,
+  "id": "notion-exporter",
+  "name": "Notion 导出器",
+  "tagline": "将文章、金句与读书笔记一键写入指定 Notion 数据库。",
+  "description": "官方参考插件：通过 Notion 官方 API 将 Sip 中的文章、单条/批量划线及书籍笔记转换为结构化 Notion 页面（支持标题、来源链接、标签与分段正文）。所有凭据仅加密保存在本机，网络请求严格限制在 api.notion.com。",
+  "version": "1.1.0",
+  "author": "Sip Community",
+  "license": "MIT",
+  "homepage": "https://github.com/joeseesun/sip",
+  "repository": "https://github.com/joeseesun/sip",
+  "category": "export",
+  "runtime": "js-sandbox",
+  "entry": "main.js",
+  "capabilities": ["exporter"],
+  "exportTargets": ["article", "highlight", "highlights_batch", "book_notes"],
+  "mobileCompatible": true,
+  "tags": ["notion", "export", "highlights", "notes"],
+  "permissions": {
+    "domains": ["api.notion.com"],
+    "localNetwork": false,
+    "fs": "none",
+    "secrets": ["notionToken"],
+    "dataScopes": ["article", "highlight", "book"]
+  },
+  "settingsSchema": [
+    {
+      "key": "notionToken",
+      "label": "Notion Integration Token",
+      "description": "在 notion.so/my-integrations 创建内部集成后复制 secret_ 开头的令牌。",
+      "kind": "secret",
+      "required": true,
+      "placeholder": "secret_..."
+    },
+    {
+      "key": "databaseId",
+      "label": "目标数据库 ID",
+      "description": "打开目标 Notion 数据库链接，复制 32 位数据库 ID，并确保已在数据库右上角连接该集成。",
+      "kind": "string",
+      "required": true,
+      "placeholder": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "key": "titleProperty",
+      "label": "标题列名",
+      "description": "Notion 数据库中用于存放标题的属性名。",
+      "kind": "string",
+      "default": "Name",
+      "placeholder": "Name"
+    },
+    {
+      "key": "urlProperty",
+      "label": "来源链接列名（可选）",
+      "description": "如果数据库存在 URL 类型列，填入列名可自动写入原文链接。",
+      "kind": "string",
+      "default": "",
+      "placeholder": "URL"
+    },
+    {
+      "key": "tagsProperty",
+      "label": "标签列名（可选）",
+      "description": "如果数据库存在 Multi-select 类型列，填入列名可自动写入标签。",
+      "kind": "string",
+      "default": "",
+      "placeholder": "Tags"
+    }
+  ]
+}

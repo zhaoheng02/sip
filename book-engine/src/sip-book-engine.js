@@ -1,6 +1,6 @@
 /**
  * [INPUT]: PDF.js TextLayer 读取缓存的文本、字体与页坐标。qiaomu-reader 提供 CMaps 和 WASM。Foliate、Marked 与文本解析器加载其他书籍。book-engine.css 和系统滚动条决定可视范围。
- * [OUTPUT]: PDF 按页加载笔迹和文本框，向宿主提交变更。通过 window.nsh.postMessage 通知宿主。PDF 选区遵循原字宽和行尾。PDF 封面跳过近纯白画布避免保存解码失败页。文本章节按受限 HTML 加载。换页前清除旧页偏移。videoChapterReady 单独返回当前章。视频任务独立于普通问答的长度预算。
+ * [OUTPUT]: 选文和按住翻屏键时拦截重复翻页。按 Foliate 当前章节索引连续生成朗读内容与 CFI，不在章节边界跳回开头。 可见原句随位置回传。只有同书唯一匹配时跳转到接续原句。PDF 按页加载笔迹和文本框，向宿主提交变更。通过 window.nsh.postMessage 通知宿主。PDF 选区遵循原字宽和行尾。PDF 封面跳过近纯白画布避免保存解码失败页。文本章节按受限 HTML 加载。换页前清除旧页偏移。videoChapterReady 单独返回当前章。视频任务独立于普通问答的长度预算。
  * [POS]: WKWebView 与 WebView2 的离线阅读画布。支持 EPUB、PDF、MOBI、AZW3、FB2、CBZ、Markdown、TXT 和 HTML。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,6 +9,7 @@ import { Overlayer } from "foliate-js/overlayer.js";
 import { searchMatcher } from "foliate-js/search.js";
 import { textWalker } from "foliate-js/text-walker.js";
 import { Marked } from "marked";
+import { SipContinuousScroller } from "./continuous-scroller.js";
 import { render as renderPeleMermaid } from "../../src/vendor/pele.js";
 import { getDocument, TextLayer } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { WorkerMessageHandler } from "pdfjs-dist/legacy/build/pdf.worker.mjs";
@@ -19,6 +20,20 @@ import { PdfFourViewController } from "./pdf-bilingual-view.js";
 import { PdfMarkupController } from "./pdf-markup.js";
 import { extractPdfPageBlocks } from "./pdf-layout.js";
 import { PdfXrefIndex, extractTextCrossRefs } from "./pdf-xrefs.js";
+import {
+  DEFAULT_PDF_VIRTUAL_RADIUS,
+  computeCappedPdfScale,
+  computePdfVirtualWindow,
+  pickNextPdfPageToRender,
+  viewportRectFromPdfRect,
+} from "./pdf-render-budget.js";
+import {
+  canElementScrollVertically,
+  createWheelPageTurnState,
+  isInteractiveClickTarget,
+  resolvePageWidthLimit,
+  resolveTapZone,
+} from "./page-turn.js";
 import {
   packPdfDocumentContext,
   pdfPageKind,
@@ -68,6 +83,33 @@ const HIGHLIGHT_STROKES = {
   sky: "#2563EB",
   blue: "#2563EB",
 };
+
+let cachedPdfBlobFormat = null;
+function detectPdfBlobFormat() {
+  if (cachedPdfBlobFormat) return cachedPdfBlobFormat;
+  cachedPdfBlobFormat = new Promise((resolve) => {
+    try {
+      const c = document.createElement("canvas");
+      c.width = 2;
+      c.height = 2;
+      c.toBlob(
+        (blob) => {
+          c.width = c.height = 0;
+          if (blob && blob.type === "image/webp") {
+            resolve({ mime: "image/webp", quality: 0.9 });
+          } else {
+            resolve({ mime: "image/jpeg", quality: 0.9 });
+          }
+        },
+        "image/webp",
+        0.9
+      );
+    } catch {
+      resolve({ mime: "image/jpeg", quality: 0.9 });
+    }
+  });
+  return cachedPdfBlobFormat;
+}
 
 function isCanvasBlankWhite(ctx, width, height) {
   if (!ctx || width <= 0 || height <= 0) return true;
@@ -209,6 +251,147 @@ function extractSelectionContext(range, selectedText) {
   return { contextBefore: before, contextAfter: after };
 }
 
+function normalizeMatchText(s) {
+  return String(s || "").replace(/\s+/g, "").toLowerCase();
+}
+
+function buildNormalizedTextMap(root, options = {}) {
+  const skipClass = options.skipClass || null;
+  const doc = root?.ownerDocument || document;
+  const map = [];
+  let norm = "";
+  if (!root) return { norm, map };
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const p = node.parentElement;
+      if (!p) return NodeFilter.FILTER_REJECT;
+      const tag = p.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return NodeFilter.FILTER_REJECT;
+      if (skipClass && p.closest?.(`.${skipClass}`)) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let tn;
+  while ((tn = walker.nextNode())) {
+    const val = tn.nodeValue || "";
+    for (let i = 0; i < val.length; i++) {
+      const ch = val[i];
+      if (/\s/.test(ch)) continue;
+      norm += ch.toLowerCase();
+      map.push({ node: tn, offset: i });
+    }
+  }
+  return { norm, map };
+}
+
+function findNormalizedMatchRange(doc, root, quoteOrig, contextBefore = "", contextAfter = "", options = {}) {
+  const needle = normalizeMatchText(quoteOrig);
+  if (!needle || !doc || !root) return null;
+  const { norm, map } = buildNormalizedTextMap(root, options);
+  if (!norm || norm.length < needle.length) return null;
+
+  const candidates = [];
+  let from = 0;
+  while (from <= norm.length - needle.length) {
+    const idx = norm.indexOf(needle, from);
+    if (idx < 0) break;
+    candidates.push(idx);
+    from = idx + Math.max(1, needle.length > 2 ? 1 : needle.length);
+    if (candidates.length >= 40) break;
+  }
+  if (!candidates.length) return null;
+
+  let bestIdx = candidates[0];
+  if (candidates.length > 1 && (contextBefore || contextAfter)) {
+    const beforeNorm = normalizeMatchText(contextBefore);
+    const afterNorm = normalizeMatchText(contextAfter);
+    let bestScore = -1;
+    for (const idx of candidates) {
+      let score = 0;
+      if (beforeNorm) {
+        const preWindow = norm.slice(Math.max(0, idx - beforeNorm.length), idx);
+        const minL = Math.min(preWindow.length, beforeNorm.length);
+        for (let k = 1; k <= minL; k++) {
+          if (preWindow[preWindow.length - k] === beforeNorm[beforeNorm.length - k]) score++;
+          else break;
+        }
+      }
+      if (afterNorm) {
+        const endPos = idx + needle.length;
+        const postWindow = norm.slice(endPos, endPos + afterNorm.length);
+        const minL = Math.min(postWindow.length, afterNorm.length);
+        for (let k = 0; k < minL; k++) {
+          if (postWindow[k] === afterNorm[k]) score++;
+          else break;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = idx;
+      }
+    }
+  }
+
+  const startEntry = map[bestIdx];
+  const endEntry = map[bestIdx + needle.length - 1];
+  if (!startEntry || !endEntry) return null;
+  try {
+    const range = doc.createRange();
+    range.setStart(startEntry.node, startEntry.offset);
+    range.setEnd(endEntry.node, endEntry.offset + 1);
+    return range.collapsed ? null : range;
+  } catch {
+    return null;
+  }
+}
+
+function mergeNormalizedLineRects(clientRects, shellRect) {
+  if (!shellRect || shellRect.width <= 0 || shellRect.height <= 0) return [];
+  const raw = [];
+  for (const r of clientRects) {
+    if (!r || r.width < 1 || r.height < 1) continue;
+    // Clamp to page shell bounds
+    const left = Math.max(shellRect.left, r.left);
+    const top = Math.max(shellRect.top, r.top);
+    const right = Math.min(shellRect.right, r.right);
+    const bottom = Math.min(shellRect.bottom, r.bottom);
+    if (right - left < 1 || bottom - top < 1) continue;
+    raw.push({
+      left: left - shellRect.left,
+      top: top - shellRect.top,
+      right: right - shellRect.left,
+      bottom: bottom - shellRect.top,
+      height: bottom - top,
+    });
+  }
+  raw.sort((a, b) => a.top - b.top || a.left - b.left);
+  const merged = [];
+  for (const cur of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev) {
+      const yOverlap = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
+      const minH = Math.min(prev.height, cur.height);
+      const gap = cur.left - prev.right;
+      if (yOverlap > minH * 0.45 && gap >= -6 && gap <= 4) {
+        prev.left = Math.min(prev.left, cur.left);
+        prev.top = Math.min(prev.top, cur.top);
+        prev.right = Math.max(prev.right, cur.right);
+        prev.bottom = Math.max(prev.bottom, cur.bottom);
+        prev.height = prev.bottom - prev.top;
+        continue;
+      }
+    }
+    merged.push({ ...cur });
+  }
+  const round4 = (n) => Math.round(n * 10000) / 10000;
+  return merged.map((r) => ({
+    x: round4(Math.max(0, Math.min(1, r.left / shellRect.width))),
+    y: round4(Math.max(0, Math.min(1, r.top / shellRect.height))),
+    width: round4(Math.max(0, Math.min(1, (r.right - r.left) / shellRect.width))),
+    height: round4(Math.max(0, Math.min(1, (r.bottom - r.top) / shellRect.height))),
+  })).filter((r) => r.width > 0 && r.height > 0);
+}
+
 function matchingOcrLineRects(sentence, lines, width, height, progressRatio = 0) {
   if (!Array.isArray(lines) || !lines.length) return [];
   const needle = String(sentence || "").replace(/\s+/g, "").toLowerCase();
@@ -262,7 +445,29 @@ function matchingOcrLineRects(sentence, lines, width, height, progressRatio = 0)
   return rects;
 }
 
-const TTS_HIGHLIGHT_COLOR = "rgba(233, 111, 26, 0.20)";
+function getTtsFallbackHighlightColor(appearance) {
+  if (appearance?.eink) return "#000000";
+  return resolveTheme(appearance?.theme).dark ? "#FFA45C" : "#E96F1A";
+}
+
+function drawTtsUnderlineShape(rects, opts) {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const shape = document.createElementNS(svgNS, "g");
+  const stroke = opts?.color || "#E96F1A";
+  for (const r of rects || []) {
+    if (r.width < 1 || r.height < 1) continue;
+    const line = document.createElementNS(svgNS, "line");
+    line.setAttribute("x1", String(r.left));
+    line.setAttribute("x2", String(r.right));
+    line.setAttribute("y1", String(r.bottom + 1.5));
+    line.setAttribute("y2", String(r.bottom + 1.5));
+    line.setAttribute("stroke", stroke);
+    line.setAttribute("stroke-width", "2");
+    line.setAttribute("stroke-linecap", "round");
+    shape.appendChild(line);
+  }
+  return shape;
+}
 const TEXT_EXTENSIONS = new Set(["md", "markdown", "txt", "html", "htm"]);
 const CHAPTER_RE = /^(?:第[零〇一二三四五六七八九十百千万两\d]+[章回卷部节篇](?:\s.*|[^\s]{0,35})|(?:chapter|part|book)\s+(?:\d+|[ivxlcdm]+)\b.*|序章|序言|前言|楔子|尾声|后记)$/iu;
 
@@ -396,6 +601,7 @@ function buildSectionCss(appearance) {
     ? "*{transition:none!important;animation:none!important;} html,body{background:#ffffff!important;color:#000000!important;}\n"
     : "";
   const imgCss = appearance.showImages === false ? "img,svg,picture{display:none!important;}\n" : "";
+  const ttsLineColor = getTtsFallbackHighlightColor(appearance);
 
   return `${BUNDLED_FONT_FACES}${customFace}${latinFaceCss}
 html {
@@ -416,6 +622,7 @@ body, body p, body li, body blockquote, body dd, body dt {
   font-kerning: normal;
   font-feature-settings: "palt" 1;
   line-break: strict;
+  text-underline-offset: 0.22em;
 }
 body.sip-tts-spotlight p,
 body.sip-tts-spotlight li,
@@ -448,12 +655,19 @@ a[href] {
 ::selection {
   background: rgba(233, 111, 26, 0.22);
 }
+::highlight(sip-tts) {
+  background-color: transparent;
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-color: ${ttsLineColor};
+  text-decoration-thickness: 2px;
+}
 .-epub-media-overlay-active,
 .media-overlay-active,
 .sip-smil-active {
-  background: rgba(233, 111, 26, 0.20) !important;
-  border-radius: 4px !important;
-  box-shadow: 0 0 0 2px rgba(233, 111, 26, 0.14) !important;
+  background: transparent !important;
+  text-decoration: underline solid ${ttsLineColor} 2px !important;
+  text-underline-offset: 0.22em !important;
 }
 img {
   max-width: 100%;
@@ -465,6 +679,7 @@ ${spacerCss}${einkCss}${imgCss}`;
 function applyRootTheme(appearance) {
   const theme = resolveTheme(appearance.theme);
   const root = document.documentElement;
+  root.dataset.theme = theme.dark ? "dark" : "light";
   root.style.setProperty("--sip-accent", appearance.eink ? "#000000" : theme.dark ? "#FFA45C" : "#E96F1A");
   root.style.setProperty("--sip-bg", appearance.eink ? "#ffffff" : theme.bg);
   root.style.setProperty("--sip-text", appearance.eink ? "#000000" : theme.text);
@@ -767,22 +982,22 @@ function serializeToc(items, depth = 0) {
 }
 
 // ── Sentence Splitter for TTS ────────────────────────────────────────────────
-function splitSentences(text) {
-  const clean = String(text || "").replace(/\s+/g, " ").trim();
-  if (!clean) return [];
-  const raw = clean.split(/(?<=[。！？.!?；;])\s*/u).filter((s) => s.trim().length > 0);
-  const out = [];
-  let buf = "";
-  for (const part of raw) {
-    if ((buf + " " + part).trim().length < 180) {
-      buf = (buf ? buf + " " : "") + part;
-    } else {
-      if (buf) out.push(buf.trim());
-      buf = part;
-    }
+import { speechCut } from "../../src/utils/speechPlan.ts";
+// 书页使用未折叠的 UTF-16 范围生成 CFI。小数点、版本号和英文词保持完整。
+function speechRanges(text) {
+  const result = [];
+  let start = 0;
+  while (start < text.length) {
+    const size = speechCut(text.slice(start,start+97),96);
+    const end = start + size;
+    const line = text.slice(start,end).replace(/\s+/g," ").trim();
+    if (/[\p{L}\p{N}]/u.test(line)) result.push({text:line,start,end});
+    start = end;
   }
-  if (buf.trim()) out.push(buf.trim());
-  return out;
+  return result;
+}
+function splitSentences(text) {
+  return speechRanges(String(text || "")).map(r => r.text);
 }
 
 // ── Main Engine Controller ───────────────────────────────────────────────────
@@ -799,6 +1014,9 @@ class SipBookController {
       textAlign: "left",
       columns: "1",
       readMode: "paginated",
+      clickTurnPage: true,
+      wheelTurnPage: true,
+      pageWidth: "standard",
       compactEpubSpacers: true,
       eink: false,
       showImages: true,
@@ -807,10 +1025,27 @@ class SipBookController {
     this.vocabWords = [];
     this.bilingualEnabled = false;
     this.lastDblClickAt = 0;
+    this.lastDblClickPoint = null;
+    this.lastAnnotationClickAt = 0;
+    this.wheelState = createWheelPageTurnState();
+    this.hostPointerDown = null;
     this.foliateView = null;
     this.foliateTextBook = null;
     this.foliateResizeObserver = null;
     this.foliateSearchHits = [];
+    this.continuousScroller = null;
+    this.waterfallActive = false;
+    this.waterfallHighlightKeys = new WeakMap();
+    this.lastFoliateCfi = "";
+    this.lastEmittedAiContextKey = "";
+    this.dragSelectionState = null;
+    this.pdfDragState = null;
+    this.wheelAccumX = 0;
+    this.wheelAccumY = 0;
+    this.wheelLastAt = 0;
+    this.wheelCooldownUntil = 0;
+    this.wheelPeakDelta = 0;
+    this.overlayerRedrawRaf = 0;
     this.activeSelection = null;
 
     // PDF state
@@ -825,7 +1060,17 @@ class SipBookController {
     this.pdfAnnotationsCache = new Map();
     this.pdfOcrCache = new Map();
     this.pdfCanvasCache = new Map();
+    this.pdfPendingRevokeUrls = new Set();
+    this.pdfLoadedPageRefs = new Map();
     this.pdfActiveTasks = new Map();
+    this.pdfVisiblePages = new Set();
+    this.pdfRenderQueue = new Map();
+    this.pdfRenderingCount = 0;
+    this.pdfDrainScheduled = false;
+    this.pdfRelocateTimer = null;
+    this.pdfAiExtractPromise = null;
+    this.pdfAiExtractKey = "";
+    this.lastEmittedAiContextKey = "";
     this.pdfRenderEpoch = 0;
     this.pdfLayoutMode = "";
     this.pdfReturnStack = [];
@@ -843,19 +1088,30 @@ class SipBookController {
     this.activeTtsCfi = null;
     this.activeTtsDoc = null;
     this.activeTtsRange = null;
+    this.activeTtsPaintKind = null;
+    this.ttsRangeMap?.clear?.();
+    this.ttsHighlightSeq = (this.ttsHighlightSeq || 0) + 1;
+    this.userNavigatingUntil = 0;
     this.activeTtsSentence = "";
     this.activeTtsPage = 0;
     this.ttsTurnedForSentence = false;
+    this.ttsRangeMap = new Map();
+    this.ttsHighlightSeq = 0;
     this.ttsNavigating = false;
+    this.ttsNavigatingUntil = 0;
+    this.ttsNavTimer = null;
+    this.userNavigatingUntil = 0;
     this.foliateNoteBadges = new Map();
     this.boundaryArmedDir = 0;
     this.boundaryArmTimer = null;
     this.mediaOverlayAvailable = false;
     this.mediaOverlayPlaying = false;
     this.mediaOverlayRate = 1.0;
+    this.bindHostEvents();
   }
 
   destroyCurrent() {
+    this.cancelResizeHighlight();
     this.activeSelection = null;
     this.foliateSearchHits = [];
     this.pdfSearchHits = [];
@@ -867,6 +1123,20 @@ class SipBookController {
     if (this.foliateResizeObserver) {
       this.foliateResizeObserver.disconnect();
       this.foliateResizeObserver = null;
+    }
+    if (this.continuousScroller) {
+      this.continuousScroller.destroy();
+      this.continuousScroller = null;
+    }
+    this.waterfallActive = false;
+    this.waterfallHighlightKeys = new WeakMap();
+    this.lastFoliateCfi = "";
+    this.lastEmittedAiContextKey = "";
+    this.dragSelectionState = null;
+    this.pdfDragState = null;
+    if (this.overlayerRedrawRaf) {
+      cancelAnimationFrame(this.overlayerRedrawRaf);
+      this.overlayerRedrawRaf = 0;
     }
     if (this.foliateView) {
       const book = this.foliateView.book;
@@ -883,6 +1153,14 @@ class SipBookController {
       this.pdfObserver.disconnect();
       this.pdfObserver = null;
     }
+    if (this.pdfRelocateTimer) {
+      clearTimeout(this.pdfRelocateTimer);
+      this.pdfRelocateTimer = null;
+    }
+    this.pdfRenderQueue.clear();
+    this.pdfVisiblePages.clear();
+    this.pdfAiExtractPromise = null;
+    this.pdfAiExtractKey = "";
     this.cancelAllPdfRenderTasks();
     this.clearPdfCanvasCache();
     this.hidePdfLinkPreview();
@@ -899,6 +1177,7 @@ class SipBookController {
       this.pdfDoc = null;
     }
     this.pdfRenderedPages.clear();
+    this.pdfLoadedPageRefs.clear();
     this.pdfTextCache.clear();
     this.pdfTextContentCache.clear();
     this.pdfAnnotationsCache.clear();
@@ -909,6 +1188,10 @@ class SipBookController {
     this.foliateNoteBadges.clear();
     this.activeTtsDoc = null;
     this.activeTtsRange = null;
+    this.activeTtsPaintKind = null;
+    this.ttsRangeMap?.clear?.();
+    this.ttsHighlightSeq = (this.ttsHighlightSeq || 0) + 1;
+    this.userNavigatingUntil = 0;
     hideNoteTooltip();
     document.getElementById("sip-lightbox")?.remove();
     const fHost = document.getElementById("sip-foliate-host");
@@ -922,6 +1205,7 @@ class SipBookController {
     this.destroyCurrent();
     setError("");
     setLoading(true, "正在加载书籍…");
+    this.userSearch = false;
     this.bookId = cmd.bookId;
     this.fileName = cmd.fileName || "book.epub";
     if (cmd.appearance) this.appearance = { ...this.appearance, ...cmd.appearance };
@@ -968,16 +1252,24 @@ class SipBookController {
     host.replaceChildren(view);
 
     view.addEventListener("relocate", (e) => {
-      if (this.foliateView !== view) return;
+      if (this.foliateView !== view || this.waterfallActive) return;
+      this.cancelResizeHighlight();
       const d = e.detail || {};
-      const reason = this.ttsNavigating ? "tts-follow" : (d.reason || "");
+      if (d.cfi) this.lastFoliateCfi = d.cfi;
+      const reason = this.isTtsNavigating()
+        ? "tts-follow"
+        : (this.isUserNavigating() ? "user" : (d.reason || ""));
+      this.readingGeneration = (this.readingGeneration || 0) + 1;
       postToHost("relocate", {
+        bookId: this.bookId,
+        visibleText: d.range?.toString().trim().slice(0, 96) || "",
         cfi: d.cfi || "",
         fraction: Number.isFinite(d.fraction) ? d.fraction : 0,
         page: d.location?.current ? d.location.current + 1 : (d.pageItem?.label ? Number(d.pageItem.label) || 1 : 1),
         totalPages: d.location?.total || 0,
         chapterTitle: d.tocItem?.label || "",
-        chapterIndex: Number.isInteger(d.index) ? d.index : 0,
+        chapterIndex: this.foliateSectionIndex(d) ?? 0,
+        activeTtsVisible: this.isActiveTtsVisibleInViewport(),
         reason,
       });
     });
@@ -1003,94 +1295,12 @@ class SipBookController {
       const { draw, annotation, doc } = e.detail || {};
       if (!draw || !annotation) return;
       if (annotation.isTts) {
-        draw((rects, opts) => {
-          const shape = Overlayer.highlight(rects, opts);
-          shape.style.removeProperty("opacity");
-          return shape;
-        }, { color: TTS_HIGHLIGHT_COLOR });
+        draw(drawTtsUnderlineShape, { color: getTtsFallbackHighlightColor(this.appearance) });
         return;
       }
       const colorId = annotation.colorId || "amber";
-      const style = annotation.style || "marker";
-      const stroke = HIGHLIGHT_STROKES[colorId] || HIGHLIGHT_STROKES.amber;
-      const noteText = String(annotation.note || "").trim();
-      const secKey = annotation.value || annotation.id || "";
       if (HIGHLIGHT_FILLS[colorId]) {
-        draw((rects, opts) => {
-          const svgNS = "http://www.w3.org/2000/svg";
-          let shape;
-          if (style === "underline") {
-            shape = document.createElementNS(svgNS, "g");
-            for (const r of rects) {
-              if (r.width < 1 || r.height < 1) continue;
-              const line = document.createElementNS(svgNS, "line");
-              line.setAttribute("x1", String(r.left));
-              line.setAttribute("x2", String(r.right));
-              line.setAttribute("y1", String(r.bottom));
-              line.setAttribute("y2", String(r.bottom));
-              line.setAttribute("stroke", stroke);
-              line.setAttribute("stroke-width", "2");
-              line.setAttribute("stroke-linecap", "round");
-              shape.appendChild(line);
-            }
-          } else if (style === "wavy") {
-            shape = document.createElementNS(svgNS, "g");
-            for (const r of rects) {
-              if (r.width < 2 || r.height < 1) continue;
-              const path = document.createElementNS(svgNS, "path");
-              let d = `M ${r.left} ${r.bottom + 1.5}`;
-              const step = 6;
-              let x = r.left;
-              let up = true;
-              while (x + step <= r.right + 1) {
-                const mid = x + step / 2;
-                const end = Math.min(x + step, r.right);
-                d += ` Q ${mid} ${r.bottom + (up ? -1.4 : 4.2)} ${end} ${r.bottom + 1.5}`;
-                x += step;
-                up = !up;
-              }
-              path.setAttribute("d", d);
-              path.setAttribute("fill", "none");
-              path.setAttribute("stroke", stroke);
-              path.setAttribute("stroke-width", "1.7");
-              path.setAttribute("stroke-linecap", "round");
-              shape.appendChild(path);
-            }
-          } else {
-            shape = Overlayer.highlight(rects, opts);
-            shape.style.removeProperty("opacity");
-          }
-          if (noteText && rects.length) {
-            const last = rects[rects.length - 1];
-            const cx = last.right + 9;
-            const cy = last.top + Math.min(last.height * 0.4, 9);
-            const badge = document.createElementNS(svgNS, "g");
-            const circle = document.createElementNS(svgNS, "circle");
-            circle.setAttribute("cx", String(cx));
-            circle.setAttribute("cy", String(cy));
-            circle.setAttribute("r", "7");
-            circle.setAttribute("fill", stroke);
-            circle.setAttribute("opacity", "0.92");
-            const dot = document.createElementNS(svgNS, "circle");
-            dot.setAttribute("cx", String(cx));
-            dot.setAttribute("cy", String(cy));
-            dot.setAttribute("r", "2.1");
-            dot.setAttribute("fill", "#FFFFFF");
-            badge.appendChild(circle);
-            badge.appendChild(dot);
-            shape.appendChild(badge);
-            if (doc) {
-              if (!this.foliateNoteBadges.has(doc)) this.foliateNoteBadges.set(doc, new Map());
-              this.foliateNoteBadges.get(doc).set(secKey, {
-                left: cx - 9, top: cy - 9, right: cx + 9, bottom: cy + 9,
-                width: 18, height: 18, note: noteText,
-              });
-            }
-          } else if (doc && this.foliateNoteBadges.has(doc)) {
-            this.foliateNoteBadges.get(doc).delete(secKey);
-          }
-          return shape;
-        }, { color: HIGHLIGHT_FILLS[colorId] });
+        draw((rects, opts) => this.buildHighlightShape(rects, opts, annotation, doc), { color: HIGHLIGHT_FILLS[colorId] });
       } else {
         draw(Overlayer.outline, { color: "#E96F1A" });
       }
@@ -1098,8 +1308,9 @@ class SipBookController {
 
     view.addEventListener("show-annotation", (e) => {
       const { value, range } = e.detail || {};
-      const hit = this.highlights.find((h) => h.locationCfi === value);
+      const hit = this.highlights.find((h) => h.locationCfi === value || h.id === value);
       if (hit) {
+        this.lastAnnotationClickAt = Date.now();
         const rect = this.rangeToHostRect(range);
         postToHost("highlightClick", { id: hit.id, rect });
       }
@@ -1126,8 +1337,9 @@ class SipBookController {
     if (view.mediaOverlay) {
       const activeCls = view.book?.media?.activeClass || "-epub-media-overlay-active";
       if (activeCls && activeCls !== "-epub-media-overlay-active") {
+        const activeTheme = resolveTheme(this.appearance.theme);
         view.renderer?.setStyles?.(
-          `${buildSectionCss(this.appearance)}\n.${activeCls.replace(/[^a-zA-Z0-9_-]/g, "")}{background:rgba(233,111,26,0.20)!important;border-radius:4px!important;}`
+          `${buildSectionCss(this.appearance)}\n.${activeCls.replace(/[^a-zA-Z0-9_-]/g, "")}{background:${activeTheme.dark ? "#DBDBDF" : "#38383D"}!important;color:${activeTheme.bg}!important;border-radius:4px!important;padding:2px 3px!important;margin:0 -3px!important;-webkit-box-decoration-break:clone!important;box-decoration-break:clone!important;}`
         );
       }
       view.mediaOverlay.addEventListener("highlight", (ev) => {
@@ -1160,17 +1372,26 @@ class SipBookController {
     this.foliateResizeObserver.observe(host);
 
     // Restore saved position gracefully
-    const initOpts = {};
-    if (cmd.initialCfi) initOpts.lastLocation = cmd.initialCfi;
-    else if (typeof cmd.initialFraction === "number" && cmd.initialFraction > 0) {
-      initOpts.lastLocation = { fraction: Math.max(0, Math.min(1, cmd.initialFraction)) };
+    const initTarget = cmd.initialCfi
+      ? cmd.initialCfi
+      : (typeof cmd.initialFraction === "number" && cmd.initialFraction > 0
+          ? { fraction: Math.max(0, Math.min(1, cmd.initialFraction)) }
+          : null);
+    if (initTarget && typeof initTarget === "string") this.lastFoliateCfi = initTarget;
+
+    const wantWaterfall = this.appearance.readMode === "scroll" && !view.isFixedLayout;
+    if (wantWaterfall) {
+      await this.activateWaterfallMode(initTarget || 0, "init");
     } else {
-      initOpts.showTextStart = true;
-    }
-    try {
-      await view.init(initOpts);
-    } catch {
-      try { await view.goToTextStart(); } catch { await view.goTo(0); }
+      const initOpts = {};
+      if (initTarget) initOpts.lastLocation = initTarget;
+      else initOpts.showTextStart = true;
+      try {
+        await view.init(initOpts);
+      } catch {
+        try { await view.goToTextStart(); } catch { await view.goTo(0); }
+      }
+      if (view.lastLocation?.cfi) this.lastFoliateCfi = view.lastLocation.cfi;
     }
 
     // Extract metadata, TOC, and optional cover
@@ -1213,14 +1434,205 @@ class SipBookController {
     });
   }
 
+  getActiveFoliateContents() {
+    if (this.waterfallActive && this.continuousScroller) {
+      return this.continuousScroller.getContents();
+    }
+    return this.foliateView?.renderer?.getContents?.() || [];
+  }
+
+  buildHighlightShape(rects, opts, annotation, doc) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const colorId = annotation.colorId || "amber";
+    const style = annotation.style || "marker";
+    const stroke = HIGHLIGHT_STROKES[colorId] || HIGHLIGHT_STROKES.amber;
+    const noteText = String(annotation.note || "").trim();
+    const secKey = annotation.value || annotation.id || "";
+    let shape;
+    if (style === "underline") {
+      shape = document.createElementNS(svgNS, "g");
+      for (const r of rects) {
+        if (r.width < 1 || r.height < 1) continue;
+        const line = document.createElementNS(svgNS, "line");
+        line.setAttribute("x1", String(r.left));
+        line.setAttribute("x2", String(r.right));
+        line.setAttribute("y1", String(r.bottom));
+        line.setAttribute("y2", String(r.bottom));
+        line.setAttribute("stroke", stroke);
+        line.setAttribute("stroke-width", "2");
+        line.setAttribute("stroke-linecap", "round");
+        shape.appendChild(line);
+      }
+    } else if (style === "wavy") {
+      shape = document.createElementNS(svgNS, "g");
+      for (const r of rects) {
+        if (r.width < 2 || r.height < 1) continue;
+        const path = document.createElementNS(svgNS, "path");
+        let d = `M ${r.left} ${r.bottom + 1.5}`;
+        const step = 6;
+        let x = r.left;
+        let up = true;
+        while (x + step <= r.right + 1) {
+          const mid = x + step / 2;
+          const end = Math.min(x + step, r.right);
+          d += ` Q ${mid} ${r.bottom + (up ? -1.4 : 4.2)} ${end} ${r.bottom + 1.5}`;
+          x += step;
+          up = !up;
+        }
+        path.setAttribute("d", d);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", stroke);
+        path.setAttribute("stroke-width", "1.7");
+        path.setAttribute("stroke-linecap", "round");
+        shape.appendChild(path);
+      }
+    } else {
+      shape = Overlayer.highlight(rects, opts);
+      shape.style.removeProperty("opacity");
+    }
+    if (noteText && rects.length) {
+      const last = rects[rects.length - 1];
+      const cx = last.right + 9;
+      const cy = last.top + Math.min(last.height * 0.4, 9);
+      const badge = document.createElementNS(svgNS, "g");
+      const circle = document.createElementNS(svgNS, "circle");
+      circle.setAttribute("cx", String(cx));
+      circle.setAttribute("cy", String(cy));
+      circle.setAttribute("r", "7");
+      circle.setAttribute("fill", stroke);
+      circle.setAttribute("opacity", "0.92");
+      const dot = document.createElementNS(svgNS, "circle");
+      dot.setAttribute("cx", String(cx));
+      dot.setAttribute("cy", String(cy));
+      dot.setAttribute("r", "2.1");
+      dot.setAttribute("fill", "#FFFFFF");
+      badge.appendChild(circle);
+      badge.appendChild(dot);
+      shape.appendChild(badge);
+      if (doc) {
+        if (!this.foliateNoteBadges.has(doc)) this.foliateNoteBadges.set(doc, new Map());
+        this.foliateNoteBadges.get(doc).set(secKey, {
+          left: cx - 9, top: cy - 9, right: cx + 9, bottom: cy + 9,
+          width: 18, height: 18, note: noteText,
+        });
+      }
+    } else if (doc && this.foliateNoteBadges.has(doc)) {
+      this.foliateNoteBadges.get(doc).delete(secKey);
+    }
+    return shape;
+  }
+
+  scheduleOverlayerRedraw() {
+    if (this.overlayerRedrawRaf) return;
+    this.overlayerRedrawRaf = requestAnimationFrame(() => {
+      this.overlayerRedrawRaf = 0;
+      if (this.waterfallActive && this.continuousScroller) {
+        this.continuousScroller.redrawAllOverlayers();
+      } else {
+        this.foliateView?.renderer?.redrawOverlayer?.();
+      }
+    });
+  }
+
+  async activateWaterfallMode(target, reason = "mode-switch") {
+    const view = this.foliateView;
+    const host = document.getElementById("sip-foliate-host");
+    if (!view || !host || view.isFixedLayout) return;
+
+    const spine = host.querySelector(".sip-spread-spine");
+    if (spine) spine.remove();
+    view.style.display = "none";
+
+    if (!this.continuousScroller) {
+      this.continuousScroller = new SipContinuousScroller({
+        foliateView: view,
+        isLegado: this.bookFormat === "legado",
+        getCss: () => buildSectionCss(this.appearance),
+        onSectionLoaded: ({ doc, index, overlayer }) => {
+          if (this.bookFormat === "epub" && !view.isFixedLayout) markEpubSpacerParagraphs(doc);
+          this.injectSectionStyle(doc);
+          this.bindSectionEvents(doc, index);
+          if (this.vocabWords.length > 0) this.paintVocabMarks(doc, index);
+          if (this.bilingualEnabled) this.requestBilingualForDoc(doc, index);
+          this.repaintWaterfallSection(index, doc, overlayer);
+        },
+        onRelocate: (detail) => {
+          if (!this.waterfallActive) return;
+          if (detail.cfi) this.lastFoliateCfi = detail.cfi;
+          const emitReason = this.isTtsNavigating()
+            ? "tts-follow"
+            : (this.isUserNavigating() ? "user" : (detail.reason || "scroll"));
+          postToHost("relocate", {
+            cfi: detail.cfi || "",
+            fraction: Number.isFinite(detail.fraction) ? detail.fraction : 0,
+            page: detail.page || 1,
+            totalPages: detail.totalPages || 0,
+            chapterTitle: detail.chapterTitle || "",
+            chapterIndex: Number.isInteger(detail.chapterIndex) ? detail.chapterIndex : 0,
+            activeTtsVisible: this.isActiveTtsVisibleInViewport(),
+            reason: emitReason,
+          });
+        },
+        onHighlightClick: ({ value, range }) => {
+          const hit = this.highlights.find((h) => h.locationCfi === value || h.id === value);
+          if (hit) {
+            const rect = this.rangeToHostRect(range);
+            postToHost("highlightClick", { id: hit.id, rect });
+          }
+        },
+      });
+      host.appendChild(this.continuousScroller.element);
+    } else {
+      this.continuousScroller.element.style.display = "";
+      this.continuousScroller.setStyles();
+    }
+
+    this.waterfallActive = true;
+    await this.continuousScroller.goTo(target || 0, reason);
+  }
+
+  async deactivateWaterfallMode(target) {
+    const view = this.foliateView;
+    if (!view) return;
+    if (this.continuousScroller) {
+      this.continuousScroller.destroy();
+      this.continuousScroller = null;
+    }
+    this.waterfallActive = false;
+    view.style.display = "";
+    this.applyFoliateLayout();
+    view.renderer?.setStyles?.(buildSectionCss(this.appearance));
+    if (target) {
+      try {
+        await view.goTo(target);
+      } catch {
+        try { await view.goToTextStart(); } catch { await view.goTo(0); }
+      }
+    }
+    this.repaintFoliateHighlights();
+    this.scheduleOverlayerRedraw();
+  }
+
   applyFoliateLayout() {
     const view = this.foliateView;
     const host = document.getElementById("sip-foliate-host");
     if (!view?.renderer || !host) return;
+    if (this.waterfallActive) {
+      const spine = host.querySelector(".sip-spread-spine");
+      if (spine) spine.remove();
+      this.continuousScroller?.setStyles?.();
+      return;
+    }
     const width = host.clientWidth || window.innerWidth || 900;
     const cols = this.appearance.columns === "2" && width > 740 ? 2 : 1;
-    const flow = this.appearance.readMode === "scroll" ? "scrolled" : "paginated";
-    const maxInline = Math.max(320, Math.min(760, Math.floor((width - 48) / cols)));
+    const flow = "paginated";
+    const maxInline = Math.max(
+      320,
+      Math.min(
+        resolvePageWidthLimit("foliate", this.appearance.pageWidth),
+        Math.floor((width - 48) / cols)
+      )
+    );
     try {
       // 分页器对重复写入同一属性也会重新排版。
       const renderer = view.renderer;
@@ -1260,78 +1672,211 @@ class SipBookController {
   rangeToHostRect(range) {
     if (!range) return { x: window.innerWidth / 2, y: 120, width: 0, height: 0 };
     try {
-      const r = range.getBoundingClientRect();
+      const rects = Array.from(range.getClientRects?.() || []).filter((x) => x.width >= 1 && x.height >= 1);
+      const r = rects[0] || range.getBoundingClientRect();
       const win = range.startContainer?.ownerDocument?.defaultView;
       const frame = win?.frameElement;
       const fRect = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+      const rawX = fRect.left + r.left;
+      const rawY = fRect.top + r.top;
       return {
-        x: Math.round(fRect.left + r.left),
-        y: Math.round(fRect.top + r.top),
-        width: Math.round(r.width),
-        height: Math.round(r.height),
+        x: Math.round(Math.max(8, Math.min(window.innerWidth - 8, rawX))),
+        y: Math.round(Math.max(8, Math.min(window.innerHeight - 8, rawY))),
+        width: Math.round(Math.max(0, Math.min(r.width, window.innerWidth - 16))),
+        height: Math.round(Math.max(0, r.height)),
       };
     } catch {
       return { x: window.innerWidth / 2, y: 120, width: 0, height: 0 };
     }
   }
 
-  bindSectionEvents(doc, index) {
-    const emitSelection = () => {
-      const sel = doc.getSelection();
-      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-      const text = sel.toString().replace(/\s+/g, " ").trim();
-      if (!text) return;
-      const range = sel.getRangeAt(0);
-      let cfi = "";
-      try {
-        cfi = this.foliateView?.getCFI?.(index, range) || "";
-      } catch {}
-      const rect = this.rangeToHostRect(range);
-      let sentence = text;
-      try {
-        const block = range.startContainer?.parentElement?.closest("p,li,blockquote,h1,h2,h3,h4,div") || range.startContainer?.parentElement;
-        if (block) {
-          const full = block.textContent || "";
-          const pos = full.indexOf(text.slice(0, 24));
-          if (pos >= 0) sentence = sentenceAround(full, pos, pos + text.length);
+  // 双击单词时，WebKit 偶尔会因相邻 inline 节点选中前一个词的末尾；按点击位置重新取词，避免查错词和浮卡锚点偏移。
+  wordRangeAtPoint(doc, x, y) {
+    let node = null;
+    let offset = 0;
+    try {
+      if (typeof doc.caretPositionFromPoint === "function") {
+        const pos = doc.caretPositionFromPoint(x, y);
+        if (pos?.offsetNode) {
+          node = pos.offsetNode;
+          offset = pos.offset;
         }
-      } catch {}
-      const ctx = extractSelectionContext(range, text);
-      this.activeSelection = { text, sentence, ...ctx, cfi, index, range: range.cloneRange() };
-      const isDblClick =
-        Date.now() - this.lastDblClickAt < 340 &&
-        text.length <= 36 &&
-        /[a-zA-Z]/.test(text) &&
-        text.split(/\s+/).length <= 3;
-      postToHost("selection", {
-        text,
-        sentence,
-        contextBefore: ctx.contextBefore,
-        contextAfter: ctx.contextAfter,
-        cfi,
-        page: index + 1,
-        trigger: isDblClick ? "dblclick" : "drag",
-        rect,
-      });
-    };
+      }
+      if (!node && typeof doc.caretRangeFromPoint === "function") {
+        const r = doc.caretRangeFromPoint(x, y);
+        if (r) {
+          node = r.startContainer;
+          offset = r.startOffset;
+        }
+      }
+    } catch {}
+    if (!node || node.nodeType !== 3) return null;
+    const value = node.nodeValue || "";
+    const isWordChar = (ch) => /[A-Za-z0-9\u00C0-\u024F'’\-]/.test(ch);
+    let idx = Math.max(0, Math.min(offset, value.length));
+    if (idx >= value.length || !isWordChar(value[idx])) idx--;
+    if (idx < 0 || !isWordChar(value[idx])) return null;
+    let start = idx;
+    let end = idx + 1;
+    while (start > 0 && isWordChar(value[start - 1])) start--;
+    while (end < value.length && isWordChar(value[end])) end++;
+    const word = value.slice(start, end);
+    if (!word || !/[A-Za-z]/.test(word)) return null;
+    const range = doc.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    return range;
+  }
 
-    doc.addEventListener("dblclick", () => {
+  emitFoliateSelectionFromDoc(doc, index) {
+    if (!doc) return false;
+    const sel = doc.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    let range = sel.getRangeAt(0);
+    if (Date.now() - this.lastDblClickAt < 340 && this.lastDblClickPoint) {
+      const wordRange = this.wordRangeAtPoint(doc, this.lastDblClickPoint.x, this.lastDblClickPoint.y);
+      if (wordRange) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(wordRange);
+          range = sel.getRangeAt(0);
+        } catch {
+          range = wordRange;
+        }
+      }
+    }
+    const text = range.toString().replace(/\s+/g, " ").trim();
+    if (!text) return false;
+    let cfi = "";
+    try {
+      cfi = this.foliateView?.getCFI?.(index, range) || "";
+    } catch {}
+    const rect = this.rangeToHostRect(range);
+    let sentence = text;
+    try {
+      const block = range.startContainer?.parentElement?.closest("p,li,blockquote,h1,h2,h3,h4,div") || range.startContainer?.parentElement;
+      if (block) {
+        const full = block.textContent || "";
+        const pos = full.indexOf(text.slice(0, 24));
+        if (pos >= 0) sentence = sentenceAround(full, pos, pos + text.length);
+      }
+    } catch {}
+    const ctx = extractSelectionContext(range, text);
+    this.activeSelection = { text, sentence, ...ctx, cfi, index, range: range.cloneRange() };
+    const isDblClick =
+      Date.now() - this.lastDblClickAt < 340 &&
+      text.length <= 36 &&
+      /[a-zA-Z]/.test(text) &&
+      text.split(/\s+/).length <= 3;
+    postToHost("selection", {
+      text,
+      sentence,
+      contextBefore: ctx.contextBefore,
+      contextAfter: ctx.contextAfter,
+      cfi,
+      page: index + 1,
+      trigger: isDblClick ? "dblclick" : "drag",
+      rect,
+    });
+    return true;
+  }
+
+  handlePaginatedWheel(e) {
+    if (this.appearance.readMode !== "paginated" || this.appearance.wheelTurnPage === false) return;
+    if (e.ctrlKey || e.metaKey || document.getElementById("sip-lightbox") || document.getElementById("sip-pdf-lightbox")) return;
+    const rawX = Math.abs(e.deltaX || 0);
+    const rawY = Math.abs(e.deltaY || 0);
+    const primaryDelta = rawX > rawY * 1.25 ? e.deltaX : e.deltaY;
+    if (!Number.isFinite(primaryDelta) || Math.abs(primaryDelta) < 2) return;
+
+    // Normalize line/page wheel units to px
+    const scale = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? (window.innerHeight || 600) : 1;
+    const delta = primaryDelta * scale;
+
+    // In zoomed PDF paginated mode, allow vertical scroll inside the page first before turning at edges
+    if (this.mode === "pdf") {
+      const pdfHost = document.getElementById("sip-pdf-host");
+      if (pdfHost && rawY >= rawX && pdfHost.scrollHeight > pdfHost.clientHeight + 4) {
+        const maxTop = pdfHost.scrollHeight - pdfHost.clientHeight;
+        const atTop = pdfHost.scrollTop <= 4;
+        const atBottom = pdfHost.scrollTop >= maxTop - 4;
+        if ((delta > 0 && !atBottom) || (delta < 0 && !atTop)) {
+          return;
+        }
+      }
+    }
+
+    e.preventDefault();
+    const now = Date.now();
+    const absDelta = Math.abs(delta);
+    if (now - this.wheelLastAt > 220) {
+      this.wheelAccumX = 0;
+      this.wheelAccumY = 0;
+      this.wheelPeakDelta = 0;
+    }
+    this.wheelLastAt = now;
+
+    // Suppress trackpad decaying momentum ticks after a page turn
+    if (now < this.wheelCooldownUntil) {
+      if (absDelta > this.wheelPeakDelta * 1.15 && absDelta > 28) {
+        this.wheelPeakDelta = absDelta;
+      } else {
+        this.wheelPeakDelta = Math.max(absDelta, this.wheelPeakDelta * 0.92);
+        return;
+      }
+    }
+
+    if (absDelta > this.wheelPeakDelta) this.wheelPeakDelta = absDelta;
+    this.wheelAccumY += delta;
+    const threshold = 48;
+    if (Math.abs(this.wheelAccumY) < threshold) return;
+
+    let action = this.wheelAccumY > 0 ? "next" : "prev";
+    if (rawX > rawY * 1.25 && this.isRtlBook()) {
+      action = action === "next" ? "prev" : "next";
+    }
+    this.wheelAccumY = 0;
+    this.wheelCooldownUntil = now + 380;
+    void this.navigate({ action });
+  }
+
+  bindSectionEvents(doc, index) {
+    let sectionDown = null;
+    doc.addEventListener("mousedown", (e) => {
+      const sel = doc.getSelection();
+      sectionDown = {
+        x: e.clientX,
+        y: e.clientY,
+        button: e.button,
+        hadSel: Boolean((sel && !sel.isCollapsed && sel.toString().trim()) || this.activeSelection),
+      };
+    });
+
+    doc.addEventListener("dblclick", (e) => {
       this.lastDblClickAt = Date.now();
+      this.lastDblClickPoint = { x: e.clientX, y: e.clientY };
+    });
+
+    doc.addEventListener("pointerdown", () => {
+      this.dragSelectionState = { doc, index };
     });
 
     doc.addEventListener("mouseup", () => {
+      this.dragSelectionState = null;
       setTimeout(() => {
-        const sel = doc.getSelection();
-        if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        if (!this.emitFoliateSelectionFromDoc(doc, index)) {
           if (this.activeSelection) {
             this.activeSelection = null;
             postToHost("selectionCleared");
           }
-          return;
         }
-        emitSelection();
       }, 15);
     });
+
+    doc.fonts?.addEventListener?.("loadingdone", () => this.scheduleOverlayerRedraw());
+    doc.addEventListener("load", (e) => {
+      if (e.target?.tagName === "IMG") this.scheduleOverlayerRedraw();
+    }, true);
 
     doc.addEventListener("click", (e) => {
       const vocabEl = e.target?.closest?.(".sip-vocab-mark");
@@ -1354,6 +1899,8 @@ class SipBookController {
         postToHost("vocabClick", { word, sentence, cfi, page: index + 1, rect });
         return;
       }
+      const down = sectionDown;
+      sectionDown = null;
       const sel = doc.getSelection();
       if (sel && !sel.isCollapsed && sel.toString().trim()) return;
       const imgEl = e.target?.closest?.("img");
@@ -1363,15 +1910,23 @@ class SipBookController {
         openBookLightbox(imgEl.currentSrc || imgEl.src);
         return;
       }
-      if (e.target?.closest?.("a,button,input")) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.detail > 1 || Date.now() - this.lastDblClickAt < 380) return;
+      if (down && (down.button !== 0 || down.hadSel || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5)) return;
+      if (isInteractiveClickTarget(e.target)) return;
+      if (document.getElementById("sip-lightbox")) return;
       const win = doc.defaultView;
       const frame = win?.frameElement;
       const fRect = frame ? frame.getBoundingClientRect() : { left: 0 };
       const x = fRect.left + e.clientX;
-      const ratio = x / Math.max(1, window.innerWidth);
-      if (ratio > 0.25 && ratio < 0.75) {
-        postToHost("tapZone", { zone: "center" });
-      }
+      const zone = resolveTapZone({ clientX: x, viewportWidth: window.innerWidth });
+      setTimeout(() => {
+        if (Date.now() - this.lastAnnotationClickAt < 120) return;
+        if (document.getElementById("sip-lightbox")) return;
+        const curSel = doc.getSelection();
+        if (curSel && !curSel.isCollapsed && curSel.toString().trim()) return;
+        postToHost("tapZone", { zone });
+      }, 0);
     });
 
     doc.addEventListener("mousemove", (e) => {
@@ -1380,21 +1935,26 @@ class SipBookController {
       const win = doc.defaultView;
       const frame = win?.frameElement;
       const fRect = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
-      let hit = null;
+      let hitRect = null;
+      let hitNote = "";
       for (const b of map.values()) {
-        if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom) {
-          hit = b;
-          break;
+        for (const r of b.rects || []) {
+          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom + 3) {
+            hitRect = r;
+            hitNote = b.note;
+            break;
+          }
         }
+        if (hitRect) break;
       }
-      if (hit) {
+      if (hitRect) {
         showNoteTooltip({
-          left: fRect.left + hit.left,
-          top: fRect.top + hit.top,
-          bottom: fRect.top + hit.bottom,
-          width: hit.width,
-          height: hit.height,
-        }, hit.note);
+          left: fRect.left + hitRect.left,
+          top: fRect.top + hitRect.top,
+          bottom: fRect.top + hitRect.bottom,
+          width: hitRect.width,
+          height: hitRect.height,
+        }, hitNote);
       } else {
         hideNoteTooltip();
       }
@@ -1412,29 +1972,125 @@ class SipBookController {
     });
 
     doc.addEventListener("wheel", (e) => {
-      if (this.appearance.readMode !== "scroll" || Math.abs(e.deltaY) < 18) return;
-      const scroller = doc.scrollingElement || doc.documentElement;
-      if (!scroller) return;
-      const maxY = Math.max(0, scroller.scrollHeight - (doc.defaultView?.innerHeight || window.innerHeight));
-      const atBottom = scroller.scrollTop >= maxY - 6;
-      const atTop = scroller.scrollTop <= 6;
-      if (!((atBottom && e.deltaY > 0) || (atTop && e.deltaY < 0))) return;
-      const dir = e.deltaY > 0 ? 1 : -1;
-      if (this.boundaryArmedDir === dir || Math.abs(e.deltaY) > 120) {
-        this.boundaryArmedDir = 0;
-        clearTimeout(this.boundaryArmTimer);
-        void this.navigate({ action: dir > 0 ? "next" : "prev" });
-        return;
-      }
-      this.boundaryArmedDir = dir;
-      clearTimeout(this.boundaryArmTimer);
-      this.boundaryArmTimer = setTimeout(() => { this.boundaryArmedDir = 0; }, 2500);
-      showBoundaryHint(dir > 0 ? "已到本章末尾 · 再向下滚动进入下一章" : "已到本章开头 · 再向上滚动返回上一章");
-    }, { passive: true });
+      this.handlePaginatedWheel(e);
+    }, { passive: false });
 
     doc.addEventListener("keydown", (e) => {
       this.handleKeydown(e, doc);
     });
+  }
+
+  bindHostEvents() {
+    const foliateHost = document.getElementById("sip-foliate-host");
+    if (foliateHost && !foliateHost.dataset.sipBound) {
+      foliateHost.dataset.sipBound = "1";
+      foliateHost.addEventListener("mousedown", (e) => {
+        this.hostPointerDown = {
+          host: "foliate",
+          x: e.clientX,
+          y: e.clientY,
+          button: e.button,
+          hadSel: Boolean(this.activeSelection),
+        };
+      });
+      foliateHost.addEventListener("click", (e) => {
+        const down = this.hostPointerDown?.host === "foliate" ? this.hostPointerDown : null;
+        this.hostPointerDown = null;
+        if (this.mode !== "foliate" || document.getElementById("sip-lightbox")) return;
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.detail > 1) return;
+        if (Date.now() - this.lastDblClickAt < 380) return;
+        if (down && (down.button !== 0 || down.hadSel || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5)) return;
+        if (isInteractiveClickTarget(e.target)) return;
+        let contentRect = null;
+        try {
+          const activeDoc = this.foliateView?.renderer?.getContents?.()?.[0]?.doc;
+          const frame = activeDoc?.defaultView?.frameElement;
+          if (frame) contentRect = frame.getBoundingClientRect();
+        } catch {}
+        const zone = resolveTapZone({
+          clientX: e.clientX,
+          viewportWidth: window.innerWidth,
+          contentRect,
+        });
+        setTimeout(() => {
+          if (Date.now() - this.lastAnnotationClickAt < 120) return;
+          if (document.getElementById("sip-lightbox")) return;
+          postToHost("tapZone", { zone });
+        }, 0);
+      });
+      foliateHost.addEventListener("wheel", (e) => {
+        if (this.mode !== "foliate" || this.appearance.readMode === "scroll") return;
+        if (this.appearance.wheelTurnPage === false) return;
+        if (e.ctrlKey || e.metaKey || document.getElementById("sip-lightbox")) return;
+        if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) e.preventDefault();
+        const action = this.wheelState.consume({
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaMode: e.deltaMode,
+          now: Date.now(),
+        });
+        if (action) void this.navigate({ action });
+      }, { passive: false });
+    }
+
+    const pdfHost = document.getElementById("sip-pdf-host");
+    if (pdfHost && !pdfHost.dataset.sipBound) {
+      pdfHost.dataset.sipBound = "1";
+      pdfHost.addEventListener("mousedown", (e) => {
+        const sel = window.getSelection();
+        this.hostPointerDown = {
+          host: "pdf",
+          x: e.clientX,
+          y: e.clientY,
+          button: e.button,
+          hadSel: Boolean((sel && !sel.isCollapsed && sel.toString().trim()) || this.activeSelection),
+        };
+      });
+      pdfHost.addEventListener("click", (e) => {
+        const down = this.hostPointerDown?.host === "pdf" ? this.hostPointerDown : null;
+        this.hostPointerDown = null;
+        if (this.mode !== "pdf") return;
+        if (this.pdfFourView && this.pdfFourView.viewMode !== "original") return;
+        if (this.pdfMarkup && this.pdfMarkup.toolMode !== "select") return;
+        if (document.getElementById("sip-pdf-lightbox")) return;
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.detail > 1) return;
+        if (Date.now() - this.lastDblClickAt < 380) return;
+        if (down && (down.button !== 0 || down.hadSel || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5)) return;
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+        if (isInteractiveClickTarget(e.target)) return;
+        const inPage = Boolean(e.target?.closest?.(".sip-pdf-page-shell"));
+        const spread = !inPage ? pdfHost.querySelector(".sip-pdf-spread") : null;
+        const contentRect = spread ? spread.getBoundingClientRect() : null;
+        const zone = resolveTapZone({
+          clientX: e.clientX,
+          viewportWidth: window.innerWidth,
+          contentRect,
+        });
+        setTimeout(() => {
+          if (Date.now() - this.lastAnnotationClickAt < 120) return;
+          if (document.getElementById("sip-pdf-lightbox")) return;
+          const curSel = window.getSelection();
+          if (curSel && !curSel.isCollapsed && curSel.toString().trim()) return;
+          postToHost("tapZone", { zone });
+        }, 0);
+      });
+      pdfHost.addEventListener("wheel", (e) => {
+        if (this.mode !== "pdf" || this.appearance.readMode === "scroll") return;
+        if (this.appearance.wheelTurnPage === false) return;
+        if (this.pdfFourView && this.pdfFourView.viewMode !== "original") return;
+        if (e.ctrlKey || e.metaKey || document.getElementById("sip-pdf-lightbox")) return;
+        if (canElementScrollVertically(pdfHost, e.deltaY, pdfHost, true)) return;
+        if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) e.preventDefault();
+        const action = this.wheelState.consume({
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaMode: e.deltaMode,
+          now: Date.now(),
+        });
+        if (action) void this.navigate({ action });
+      }, { passive: false });
+    }
   }
 
   isRtlBook() {
@@ -1495,6 +2151,15 @@ class SipBookController {
 
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
+    if ([" ", "PageDown", "PageUp"].includes(e.key) || e.code === "Space") {
+      if (tgt?.closest?.("button, [role=button], audio, video")) return;
+      if (e.repeat || this.activeSelection || sourceDoc?.getSelection()?.isCollapsed === false ||
+          document.getElementById("sip-pdf-lightbox")) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+    }
     const lowerKey = String(e.key || "").toLowerCase();
     // Single-key shortcuts while text is selected: T translate, D lookup, S save vocab, H highlight, A analyze, N note
     if (this.activeSelection && !e.shiftKey && ["t", "d", "s", "h", "a", "n"].includes(lowerKey)) {
@@ -1556,32 +2221,163 @@ class SipBookController {
     }
   }
 
+  resolveHighlightRangeInDoc(h, doc, sectionIndex) {
+    const view = this.foliateView;
+    const expectedNorm = normalizeMatchText(h.quoteOrig || "");
+    if (h.locationCfi && view?.resolveNavigation) {
+      try {
+        const nav = view.resolveNavigation(h.locationCfi);
+        if (nav && nav.index === sectionIndex) {
+          const range = typeof nav.anchor === "function" ? nav.anchor(doc) : nav.anchor;
+          if (range && !range.collapsed) {
+            if (!expectedNorm) return range;
+            const resolvedNorm = normalizeMatchText(range.toString());
+            if (
+              resolvedNorm === expectedNorm ||
+              (resolvedNorm.length >= 4 && (resolvedNorm.includes(expectedNorm) || expectedNorm.includes(resolvedNorm)))
+            ) {
+              return range;
+            }
+          }
+        }
+      } catch {}
+    }
+    if (expectedNorm.length >= 2) {
+      return findNormalizedMatchRange(
+        doc,
+        doc.body,
+        h.quoteOrig,
+        h.contextBefore || "",
+        h.contextAfter || "",
+        { skipClass: "sip-bilingual-zh" }
+      );
+    }
+    return null;
+  }
+
+  repaintWaterfallSection(index, doc, overlayer) {
+    if (!doc?.body || !overlayer) return;
+    let keys = this.waterfallHighlightKeys.get(overlayer);
+    if (!keys) {
+      keys = new Set();
+      this.waterfallHighlightKeys.set(overlayer, keys);
+    }
+    for (const oldKey of keys) {
+      try { overlayer.remove(oldKey); } catch {}
+    }
+    keys.clear();
+    if (this.foliateNoteBadges.has(doc)) {
+      this.foliateNoteBadges.get(doc).clear();
+    }
+    for (const h of this.highlights) {
+      if (!h.locationCfi && !h.quoteOrig) continue;
+      // Scope by spine index if CFI is present, else fall back to page match
+      let matchesSection = false;
+      if (h.locationCfi && this.foliateView?.resolveNavigation) {
+        try {
+          const nav = this.foliateView.resolveNavigation(h.locationCfi);
+          if (nav && nav.index === index) matchesSection = true;
+        } catch {}
+      } else if (Number(h.locationPage) === index + 1) {
+        matchesSection = true;
+      }
+      if (!matchesSection) continue;
+      const range = this.resolveHighlightRangeInDoc(h, doc, index);
+      if (!range) continue;
+      const key = h.locationCfi || h.id;
+      const annotation = {
+        value: key,
+        colorId: h.colorId || "amber",
+        style: h.style || "marker",
+        note: h.note || "",
+        id: h.id,
+      };
+      const fill = HIGHLIGHT_FILLS[annotation.colorId] || HIGHLIGHT_FILLS.amber;
+      try {
+        overlayer.add(
+          key,
+          range,
+          (rects, opts) => this.buildHighlightShape(rects, opts, annotation, doc),
+          { color: fill }
+        );
+        keys.add(key);
+      } catch {}
+    }
+  }
+
   repaintFoliateHighlights(targetIndex) {
     const view = this.foliateView;
     if (!view) return;
+    if (this.waterfallActive && this.continuousScroller) {
+      for (const c of this.continuousScroller.getContents()) {
+        if (targetIndex != null && c.index !== targetIndex) continue;
+        this.repaintWaterfallSection(c.index, c.doc, c.overlayer);
+      }
+      return;
+    }
     if (!this.paintedFoliateCfis) this.paintedFoliateCfis = new Set();
     const nextCfis = new Set();
     for (const h of this.highlights) {
-      if (h.locationCfi) nextCfis.add(h.locationCfi);
+      const key = h.locationCfi || h.id;
+      if (key) nextCfis.add(key);
     }
-    for (const oldCfi of this.paintedFoliateCfis) {
-      if (!nextCfis.has(oldCfi)) {
+    for (const oldKey of this.paintedFoliateCfis) {
+      if (!nextCfis.has(oldKey)) {
         try {
-          view.deleteAnnotation?.({ value: oldCfi });
+          view.deleteAnnotation?.({ value: oldKey });
         } catch {}
+        for (const c of view.renderer?.getContents?.() || []) {
+          try { c.overlayer?.remove?.(oldKey); } catch {}
+        }
       }
     }
+    const contents = view.renderer?.getContents?.() || [];
     for (const h of this.highlights) {
-      if (!h.locationCfi) continue;
-      try {
-        view.addAnnotation({
-          value: h.locationCfi,
-          colorId: h.colorId || "amber",
-          style: h.style || "marker",
-          note: h.note || "",
-          id: h.id,
-        });
-      } catch {}
+      const key = h.locationCfi || h.id;
+      if (!key) continue;
+      let painted = false;
+      const matchedContent = contents.find((c) => {
+        if (!c?.doc || !c?.overlayer) return false;
+        if (h.locationCfi && view.resolveNavigation) {
+          try {
+            const nav = view.resolveNavigation(h.locationCfi);
+            return nav && nav.index === c.index;
+          } catch {}
+        }
+        return false;
+      });
+      if (matchedContent) {
+        const range = this.resolveHighlightRangeInDoc(h, matchedContent.doc, matchedContent.index);
+        if (range) {
+          const annotation = {
+            value: key,
+            colorId: h.colorId || "amber",
+            style: h.style || "marker",
+            note: h.note || "",
+            id: h.id,
+          };
+          try {
+            matchedContent.overlayer.add(
+              key,
+              range,
+              (rects, opts) => this.buildHighlightShape(rects, opts, annotation, matchedContent.doc),
+              { color: HIGHLIGHT_FILLS[annotation.colorId] || HIGHLIGHT_FILLS.amber }
+            );
+            painted = true;
+          } catch {}
+        }
+      }
+      if (!painted && h.locationCfi) {
+        try {
+          view.addAnnotation({
+            value: h.locationCfi,
+            colorId: h.colorId || "amber",
+            style: h.style || "marker",
+            note: h.note || "",
+            id: h.id,
+          });
+        } catch {}
+      }
     }
     this.paintedFoliateCfis = nextCfis;
     void targetIndex;
@@ -1696,7 +2492,7 @@ class SipBookController {
     const host = document.getElementById("sip-pdf-host");
     const availW = Math.max(320, (host?.clientWidth || window.innerWidth || 900) - 48);
     const cols = this.appearance.readMode !== "scroll" && this.appearance.columns === "2" && availW > 860 ? 2 : 1;
-    const slotW = cols === 2 ? Math.floor((availW - 24) / 2) : Math.min(availW, 920);
+    const slotW = cols === 2 ? Math.floor((availW - 24) / 2) : Math.min(availW, resolvePageWidthLimit("pdf", this.appearance.pageWidth));
     return { slotW, cols };
   }
 
@@ -1709,15 +2505,39 @@ class SipBookController {
       try { entry.task?.cancel?.(); } catch {}
     }
     this.pdfActiveTasks.clear();
+    this.pdfRenderQueue.clear();
+  }
+
+  getMountedPdfBlobUrls() {
+    const urls = new Set();
+    const host = document.getElementById("sip-pdf-host");
+    if (!host) return urls;
+    host.querySelectorAll("img.sip-pdf-page-img").forEach((img) => {
+      const src = img.getAttribute("src") || img.src || "";
+      if (src.startsWith("blob:")) urls.add(src);
+    });
+    return urls;
+  }
+
+  flushPendingBlobRevocations() {
+    if (!this.pdfPendingRevokeUrls.size) return;
+    const mounted = this.getMountedPdfBlobUrls();
+    for (const url of Array.from(this.pdfPendingRevokeUrls)) {
+      if (!mounted.has(url)) {
+        this.pdfPendingRevokeUrls.delete(url);
+        try { URL.revokeObjectURL(url); } catch {}
+      }
+    }
   }
 
   clearPdfCanvasCache() {
     for (const entry of this.pdfCanvasCache.values()) {
       if (entry?.url && entry.url.startsWith("blob:")) {
-        try { URL.revokeObjectURL(entry.url); } catch {}
+        this.pdfPendingRevokeUrls.add(entry.url);
       }
     }
     this.pdfCanvasCache.clear();
+    this.flushPendingBlobRevocations();
   }
 
   putPdfCanvasCache(key, entry) {
@@ -1725,14 +2545,117 @@ class SipBookController {
       this.pdfCanvasCache.delete(key);
     }
     this.pdfCanvasCache.set(key, entry);
-    // Keep up to 24 rendered page densities (LRU) for instant zoom-back & scroll-back
+    // Keep up to 24 rendered page densities (LRU) for instant zoom-back & scroll-back.
+    // Defer URL.revokeObjectURL() if an <img> in the live DOM still references the evicted blob.
     while (this.pdfCanvasCache.size > 24) {
       const oldestKey = this.pdfCanvasCache.keys().next().value;
       const oldest = this.pdfCanvasCache.get(oldestKey);
       this.pdfCanvasCache.delete(oldestKey);
       if (oldest?.url && oldest.url.startsWith("blob:")) {
-        try { URL.revokeObjectURL(oldest.url); } catch {}
+        this.pdfPendingRevokeUrls.add(oldest.url);
       }
+    }
+    this.flushPendingBlobRevocations();
+  }
+
+  enqueuePdfHydrate(pageNum, shell, slotW, epoch = this.pdfRenderEpoch) {
+    if (!this.pdfDoc || epoch !== this.pdfRenderEpoch || !shell?.isConnected) return;
+    if (this.pdfRenderedPages.has(pageNum) || this.pdfActiveTasks.has(pageNum)) return;
+    this.pdfRenderQueue.set(pageNum, { shell, slotW, epoch });
+    this.drainPdfRenderQueue();
+  }
+
+  drainPdfRenderQueue() {
+    if (this.pdfRenderingCount >= 1 || this.pdfRenderQueue.size === 0) return;
+    const nextPage = pickNextPdfPageToRender(
+      this.pdfRenderQueue.keys(),
+      this.pdfVisiblePages,
+      this.pdfPage
+    );
+    if (nextPage == null) return;
+    const job = this.pdfRenderQueue.get(nextPage);
+    this.pdfRenderQueue.delete(nextPage);
+    if (!job || job.epoch !== this.pdfRenderEpoch || !job.shell?.isConnected) {
+      this.drainPdfRenderQueue();
+      return;
+    }
+    this.pdfRenderingCount += 1;
+    void this.hydratePdfPage(nextPage, job.shell, job.slotW, job.epoch).finally(() => {
+      this.pdfRenderingCount = Math.max(0, this.pdfRenderingCount - 1);
+      if (this.pdfRenderQueue.size > 0 && !this.pdfDrainScheduled) {
+        this.pdfDrainScheduled = true;
+        setTimeout(() => {
+          this.pdfDrainScheduled = false;
+          this.drainPdfRenderQueue();
+        }, 0);
+      }
+    });
+  }
+
+  schedulePdfScrollRelocate() {
+    if (this.pdfRelocateTimer) return;
+    this.pdfRelocateTimer = setTimeout(() => {
+      this.pdfRelocateTimer = null;
+      if (this.mode === "pdf") {
+        this.emitPdfRelocate("scroll");
+      }
+    }, 140);
+  }
+
+  evictFarPdfPages() {
+    if (this.mode !== "pdf" || this.appearance.readMode !== "scroll") return;
+    const host = document.getElementById("sip-pdf-host");
+    if (!host) return;
+    const { keepSet } = computePdfVirtualWindow({
+      anchorPage: this.pdfPage,
+      visiblePages: this.pdfVisiblePages,
+      totalPages: this.pdfTotalPages,
+      keepRadius: DEFAULT_PDF_VIRTUAL_RADIUS,
+    });
+    // Drop queued & in-flight renders outside the active virtual window
+    for (const p of Array.from(this.pdfRenderQueue.keys())) {
+      if (!keepSet.has(p)) this.pdfRenderQueue.delete(p);
+    }
+    for (const [p, entry] of Array.from(this.pdfActiveTasks.entries())) {
+      if (!keepSet.has(p)) {
+        try { entry.task?.cancel?.(); } catch {}
+        this.pdfActiveTasks.delete(p);
+      }
+    }
+    let evicted = false;
+    for (const p of Array.from(this.pdfRenderedPages)) {
+      if (keepSet.has(p)) continue;
+      if (this.activeSelection?.page === p) continue;
+      if (
+        this.pdfMarkup?.editingTextId &&
+        this.pdfMarkup.textBoxes?.some((tb) => tb.id === this.pdfMarkup.editingTextId && tb.page === p)
+      ) {
+        continue;
+      }
+      const shell = host.querySelector(`[data-pdf-page="${p}"]`);
+      if (shell) {
+        shell
+          .querySelectorAll(
+            "img.sip-pdf-page-img, .sip-pdf-text-layer, .sip-pdf-link-layer, .sip-pdf-xref-layer, .sip-pdf-smart-layer, .sip-pdf-tts-layer, .sip-pdf-citation-flash-layer"
+          )
+          .forEach((el) => el.remove());
+        if (!shell.querySelector(".sip-pdf-page-placeholder")) {
+          const ph = document.createElement("div");
+          ph.className = "sip-pdf-page-placeholder";
+          ph.textContent = `第 ${p} 页`;
+          shell.prepend(ph);
+        }
+      }
+      this.pdfRenderedPages.delete(p);
+      const pageRef = this.pdfLoadedPageRefs.get(p);
+      if (pageRef) {
+        try { pageRef.cleanup?.(); } catch {}
+        this.pdfLoadedPageRefs.delete(p);
+      }
+      evicted = true;
+    }
+    if (evicted) {
+      this.flushPendingBlobRevocations();
     }
   }
 
@@ -1805,8 +2728,9 @@ class SipBookController {
         }
       });
       for (const { p, shell } of visible) {
-        void this.hydratePdfPage(p, shell, slotW, epoch);
+        this.enqueuePdfHydrate(p, shell, slotW, epoch);
       }
+      this.evictFarPdfPages();
       return;
     }
 
@@ -1814,6 +2738,7 @@ class SipBookController {
       this.pdfObserver.disconnect();
       this.pdfObserver = null;
     }
+    this.pdfVisiblePages.clear();
     this.pdfRenderedPages.clear();
     this.pdfLayoutMode = layoutKey;
     host.replaceChildren();
@@ -1827,12 +2752,18 @@ class SipBookController {
       const pages = cols === 2 && this.pdfPage + 1 <= this.pdfTotalPages
         ? [this.pdfPage, this.pdfPage + 1]
         : [this.pdfPage];
+      const mounted = [];
       for (const p of pages) {
         const shell = this.createPdfPageShell(p, slotW, paperBg);
         spread.appendChild(shell);
-        void this.hydratePdfPage(p, shell, slotW, epoch);
+        mounted.push({ p, shell });
       }
+      // 先挂到 live DOM，再入队渲染，避免 enqueuePdfHydrate 因 shell.isConnected === false 静默跳过。
       host.appendChild(spread);
+      for (const { p, shell } of mounted) {
+        this.pdfVisiblePages.add(p);
+        this.enqueuePdfHydrate(p, shell, slotW, epoch);
+      }
     } else {
       for (let p = 1; p <= this.pdfTotalPages; p++) {
         const shell = this.createPdfPageShell(p, slotW, paperBg);
@@ -1843,14 +2774,17 @@ class SipBookController {
           const curEpoch = this.pdfRenderEpoch;
           const { slotW: curSlotW } = this.computePdfFitWidth();
           for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
             const p = Number(entry.target.getAttribute("data-pdf-page"));
-            if (p) {
-              void this.hydratePdfPage(p, entry.target, curSlotW, curEpoch);
+            if (!p) continue;
+            if (entry.isIntersecting) {
+              this.pdfVisiblePages.add(p);
+              this.enqueuePdfHydrate(p, entry.target, curSlotW, curEpoch);
               if (p + 1 <= this.pdfTotalPages) {
                 const nextEl = host.querySelector(`[data-pdf-page="${p + 1}"]`);
-                if (nextEl) void this.hydratePdfPage(p + 1, nextEl, curSlotW, curEpoch);
+                if (nextEl) this.enqueuePdfHydrate(p + 1, nextEl, curSlotW, curEpoch);
               }
+            } else {
+              this.pdfVisiblePages.delete(p);
             }
           }
           const visible = entries.filter((e) => e.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio);
@@ -1858,17 +2792,25 @@ class SipBookController {
             const p = Number(visible[0].target.getAttribute("data-pdf-page"));
             if (p && p !== this.pdfPage) {
               this.pdfPage = p;
-              this.emitPdfRelocate("scroll");
+              this.schedulePdfScrollRelocate();
+            }
+          } else if (this.pdfVisiblePages.size > 0) {
+            const firstVisible = Math.min(...this.pdfVisiblePages);
+            if (firstVisible !== this.pdfPage) {
+              this.pdfPage = firstVisible;
+              this.schedulePdfScrollRelocate();
             }
           }
+          this.evictFarPdfPages();
         },
         { root: host, rootMargin: "420px 0px", threshold: [0.05, 0.5] }
       );
       host.querySelectorAll(".sip-pdf-page-shell").forEach((el) => this.pdfObserver.observe(el));
       const target = host.querySelector(`[data-pdf-page="${this.pdfPage}"]`);
       if (target) {
+        this.pdfVisiblePages.add(this.pdfPage);
         target.scrollIntoView({ block: "start" });
-        void this.hydratePdfPage(this.pdfPage, target, slotW, epoch);
+        this.enqueuePdfHydrate(this.pdfPage, target, slotW, epoch);
       }
     }
   }
@@ -1907,7 +2849,11 @@ class SipBookController {
     this.pdfRenderedPages.add(pageNum);
     try {
       const page = await this.pdfDoc.getPage(pageNum);
-      if (epoch !== this.pdfRenderEpoch || !shell.isConnected) return;
+      if (epoch !== this.pdfRenderEpoch || !shell.isConnected) {
+        this.pdfRenderedPages.delete(pageNum);
+        return;
+      }
+      this.pdfLoadedPageRefs.set(pageNum, page);
       const baseVp = page.getViewport({ scale: 1 });
       this.pdfPageMeta[pageNum - 1] = { page: pageNum, width: baseVp.width, height: baseVp.height };
 
@@ -1919,9 +2865,14 @@ class SipBookController {
       shell.style.height = `${displayH}px`;
       shell.style.background = pageColors?.background || "#ffffff";
 
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const renderScale = (displayW / Math.max(1, baseVp.width)) * dpr;
-      const quantizedScale = Math.round(renderScale * 20) / 20;
+      const capped = computeCappedPdfScale({
+        displayWidth: displayW,
+        pageWidth: baseVp.width,
+        pageHeight: baseVp.height,
+        dpr: window.devicePixelRatio || 1,
+      });
+      const renderScale = capped.scale;
+      const quantizedScale = capped.quantizedScale;
       const themeKey = pageColors?.cacheKey || "white";
       const cacheKey = `${pageNum}|${quantizedScale}|${themeKey}`;
 
@@ -1933,8 +2884,8 @@ class SipBookController {
       } else {
         const vp = page.getViewport({ scale: renderScale });
         const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(vp.width));
-        canvas.height = Math.max(1, Math.round(vp.height));
+        canvas.width = Math.max(1, Math.min(capped.width, Math.round(vp.width)));
+        canvas.height = Math.max(1, Math.min(capped.height, Math.round(vp.height)));
         const ctx = canvas.getContext("2d", { alpha: false });
 
         const prevTask = this.pdfActiveTasks.get(pageNum);
@@ -1961,15 +2912,20 @@ class SipBookController {
         }
         if (epoch !== this.pdfRenderEpoch || !shell.isConnected) {
           canvas.width = canvas.height = 0;
+          this.pdfRenderedPages.delete(pageNum);
           return;
         }
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", 0.92));
+        const fmt = await detectPdfBlobFormat();
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, fmt.mime, fmt.quality));
         imgUrl = blob ? URL.createObjectURL(blob) : canvas.toDataURL("image/jpeg", 0.9);
         canvas.width = canvas.height = 0;
         this.putPdfCanvasCache(cacheKey, { url: imgUrl, width: displayW, height: displayH });
       }
 
-      if (epoch !== this.pdfRenderEpoch || !shell.isConnected) return;
+      if (epoch !== this.pdfRenderEpoch || !shell.isConnected) {
+        this.pdfRenderedPages.delete(pageNum);
+        return;
+      }
       shell.querySelector(".sip-pdf-page-placeholder")?.remove();
 
       // Atomic swap of page image (keeps old image on screen until new frame is ready)
@@ -1979,7 +2935,13 @@ class SipBookController {
         img.className = "sip-pdf-page-img";
         shell.prepend(img);
       }
+      const prevSrc = img.getAttribute("src") || "";
       img.src = imgUrl;
+      if (prevSrc && prevSrc !== imgUrl && this.pdfPendingRevokeUrls.size > 0) {
+        this.flushPendingBlobRevocations();
+      }
+      // Paint saved percentage-based PDF highlights immediately (zero flash, zero zoom drift)
+      this.paintPdfHighlightsForPage(shell, pageNum, shell.querySelector(".sip-pdf-text-layer"));
 
       // Defer text & annotation layer construction slightly so visible page paints first (patch 05)
       const buildOverlays = async () => {
@@ -2014,16 +2976,27 @@ class SipBookController {
             container.style.setProperty("--total-scale-factor", String(baseVp.userUnit));
             await layer.render();
             if (epoch !== this.pdfRenderEpoch || !shell.isConnected) return;
+            const endEl = document.createElement("div");
+            endEl.className = "endOfContent";
+            container.appendChild(endEl);
             textLayer.appendChild(container);
             shell.appendChild(textLayer);
-            this.bindPdfTextEvents(textLayer, pageNum);
+            this.bindPdfTextEvents(textLayer, pageNum, shell, endEl);
             this.paintPdfHighlightsForPage(shell, pageNum, textLayer);
           }
         }
         // Build internal/external PDF link layer with hover preview (patch 06 + citation preview)
-        await this.renderPdfLinksForPage(page, pageNum, shell, baseVp, displayW, epoch);
+        try {
+          await this.renderPdfLinksForPage(page, pageNum, shell, baseVp, displayW, epoch);
+        } catch (linkErr) {
+          console.warn("renderPdfLinksForPage skipped:", linkErr);
+        }
         // Auto cross-ref supplement for PDFs lacking native Link annotations
-        await this.renderPdfAutoXrefsForPage(page, pageNum, shell, baseVp, displayW, epoch);
+        try {
+          await this.renderPdfAutoXrefsForPage(page, pageNum, shell, baseVp, displayW, epoch);
+        } catch (xrefErr) {
+          console.warn("renderPdfAutoXrefsForPage skipped:", xrefErr);
+        }
         // Paint AI smart annotation candidate overlays (distinct dashed style)
         const tlNow = shell.querySelector(".sip-pdf-text-layer");
         if (tlNow) this.paintPdfSmartCandidatesForPage(shell, pageNum, tlNow);
@@ -2071,7 +3044,8 @@ class SipBookController {
     const layer = document.createElement("div");
     layer.className = "sip-pdf-link-layer";
     for (const link of links) {
-      const rect = baseVp.convertToViewportRectangle(link.rect);
+      const rect = viewportRectFromPdfRect(baseVp, link.rect);
+      if (!rect) continue;
       const x0 = Math.min(rect[0], rect[2]) * scale;
       const y0 = Math.min(rect[1], rect[3]) * scale;
       const w = Math.max(6, Math.abs(rect[2] - rect[0]) * scale);
@@ -2712,72 +3686,180 @@ class SipBookController {
     }
   }
 
-  bindPdfTextEvents(textLayer, pageNum) {
+  emitPdfSelection(pageNum, textLayer, shell, eventDetail = 0) {
+    if (!textLayer?.isConnected) return false;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const range = sel.getRangeAt(0);
+    // Only emit when the selection belongs to this PDF page's textLayer
+    if (!textLayer.contains(range.startContainer) && !textLayer.contains(range.endContainer)) {
+      return false;
+    }
+    // Join PDF soft line-break hyphens (e.g. "in-\nteresting" -> "interesting") before collapsing whitespace
+    const rawSel = sel.toString().replace(/([a-zA-Z])-\s*[\r\n]+\s*([a-zA-Z])/g, "$1$2");
+    const text = rawSel.replace(/\s+/g, " ").trim();
+    if (!text) return false;
+    // Build a normalized text-only range rect list (avoid WebKit dblclick returning the full-page parent container rect)
+    const textRects = [];
+    const walker = document.createTreeWalker(
+      range.commonAncestorContainer.nodeType === 3 ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(n) {
+          if (!n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+          if (n.parentElement?.closest?.(".endOfContent")) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      }
+    );
+    let tn;
+    while ((tn = walker.nextNode())) {
+      try {
+        if (!range.intersectsNode(tn)) continue;
+        const tr = document.createRange();
+        tr.setStart(tn, tn === range.startContainer ? range.startOffset : 0);
+        tr.setEnd(tn, tn === range.endContainer ? range.endOffset : tn.nodeValue.length);
+        if (!tr.collapsed) {
+          for (const cr of tr.getClientRects()) {
+            if (cr.width >= 1 && cr.height >= 1) textRects.push(cr);
+          }
+        }
+      } catch {}
+    }
+    const shellRect = shell?.getBoundingClientRect?.();
+    const sourceRects = textRects.length ? textRects : Array.from(range.getClientRects()).filter((x) => x.width >= 1 && x.height >= 1);
+    const r = sourceRects.length
+      ? sourceRects.reduce(
+          (acc, x) => ({
+            left: Math.min(acc.left, x.left),
+            top: Math.min(acc.top, x.top),
+            right: Math.max(acc.right, x.right),
+            bottom: Math.max(acc.bottom, x.bottom),
+          }),
+          { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
+        )
+      : range.getBoundingClientRect();
+    const boxW = Number.isFinite(r.right - r.left) ? r.right - r.left : (r.width || 0);
+    const boxH = Number.isFinite(r.bottom - r.top) ? r.bottom - r.top : (r.height || 0);
+    const pdfRects = shellRect ? mergeNormalizedLineRects(sourceRects, shellRect) : [];
+    const pageText = this.pdfTextCache.get(pageNum) || text;
+    const pos = pageText.indexOf(text.slice(0, 24));
+    const sentence = pos >= 0 ? sentenceAround(pageText, pos, pos + text.length) : text;
+    let contextBefore = "";
+    let contextAfter = "";
+    if (pos >= 0) {
+      contextBefore = pageText.slice(Math.max(0, pos - 90), pos).trim();
+      contextAfter = pageText.slice(pos + text.length, pos + text.length + 90).trim();
+    }
+    const cfi = `pdf-page:${pageNum}`;
+    this.activeSelection = { text, sentence, contextBefore, contextAfter, pdfRects, cfi, page: pageNum };
+    const isDblClick =
+      eventDetail === 2 &&
+      text.length <= 36 &&
+      /[a-zA-Z]/.test(text) &&
+      text.split(/\s+/).length <= 3;
+    postToHost("selection", {
+      text,
+      sentence,
+      contextBefore,
+      contextAfter,
+      pdfRects,
+      cfi,
+      page: pageNum,
+      trigger: isDblClick ? "dblclick" : "drag",
+      rect: {
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(boxW),
+        height: Math.round(boxH),
+      },
+    });
+    return true;
+  }
+
+  bindPdfTextEvents(textLayer, pageNum, shell, endEl) {
+    // Only activate PDF.js endOfContent when dragging outside spans (prevents dblclick on first word from selecting container)
+    textLayer.addEventListener("mousedown", (event) => {
+      if (endEl && event.target?.tagName !== "SPAN") {
+        endEl.classList.add("active");
+      }
+      this.pdfDragState = { pageNum, textLayer, shell, endEl };
+    });
+
     // 合并双击的两次 mouseup。下一次拖选不继承查词状态。
     let pendingSelection;
     textLayer.addEventListener("mouseup", (event) => {
+      if (endEl) endEl.classList.remove("active");
+      this.pdfDragState = null;
       clearTimeout(pendingSelection);
       pendingSelection = setTimeout(() => {
-        if (!textLayer.isConnected) return;
-        const sel = window.getSelection();
-        if (!sel || sel.isCollapsed || !sel.rangeCount) {
+        if (!this.emitPdfSelection(pageNum, textLayer, shell, event.detail)) {
           if (this.activeSelection) {
             this.activeSelection = null;
             postToHost("selectionCleared");
           }
+        }
+      }, 15);
+    });
+
+    // Hit-test highlights on click only when selection is collapsed (keeps drag selection uninterrupted)
+    textLayer.addEventListener("click", (event) => {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+      const rects = Array.from(shell.querySelectorAll(".sip-pdf-hl-rect[data-hl-id]"));
+      for (let i = rects.length - 1; i >= 0; i--) {
+        const el = rects[i];
+        const br = el.getBoundingClientRect();
+        if (event.clientX >= br.left && event.clientX <= br.right && event.clientY >= br.top && event.clientY <= br.bottom) {
+          event.stopPropagation();
+          const id = el.getAttribute("data-hl-id");
+          if (id) {
+            postToHost("highlightClick", {
+              id,
+              rect: { x: Math.round(br.left), y: Math.round(br.top), width: Math.round(br.width), height: Math.round(br.height) },
+            });
+          }
           return;
         }
-        // Join PDF soft line-break hyphens (e.g. "in-\nteresting" -> "interesting") before collapsing whitespace
-        const rawSel = sel.toString().replace(/([a-zA-Z])-\s*[\r\n]+\s*([a-zA-Z])/g, "$1$2");
-        const text = rawSel.replace(/\s+/g, " ").trim();
-        if (!text) return;
-        const range = sel.getRangeAt(0);
-        const r = range.getBoundingClientRect();
-        const pageText = this.pdfTextCache.get(pageNum) || text;
-        const pos = pageText.indexOf(text.slice(0, 24));
-        const sentence = pos >= 0 ? sentenceAround(pageText, pos, pos + text.length) : text;
-        const cfi = `pdf-page:${pageNum}`;
-        this.activeSelection = { text, sentence, cfi, page: pageNum };
-        const isDblClick =
-          event.detail === 2 &&
-          text.length <= 36 &&
-          /[a-zA-Z]/.test(text) &&
-          text.split(/\s+/).length <= 3;
-        postToHost("selection", {
-          text,
-          sentence,
-          cfi,
-          page: pageNum,
-          trigger: isDblClick ? "dblclick" : "drag",
-          rect: {
-            x: Math.round(r.left),
-            y: Math.round(r.top),
-            width: Math.round(r.width),
-            height: Math.round(r.height),
-          },
-        });
-      }, 15);
+      }
     });
   }
 
   paintPdfHighlightsForPage(shell, pageNum, textLayer) {
     shell.querySelector(".sip-pdf-highlight-layer")?.remove();
     const pageHls = this.highlights.filter(
-      (h) => Number(h.locationPage) === pageNum || h.locationCfi === `pdf-page:${pageNum}`
+      (h) => Number(h.locationPage) === pageNum || String(h.locationCfi || "").startsWith(`pdf-page:${pageNum}`)
     );
-    if (!pageHls.length || !textLayer) return;
+    if (!pageHls.length) return;
 
     const hlLayer = document.createElement("div");
     hlLayer.className = "sip-pdf-highlight-layer";
     const shellRect = shell.getBoundingClientRect();
-    const spans = Array.from(textLayer.querySelectorAll("span"));
+
+    const appendRectBox = (hl, r, fill, stroke, hlStyle) => {
+      const box = document.createElement("div");
+      box.className = "sip-pdf-hl-rect" + (hlStyle === "underline" ? " sip-pdf-hl-underline" : hlStyle === "wavy" ? " sip-pdf-hl-wavy" : "");
+      box.setAttribute("data-hl-id", hl.id);
+      box.style.left = `${(r.x * 100).toFixed(4)}%`;
+      box.style.top = `${(r.y * 100).toFixed(4)}%`;
+      box.style.width = `${(r.width * 100).toFixed(4)}%`;
+      box.style.height = `${(r.height * 100).toFixed(4)}%`;
+      box.style.setProperty("--sip-hl-stroke", stroke);
+      if (hlStyle === "wavy") {
+        box.style.backgroundImage = makeWavyDataUri(stroke);
+      } else if (hlStyle === "marker") {
+        box.style.background = fill;
+      }
+      hlLayer.appendChild(box);
+    };
 
     for (const hl of pageHls) {
       const fill = HIGHLIGHT_FILLS[hl.colorId || "amber"] || HIGHLIGHT_FILLS.amber;
       const stroke = HIGHLIGHT_STROKES[hl.colorId || "amber"] || HIGHLIGHT_STROKES.amber;
       const hlStyle = hl.style || "marker";
       const noteText = String(hl.note || "").trim();
-      // Support figure/table/formula box region annotations (`pdf-page:N#region=x,y,w,h`)
+
+      // 1. Figure/table/formula box region annotations (`pdf-page:N#region=x,y,w,h`)
       const regMatch = /#region=([\d.]+),([\d.]+),([\d.]+),([\d.]+)/.exec(String(hl.locationCfi || ""));
       if (regMatch) {
         const box = document.createElement("div");
@@ -2799,49 +3881,48 @@ class SipBookController {
         hlLayer.appendChild(box);
         continue;
       }
-      const needle = String(hl.quoteOrig || "").replace(/\s+/g, "").slice(0, 28).toLowerCase();
-      if (!needle) continue;
-      let lastBoxRect = null;
-      for (const span of spans) {
-        const st = (span.textContent || "").replace(/\s+/g, "").toLowerCase();
-        if (!st) continue;
-        if (needle.includes(st) && st.length >= 2 || st.includes(needle.slice(0, 10))) {
-          const sr = span.getBoundingClientRect();
-          if (sr.width < 2 || sr.height < 2) continue;
-          const box = document.createElement("div");
-          box.className = "sip-pdf-hl-rect" + (hlStyle === "underline" ? " sip-pdf-hl-underline" : hlStyle === "wavy" ? " sip-pdf-hl-wavy" : "");
-          box.setAttribute("data-hl-id", hl.id);
-          const relL = sr.left - shellRect.left;
-          const relT = sr.top - shellRect.top;
-          box.style.left = `${relL}px`;
-          box.style.top = `${relT}px`;
-          box.style.width = `${sr.width}px`;
-          box.style.height = `${sr.height}px`;
-          box.style.setProperty("--sip-hl-stroke", stroke);
-          if (hlStyle === "wavy") {
-            box.style.backgroundImage = makeWavyDataUri(stroke);
-          } else if (hlStyle === "marker") {
-            box.style.background = fill;
-          }
-          box.addEventListener("click", (e) => {
-            e.stopPropagation();
-            const br = box.getBoundingClientRect();
-            postToHost("highlightClick", {
-              id: hl.id,
-              rect: { x: Math.round(br.left), y: Math.round(br.top), width: Math.round(br.width), height: Math.round(br.height) },
-            });
-          });
-          hlLayer.appendChild(box);
-          lastBoxRect = { left: relL, top: relT, width: sr.width, height: sr.height };
+
+      // 2. Saved normalized [0..1] rects (instant, zoom-locked, zero stray matches)
+      let normRects = [];
+      if (Array.isArray(hl.pdfRects) && hl.pdfRects.length > 0) {
+        normRects = hl.pdfRects
+          .map((r) => ({
+            x: Number(r.x),
+            y: Number(r.y),
+            width: Number(r.width ?? r.w ?? 0),
+            height: Number(r.height ?? r.h ?? 0),
+          }))
+          .filter((r) => Number.isFinite(r.x) && Number.isFinite(r.y) && r.width > 0 && r.height > 0);
+      }
+
+      // 3. Legacy PDF highlights without saved rects: full-text normalized DOM Range match
+      if (!normRects.length && textLayer && hl.quoteOrig) {
+        const range = findNormalizedMatchRange(
+          document,
+          textLayer,
+          hl.quoteOrig,
+          hl.contextBefore || "",
+          hl.contextAfter || "",
+          { skipClass: "endOfContent" }
+        );
+        if (range && shellRect.width > 0 && shellRect.height > 0) {
+          normRects = mergeNormalizedLineRects(Array.from(range.getClientRects()), shellRect);
         }
       }
-      if (noteText && lastBoxRect) {
+
+      if (!normRects.length) continue;
+      for (const r of normRects) {
+        appendRectBox(hl, r, fill, stroke, hlStyle);
+      }
+
+      const last = normRects[normRects.length - 1];
+      if (noteText && last) {
         const badge = document.createElement("span");
         badge.className = "sip-note-badge";
         badge.textContent = "·";
         badge.style.setProperty("--sip-hl-stroke", stroke);
-        badge.style.left = `${Math.round(lastBoxRect.left + lastBoxRect.width + 2)}px`;
-        badge.style.top = `${Math.round(lastBoxRect.top - 2)}px`;
+        badge.style.left = `calc(${((last.x + last.width) * 100).toFixed(4)}% + 2px)`;
+        badge.style.top = `${(last.y * 100).toFixed(4)}%`;
         badge.addEventListener("mouseenter", () => showNoteTooltip(badge.getBoundingClientRect(), noteText));
         badge.addEventListener("mouseleave", hideNoteTooltip);
         badge.addEventListener("click", (e) => {
@@ -2859,6 +3940,57 @@ class SipBookController {
     shell.appendChild(hlLayer);
   }
 
+  markTtsNavigating(ms = 700) {
+    this.ttsNavigating = true;
+    this.ttsNavigatingUntil = Math.max(this.ttsNavigatingUntil || 0, Date.now() + ms);
+    if (this.ttsNavTimer) clearTimeout(this.ttsNavTimer);
+    this.ttsNavTimer = setTimeout(() => {
+      this.ttsNavTimer = null;
+      if (Date.now() >= (this.ttsNavigatingUntil || 0)) {
+        this.ttsNavigating = false;
+      } else {
+        this.markTtsNavigating(Math.max(40, (this.ttsNavigatingUntil || 0) - Date.now()));
+      }
+    }, Math.max(40, (this.ttsNavigatingUntil || 0) - Date.now()));
+  }
+
+  isTtsNavigating() {
+    return Boolean(this.ttsNavigating || Date.now() < (this.ttsNavigatingUntil || 0));
+  }
+
+  markUserNavigating(ms = 900) {
+    this.userNavigatingUntil = Math.max(this.userNavigatingUntil || 0, Date.now() + ms);
+  }
+
+  isUserNavigating() {
+    return Date.now() < (this.userNavigatingUntil || 0);
+  }
+
+  isActiveTtsVisibleInViewport() {
+    const range = this.activeTtsRange;
+    if (!range || !range.startContainer?.isConnected) return false;
+    try {
+      const rects = Array.from(range.getClientRects?.() || []).filter((r) => r.width >= 1 && r.height >= 1);
+      if (!rects.length) return false;
+      const win = range.startContainer?.ownerDocument?.defaultView;
+      const frame = win?.frameElement;
+      const fRect = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      if (this.waterfallActive && this.continuousScroller) {
+        return rects.some((r) => fRect.top + r.bottom > 0 && fRect.top + r.top < vh);
+      }
+      return rects.some((r) =>
+        fRect.left + r.right > 0 &&
+        fRect.left + r.left < vw &&
+        fRect.top + r.bottom > 0 &&
+        fRect.top + r.top < vh
+      );
+    } catch {
+      return false;
+    }
+  }
+
   emitPdfRelocate(reason = "") {
     const fraction = this.pdfTotalPages > 1
       ? (this.pdfPage - 1) / (this.pdfTotalPages - 1)
@@ -2870,13 +4002,18 @@ class SipBookController {
       totalPages: this.pdfTotalPages,
       chapterTitle: `第 ${this.pdfPage} 页`,
       chapterIndex: this.pdfPage - 1,
-      reason,
+      reason: this.isTtsNavigating() ? "tts-follow" : reason,
     });
     this.pdfFourView?.onOriginalPageChanged(this.pdfPage);
   }
 
   // ── Unified Commands ─────────────────────────────────────────────────────
   async navigate(cmd) {
+    if (cmd?.reason === "tts-follow") {
+      this.markTtsNavigating(700);
+    } else {
+      this.markUserNavigating(900);
+    }
     const rawAction = cmd.action;
     const action =
       rawAction === "left"
@@ -2914,6 +4051,18 @@ class SipBookController {
 
     const view = this.foliateView;
     if (!view) return;
+    if (this.waterfallActive && this.continuousScroller) {
+      try {
+        if (action === "next") this.continuousScroller.scrollByScreen(1);
+        else if (action === "prev") this.continuousScroller.scrollByScreen(-1);
+        else if (action === "gotoCfi" || action === "gotoHref") await this.continuousScroller.goTo(cmd.target);
+        else if (action === "gotoFraction") await this.continuousScroller.goTo({ fraction: Math.max(0, Math.min(1, Number(cmd.target) || 0)) });
+        else if (action === "gotoPage") await this.continuousScroller.goTo(Math.max(0, (Number(cmd.target) || 1) - 1));
+      } catch (err) {
+        console.warn("waterfall navigate failed:", err);
+      }
+      return;
+    }
     try {
       if (action === "next") await view.next();
       else if (action === "prev") await view.prev();
@@ -2928,20 +4077,39 @@ class SipBookController {
   async setAppearance(next) {
     const prevMode = this.appearance.readMode;
     const prevCols = this.appearance.columns;
+    const prevPageWidth = this.appearance.pageWidth;
     const prevBg = this.appearance.bg;
     const prevText = this.appearance.text;
     this.appearance = { ...this.appearance, ...next };
     applyRootTheme(this.appearance);
 
     if (this.mode === "foliate" && this.foliateView) {
+      const modeChanged = prevMode !== this.appearance.readMode && !this.foliateView.isFixedLayout;
+      if (modeChanged) {
+        const anchorCfi = this.lastFoliateCfi || this.foliateView.lastLocation?.cfi || 0;
+        if (this.appearance.readMode === "scroll") {
+          await this.activateWaterfallMode(anchorCfi, "mode-switch");
+        } else {
+          await this.deactivateWaterfallMode(anchorCfi);
+        }
+        return;
+      }
       this.applyFoliateLayout();
       const css = buildSectionCss(this.appearance);
-      this.foliateView.renderer?.setStyles?.(css);
-      for (const item of this.foliateView.renderer?.getContents?.() || []) {
+      if (this.waterfallActive && this.continuousScroller) {
+        this.continuousScroller.setStyles();
+      } else {
+        this.foliateView.renderer?.setStyles?.(css);
+      }
+      for (const item of this.getActiveFoliateContents()) {
         if (item.doc) this.injectSectionStyle(item.doc);
       }
+      this.scheduleOverlayerRedraw();
     } else if (this.mode === "pdf") {
-      const layoutChanged = prevMode !== this.appearance.readMode || prevCols !== this.appearance.columns;
+      const layoutChanged =
+        prevMode !== this.appearance.readMode ||
+        prevCols !== this.appearance.columns ||
+        prevPageWidth !== this.appearance.pageWidth;
       const colorChanged = prevBg !== this.appearance.bg || prevText !== this.appearance.text;
       if (layoutChanged) {
         await this.renderPdfLayout({ reuseShells: false });
@@ -2986,10 +4154,11 @@ class SipBookController {
       .sort((a, b) => b.length - a.length)
       .slice(0, 120);
     this.vocabWords = clean;
-    if (this.mode === "foliate" && this.foliateView?.renderer?.getContents) {
-      for (const item of this.foliateView.renderer.getContents()) {
+    if (this.mode === "foliate" && this.foliateView) {
+      for (const item of this.getActiveFoliateContents()) {
         if (item?.doc) this.paintVocabMarks(item.doc, item.index ?? 0);
       }
+      this.scheduleOverlayerRedraw();
     }
   }
 
@@ -3058,8 +4227,8 @@ class SipBookController {
 
   setBilingualMode(enabled) {
     this.bilingualEnabled = Boolean(enabled);
-    if (this.mode !== "foliate" || !this.foliateView?.renderer?.getContents) return;
-    for (const item of this.foliateView.renderer.getContents()) {
+    if (this.mode !== "foliate" || !this.foliateView) return;
+    for (const item of this.getActiveFoliateContents()) {
       const doc = item?.doc;
       if (!doc) continue;
       if (!this.bilingualEnabled) {
@@ -3068,6 +4237,7 @@ class SipBookController {
         this.requestBilingualForDoc(doc, item.index ?? 0);
       }
     }
+    this.scheduleOverlayerRedraw();
   }
 
   requestBilingualForDoc(doc, index) {
@@ -3096,13 +4266,13 @@ class SipBookController {
   }
 
   applyBilingualTranslations(sectionKey, translations) {
-    if (!this.bilingualEnabled || !this.foliateView?.renderer?.getContents) return;
+    if (!this.bilingualEnabled || !this.foliateView) return;
     const map = new Map();
     for (const item of translations || []) {
       if (item && typeof item.idx === "number" && item.zh) map.set(item.idx, String(item.zh));
     }
     if (!map.size) return;
-    for (const content of this.foliateView.renderer.getContents()) {
+    for (const content of this.getActiveFoliateContents()) {
       const idxKey = `sec:${content?.index ?? 0}`;
       if (sectionKey && idxKey !== sectionKey) continue;
       const doc = content?.doc;
@@ -3123,9 +4293,42 @@ class SipBookController {
         el.insertAdjacentElement("afterend", div);
       });
     }
+    this.scheduleOverlayerRedraw();
+  }
+
+  async resumeQuote(cmd) {
+    const view = this.foliateView;
+    const current = this.readingGeneration;
+    const query = String(cmd.quote || "").replace(/\s+/g, " ").trim().slice(0, 64);
+    if (!view || cmd.bookId !== this.bookId || query.length < 6) return;
+    const active = () => view === this.foliateView && current === this.readingGeneration && this.bookId === cmd.bookId;
+    let location;
+    try {
+      for await (const res of view.search({ query })) {
+        if (!active()) return;
+        if (res === "done") break;
+        for (const hit of res?.subitems || []) {
+          if (!hit.cfi) continue;
+          if (location && location !== hit.cfi) {
+            if (active()) postToHost("resumeMiss", { bookId: cmd.bookId });
+            return;
+          }
+          location = hit.cfi;
+        }
+      }
+      if (!active()) return;
+      if (location) await view.goTo(location);
+      else postToHost("resumeMiss", { bookId: cmd.bookId });
+    } catch {
+      if (active()) postToHost("resumeMiss", { bookId: cmd.bookId });
+    } finally {
+      if (view === this.foliateView && !this.userSearch) view.clearSearch?.();
+    }
   }
 
   async searchBook(query, requestId) {
+    this.readingGeneration = (this.readingGeneration || 0) + 1;
+    this.userSearch = true;
     const q = String(query || "").trim();
     if (!q) {
       postToHost("searchResults", { requestId, hits: [], done: true });
@@ -3236,51 +4439,84 @@ class SipBookController {
         });
         return;
       }
-      // Full PDF extraction (chunked with event-loop yields + page.cleanup() to avoid main-thread stalls)
-      const pages = [];
-      const limit = Math.min(this.pdfTotalPages, 1200);
-      for (let p = 1; p <= limit; p++) {
-        if (this.bookId !== targetBookId || !this.pdfDoc) return;
-        let text = this.pdfTextCache.get(p);
-        if (text === undefined) {
-          try {
-            const page = await this.pdfDoc.getPage(p);
-            const content = await page.getTextContent();
-            text = pdfPageTextForAi(content.items);
-            this.pdfTextCache.set(p, text);
-            if (!this.pdfRenderedPages.has(p)) {
-              try { page.cleanup?.(); } catch {}
+      // Full PDF extraction (deduped + bounded page/time budget + render-priority yields + page.cleanup())
+      const extractKey = `${targetBookId}:pdfFull`;
+      if (this.pdfAiExtractPromise && this.pdfAiExtractKey === extractKey) {
+        await this.pdfAiExtractPromise;
+        return;
+      }
+      this.pdfAiExtractKey = extractKey;
+      const job = (async () => {
+        const pages = [];
+        const limit = Math.min(this.pdfTotalPages, 400);
+        const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        let hitTimeBudget = false;
+        for (let p = 1; p <= limit; p++) {
+          if (this.bookId !== targetBookId || !this.pdfDoc) return;
+          const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+          if (pages.length > 0 && now - startedAt > 4500) {
+            hitTimeBudget = true;
+            break;
+          }
+          let text = this.pdfTextCache.get(p);
+          if (text === undefined) {
+            try {
+              const page = await this.pdfDoc.getPage(p);
+              const content = await page.getTextContent();
+              text = pdfPageTextForAi(content.items);
+              this.pdfTextCache.set(p, text);
+              if (!this.pdfRenderedPages.has(p)) {
+                try { page.cleanup?.(); } catch {}
+              }
+            } catch {
+              text = "";
             }
-          } catch {
-            text = "";
+          }
+          if (text) pages.push({ page: p, text });
+          if (this.pdfRenderingCount > 0 || this.pdfRenderQueue.size > 0) {
+            await new Promise((r) => setTimeout(r, 32));
+          } else if (p % 4 === 0) {
+            await new Promise((r) => setTimeout(r, 8));
           }
         }
-        if (text) pages.push({ page: p, text });
-        if (p % 12 === 0) {
-          await new Promise((r) => setTimeout(r, 0));
+        if (this.bookId !== targetBookId) return;
+        const packed = packPdfDocumentContext(pages);
+        const truncated = Boolean(packed.truncated || hitTimeBudget || this.pdfTotalPages > limit);
+        postToHost("aiContextReady", {
+          kind: truncated ? "pdfFullTrimmed" : "pdfFull",
+          label: truncated
+            ? `PDF 全文（已精简 · ${packed.pageCount} 页）`
+            : `PDF 全文（${packed.pageCount} 页）`,
+          text: packed.text,
+          pageCount: packed.pageCount,
+          sourceChars: packed.sourceChars,
+          truncated,
+          cfi: `pdf-page:${this.pdfPage}`,
+          page: this.pdfPage,
+        });
+      })();
+      this.pdfAiExtractPromise = job;
+      try {
+        await job;
+      } finally {
+        if (this.pdfAiExtractPromise === job) {
+          this.pdfAiExtractPromise = null;
+          this.pdfAiExtractKey = "";
         }
       }
-      if (this.bookId !== targetBookId) return;
-      const packed = packPdfDocumentContext(pages);
-      postToHost("aiContextReady", {
-        kind: packed.truncated ? "pdfFullTrimmed" : "pdfFull",
-        label: packed.truncated
-          ? `PDF 全文（已精简 · ${packed.pageCount} 页）`
-          : `PDF 全文（${packed.pageCount} 页）`,
-        text: packed.text,
-        pageCount: packed.pageCount,
-        sourceChars: packed.sourceChars,
-        truncated: packed.truncated,
-        cfi: `pdf-page:${this.pdfPage}`,
-        page: this.pdfPage,
-      });
       return;
     }
 
     if (this.mode === "foliate" && this.foliateView) {
-      const contents = this.foliateView.renderer?.getContents?.() || [];
+      let contents;
+      if (this.waterfallActive && this.continuousScroller && mode !== "videoChapter") {
+        const activeEntry = this.continuousScroller.mounted?.get?.(this.continuousScroller.activeIndex);
+        contents = activeEntry?.doc ? [{ doc: activeEntry.doc }] : this.getActiveFoliateContents().slice(0, 1);
+      } else {
+        contents = this.getActiveFoliateContents();
+      }
       const currentText = contents
-        .map((c) => (c.doc?.body?.innerText || c.doc?.body?.textContent || "").replace(/\s+/g, " ").trim())
+        .map((c) => (c.doc?.body?.textContent || "").replace(/\s+/g, " ").trim())
         .filter(Boolean)
         .join("\n\n");
       if (mode === "videoChapter") {
@@ -3294,6 +4530,13 @@ class SipBookController {
       }
       const pageText = currentText.slice(0, 24000);
       const loc = this.foliateView.lastLocation || {};
+      const contextKey = `${this.bookId}|${loc.cfi || ""}|${pageText.length}|${pageText.slice(0, 128)}`;
+      if (mode === "page" && !requestId && contextKey === this.lastEmittedAiContextKey) {
+        return;
+      }
+      if (mode === "page") {
+        this.lastEmittedAiContextKey = contextKey;
+      }
       postToHost("aiContextReady", {
         kind: "page",
         label: loc.tocItem?.label ? `当前章 · ${loc.tocItem.label}` : "当前页",
@@ -3302,25 +4545,50 @@ class SipBookController {
         sourceChars: pageText.length,
         truncated: false,
         cfi: loc.cfi || "",
-        page: (loc.index ?? 0) + 1,
+        page: (this.foliateSectionIndex(loc) ?? 0) + 1,
       });
     }
   }
 
-  async extractTtsItems(scope = "currentPage") {
-    if (scope === "selection" && this.activeSelection?.text) {
-      const items = splitSentences(this.activeSelection.text).map((text, idx) => ({
+  // Foliate relocate 的 current section 在 lastLocation.section.current；lastLocation.index 不存在。
+  foliateSectionIndex(loc = this.foliateView?.lastLocation) {
+    const source = loc || {};
+    const index = Number.isInteger(source.section?.current) ? source.section.current : source.index;
+    return Number.isInteger(index) && index >= 0 ? index : null;
+  }
+
+  async extractTtsItems(scope = "currentPage", opts = {}) {
+    this.ttsRangeMap?.clear?.();
+    const clearDomSelection = () => {
+      if (typeof window !== "undefined") {
+        try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+      }
+      try {
+        for (const c of this.getActiveFoliateContents?.() || []) {
+          c.doc?.getSelection?.()?.removeAllRanges?.();
+        }
+      } catch {}
+      this.activeSelection = null;
+    };
+    const sel = this.activeSelection || opts?.selection || null;
+
+    if (scope === "selection" && sel?.text) {
+      const items = splitSentences(sel.text).map((text, idx) => ({
         id: `sel-${idx}`,
         text,
-        cfi: this.activeSelection.cfi || "",
-        page: this.activeSelection.page || 1,
+        cfi: sel.cfi || "",
+        page: sel.page || 1,
       }));
+      clearDomSelection();
       postToHost("ttsItemsReady", { scope, items, hasNext: false });
       return;
     }
 
     if (this.mode === "pdf" && this.pdfDoc) {
-      let targetPage = scope === "nextSection" ? this.pdfPage + 1 : this.pdfPage;
+      const fromSelection = scope === "fromSelection" && Boolean(sel);
+      let targetPage = fromSelection
+        ? (sel.page || this.pdfPage)
+        : (scope === "nextSection" ? this.pdfPage + 1 : this.pdfPage);
       while (targetPage <= this.pdfTotalPages) {
         let text = this.pdfTextCache.get(targetPage);
         if (text === undefined) {
@@ -3333,12 +4601,46 @@ class SipBookController {
           }
           this.pdfTextCache.set(targetPage, text);
         }
-        const sentences = splitSentences(text);
+        let sentences = splitSentences(text);
         if (sentences.length) {
-          if (scope === "nextSection") {
-            this.pdfPage = targetPage;
-            await this.navigate({ action: "gotoPage", target: targetPage });
+          if (fromSelection && targetPage === (sel.page || this.pdfPage)) {
+            const needleRaw = String(sel.text || "").replace(/\s+/g, "");
+            const sentNeedle = String(sel.sentence || "").replace(/\s+/g, "");
+            let matchIdx = -1;
+            if (needleRaw) {
+              matchIdx = sentences.findIndex((s) => s.replace(/\s+/g, "").includes(needleRaw));
+            }
+            if (matchIdx < 0 && needleRaw.length >= 4) {
+              const head = needleRaw.slice(0, 18);
+              matchIdx = sentences.findIndex((s) => {
+                const ns = s.replace(/\s+/g, "");
+                return ns.includes(head) || (ns.length >= 4 && needleRaw.startsWith(ns));
+              });
+            }
+            if (matchIdx < 0 && sentNeedle) {
+              matchIdx = sentences.findIndex((s) => {
+                const ns = s.replace(/\s+/g, "");
+                return ns.includes(sentNeedle.slice(0, 16)) || sentNeedle.includes(ns.slice(0, 16));
+              });
+            }
+            if (matchIdx >= 0) {
+              sentences = sentences.slice(matchIdx);
+              const trimmedSel = String(sel.text || "").trim();
+              if (needleRaw.length >= 2 && trimmedSel) {
+                const first = sentences[0];
+                const idx = first.indexOf(trimmedSel);
+                if (idx > 0 && first.slice(idx).replace(/\s+/g, "").length >= 2) {
+                  sentences[0] = first.slice(idx);
+                }
+              }
+            }
           }
+          if (scope === "nextSection" || (fromSelection && targetPage !== this.pdfPage)) {
+            this.markTtsNavigating?.(700);
+            this.pdfPage = targetPage;
+            await this.navigate({ action: "gotoPage", target: targetPage, reason: "tts-follow" });
+          }
+          if (fromSelection) clearDomSelection();
           postToHost("ttsItemsReady", {
             scope,
             page: targetPage,
@@ -3359,29 +4661,154 @@ class SipBookController {
     }
 
     if (this.mode === "foliate" && this.foliateView) {
+      const total = this.foliateView.book?.sections?.length ?? 0;
+      const follow = opts?.follow !== false;
+      let curIdx = this.foliateSectionIndex();
       if (scope === "nextSection") {
-        try {
-          const curIdx = this.foliateView.lastLocation?.index ?? 0;
-          const total = this.foliateView.book?.sections?.length ?? 0;
-          if (curIdx + 1 >= total) {
-            postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
-            return;
-          }
-          await this.foliateView.goTo(curIdx + 1);
-        } catch {
+        const baseIdx = Number.isInteger(opts?.afterSectionIndex) ? opts.afterSectionIndex : curIdx;
+        if (baseIdx === null || baseIdx + 1 >= total) {
           postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
           return;
         }
+        let nextIdx = baseIdx + 1;
+        while (nextIdx < total) {
+          if (this.foliateView.book?.sections?.[nextIdx]?.linear === "no") {
+            nextIdx++;
+            continue;
+          }
+          if (this.waterfallActive && this.continuousScroller) {
+            try {
+              if (follow) {
+                this.markTtsNavigating?.(1200);
+                await this.continuousScroller.goTo(nextIdx, "tts-follow");
+              } else {
+                await this.continuousScroller.mountSection(nextIdx);
+              }
+            } catch {
+              postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+              return;
+            }
+            const contents = this.getActiveFoliateContents();
+            if (!contents.some((c) => c.index === nextIdx)) {
+              postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+              return;
+            }
+            const secContents = contents.filter((c) => c.index === nextIdx);
+            const items = this.extractSectionSentencesWithCfi(secContents, nextIdx, null);
+            if (items.length > 0) {
+              postToHost("ttsItemsReady", {
+                scope,
+                page: nextIdx + 1,
+                items,
+                hasNext: nextIdx + 1 < total,
+              });
+              return;
+            }
+          } else {
+            try {
+              this.markTtsNavigating?.(1200);
+              // Foliate 在跳转失败时返回空值。此时旧章节仍在画布中。
+              const target = await this.foliateView.goTo(nextIdx);
+              if (target?.index !== nextIdx) {
+                postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+                return;
+              }
+            } catch {
+              postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+              return;
+            }
+            const contents = this.getActiveFoliateContents();
+            if (!contents.some((c) => c.index === nextIdx)) {
+              postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+              return;
+            }
+            const items = this.extractSectionSentencesWithCfi(contents, nextIdx, null);
+            if (items.length > 0) {
+              postToHost("ttsItemsReady", {
+                scope,
+                page: nextIdx + 1,
+                items,
+                hasNext: nextIdx + 1 < total,
+              });
+              return;
+            }
+          }
+          nextIdx++;
+        }
+        postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+        return;
       }
-      const contents = this.foliateView.renderer?.getContents?.() || [];
+      const contents = this.getActiveFoliateContents();
       const loc = this.foliateView.lastLocation || {};
-      const curIdx = loc.index ?? 0;
-      const total = this.foliateView.book?.sections?.length ?? 0;
-      const items = this.extractSectionSentencesWithCfi(
-        contents,
-        curIdx,
-        scope === "currentPage" ? loc.range : null
-      );
+      if (curIdx === null) {
+        curIdx = this.waterfallActive
+          ? (this.continuousScroller?.activeIndex ?? contents[0]?.index ?? 0)
+          : (contents[0]?.index ?? loc.index ?? 0);
+      }
+      let items;
+      if (scope === "fromSelection" && sel) {
+        let targetIdx = Number.isInteger(sel.index)
+          ? sel.index
+          : (Number.isInteger(sel.page) && sel.page > 0 ? sel.page - 1 : curIdx);
+        let selRange = sel.range?.startContainer?.isConnected ? sel.range : null;
+        if (!selRange && sel.cfi && this.foliateView.resolveNavigation) {
+          try {
+            const nav = await this.foliateView.resolveNavigation(sel.cfi);
+            if (nav && Number.isInteger(nav.index)) {
+              targetIdx = nav.index;
+              const navHit = contents.find((c) => c.index === nav.index);
+              if (navHit?.doc) {
+                selRange = typeof nav.anchor === "function" ? nav.anchor(navHit.doc) : nav.anchor;
+              }
+            }
+          } catch {}
+        }
+        const selContents = contents.some((c) => c.index === targetIdx)
+          ? contents.filter((c) => c.index === targetIdx)
+          : contents;
+        if (selRange?.startContainer?.isConnected) {
+          items = this.extractSectionSentencesWithCfi(selContents, targetIdx, selRange, { trimFirstToStart: true });
+        }
+        if (!items || !items.length) {
+          const all = this.extractSectionSentencesWithCfi(selContents, targetIdx, null);
+          const needle = String(sel.text || "").replace(/\s+/g, "");
+          const head = needle.slice(0, 18);
+          const sentNeedle = String(sel.sentence || "").replace(/\s+/g, "");
+          let idx = -1;
+          if (needle) {
+            idx = all.findIndex((it) => it.text.replace(/\s+/g, "").includes(needle));
+          }
+          if (idx < 0 && head.length >= 4) {
+            idx = all.findIndex((it) => {
+              const nt = it.text.replace(/\s+/g, "");
+              return nt.includes(head) || (nt.length >= 4 && needle.startsWith(nt));
+            });
+          }
+          if (idx < 0 && sentNeedle) {
+            idx = all.findIndex((it) => {
+              const nt = it.text.replace(/\s+/g, "");
+              return nt.includes(sentNeedle.slice(0, 16)) || sentNeedle.includes(nt.slice(0, 16));
+            });
+          }
+          items = idx >= 0 ? all.slice(idx) : all;
+          const trimmedSel = String(sel.text || "").trim();
+          if (idx >= 0 && items.length && trimmedSel.length >= 2) {
+            const firstText = String(items[0].text || "");
+            const pos = firstText.indexOf(trimmedSel);
+            if (pos > 0 && firstText.slice(pos).replace(/\s+/g, "").length >= 2) {
+              items[0] = { ...items[0], text: firstText.slice(pos) };
+            }
+          }
+        }
+        curIdx = targetIdx;
+        clearDomSelection();
+      } else {
+        items = this.extractSectionSentencesWithCfi(
+          contents,
+          curIdx,
+          scope === "currentPage" ? loc.range : null
+        );
+      }
       postToHost("ttsItemsReady", {
         scope,
         page: curIdx + 1,
@@ -3391,12 +4818,12 @@ class SipBookController {
     }
   }
 
-  extractSectionSentencesWithCfi(contents, fallbackIndex, visibleRange) {
+  extractSectionSentencesWithCfi(contents, fallbackIndex, visibleRange, opts = {}) {
     const out = [];
     const view = this.foliateView;
     const blockSel = "p,li,blockquote,h1,h2,h3,h4,h5,h6,dd,dt,td";
-    const splitRe = /[^。！？.!?；;\n]+[。！？.!?；;”’"'」』）)]*/gu;
-
+    const trimFirstToStart = Boolean(opts.trimFirstToStart);
+    let trimmedFirst = false;
     for (const content of contents) {
       const doc = content?.doc;
       if (!doc?.body) continue;
@@ -3432,47 +4859,37 @@ class SipBookController {
           return last ? { node: last.node, offset: last.end - last.start } : null;
         };
 
-        const rawSegments = [];
-        let match;
-        splitRe.lastIndex = 0;
-        while ((match = splitRe.exec(fullText)) !== null) {
-          const segText = match[0].replace(/\s+/g, " ").trim();
-          if (!segText) continue;
-          rawSegments.push({
-            text: segText,
-            start: match.index,
-            end: match.index + match[0].length,
-          });
-        }
-        if (!rawSegments.length) {
-          rawSegments.push({ text: fullText.replace(/\s+/g, " ").trim(), start: 0, end: fullText.length });
-        }
-
-        // Merge very short consecutive fragments inside the same block for smoother speech
-        const merged = [];
-        for (const seg of rawSegments) {
-          const prev = merged[merged.length - 1];
-          if (prev && prev.text.length + seg.text.length < 130 && prev.text.length < 48) {
-            prev.text = `${prev.text} ${seg.text}`;
-            prev.end = seg.end;
-          } else {
-            merged.push({ ...seg });
-          }
-        }
-
-        for (const seg of merged) {
+        for (const seg of speechRanges(fullText)) {
           const sPos = findPos(seg.start);
           const ePos = findPos(seg.end);
           let cfi = "";
+          let text = seg.text;
           let skipBeforeVisible = false;
+          let range = null;
           if (sPos && ePos) {
             try {
-              const range = doc.createRange();
+              range = doc.createRange();
               range.setStart(sPos.node, sPos.offset);
               range.setEnd(ePos.node, ePos.offset);
               if (visibleRange && visibleRange.startContainer?.ownerDocument === doc) {
-                // Skip sentences that ended strictly before the currently visible page start
-                if (range.compareBoundaryPoints(Range.END_TO_START, visibleRange) < 0) {
+                // Per DOM spec, Range.START_TO_END compares this.end against sourceRange.start.
+                if (trimFirstToStart) {
+                  if (range.compareBoundaryPoints(Range.START_TO_END, visibleRange) <= 0) {
+                    skipBeforeVisible = true;
+                  } else if (!trimmedFirst && range.compareBoundaryPoints(Range.START_TO_START, visibleRange) < 0) {
+                    range.setStart(visibleRange.startContainer, visibleRange.startOffset);
+                    const trimmedText = range.toString().replace(/\s+/g, " ").trim();
+                    if (/[\p{L}\p{N}]/u.test(trimmedText)) {
+                      text = trimmedText;
+                      trimmedFirst = true;
+                    } else {
+                      skipBeforeVisible = true;
+                    }
+                  } else {
+                    trimmedFirst = true;
+                  }
+                } else if (range.compareBoundaryPoints(Range.START_TO_END, visibleRange) <= 0) {
+                  // Skip sentences that ended at or before the currently visible page start.
                   skipBeforeVisible = true;
                 }
               }
@@ -3482,9 +4899,20 @@ class SipBookController {
             } catch {}
           }
           if (skipBeforeVisible) continue;
+          const id = `sec-${secIndex}-${out.length}`;
+          if (range) {
+            const cachedEntry = {
+              doc,
+              index: secIndex,
+              range: typeof range.cloneRange === "function" ? range.cloneRange() : range,
+              overlayer: content.overlayer || null,
+            };
+            this.ttsRangeMap?.set?.(id, cachedEntry);
+            if (cfi) this.ttsRangeMap?.set?.(cfi, cachedEntry);
+          }
           out.push({
-            id: `sec-${secIndex}-${out.length}`,
-            text: seg.text,
+            id,
+            text,
             cfi,
             page: secIndex + 1,
           });
@@ -3524,17 +4952,27 @@ class SipBookController {
   }
 
   syncTtsSpotlightClasses(enabled) {
-    for (const c of this.foliateView?.renderer?.getContents?.() || []) {
+    for (const c of this.getActiveFoliateContents()) {
       const doc = c?.doc;
       if (!doc?.body) continue;
-      doc.querySelectorAll(".sip-tts-host").forEach((el) => el.classList.remove("sip-tts-host"));
+      let nextHost = null;
       if (enabled && this.activeTtsRange && this.activeTtsDoc === doc) {
-        doc.body.classList.add("sip-tts-spotlight");
         const startEl = this.activeTtsRange.startContainer?.nodeType === 1
           ? this.activeTtsRange.startContainer
           : this.activeTtsRange.startContainer?.parentElement;
-        const host = startEl?.closest?.("p,li,blockquote,h1,h2,h3,h4,h5,h6,dd,dt") || startEl;
-        if (host) host.classList.add("sip-tts-host");
+        nextHost = startEl?.closest?.("p,li,blockquote,h1,h2,h3,h4,h5,h6,dd,dt") || startEl || null;
+      }
+      const prevHosts = Array.from(doc.querySelectorAll(".sip-tts-host"));
+      for (const el of prevHosts) {
+        if (el !== nextHost) el.classList.remove("sip-tts-host");
+      }
+      if (enabled && nextHost) {
+        if (!doc.body.classList.contains("sip-tts-spotlight")) {
+          doc.body.classList.add("sip-tts-spotlight");
+        }
+        if (!nextHost.classList.contains("sip-tts-host")) {
+          nextHost.classList.add("sip-tts-host");
+        }
       } else {
         doc.body.classList.remove("sip-tts-spotlight");
       }
@@ -3546,6 +4984,28 @@ class SipBookController {
     this.syncTtsSpotlightClasses(this.appearance.ttsSpotlight);
   }
 
+  isRangeVisibleInPaginatedViewport(range) {
+    if (!range) return false;
+    try {
+      const rects = Array.from(range.getClientRects?.() || []).filter((r) => r.width >= 1 && r.height >= 1);
+      if (!rects.length) return false;
+      const win = range.startContainer?.ownerDocument?.defaultView;
+      const frame = win?.frameElement;
+      const fRect = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      return rects.every((r) => {
+        const hostLeft = fRect.left + r.left;
+        const hostRight = fRect.left + r.right;
+        const hostTop = fRect.top + r.top;
+        const hostBottom = fRect.top + r.bottom;
+        return hostLeft >= -4 && hostRight <= vw + 4 && hostTop >= -4 && hostBottom <= vh + 4;
+      });
+    } catch {
+      return false;
+    }
+  }
+
   handleTtsProgress(progress) {
     const ratio = Number(progress);
     if (!Number.isFinite(ratio)) return;
@@ -3554,18 +5014,21 @@ class SipBookController {
         try {
           const rects = Array.from(this.activeTtsRange.getClientRects()).filter((r) => r.width >= 1 && r.height >= 1);
           const win = this.activeTtsDoc?.defaultView;
-          const pw = win?.innerWidth || window.innerWidth;
+          const frame = win?.frameElement;
+          const fRect = frame ? frame.getBoundingClientRect() : { left: 0 };
+          const pw = window.innerWidth || win?.innerWidth || 0;
           if (rects.length > 1 && pw > 0) {
-            const firstPageW = rects.filter((r) => r.left >= 0 && r.left < pw).reduce((s, r) => s + r.width, 0);
+            const firstPageW = rects
+              .filter((r) => fRect.left + r.left >= -4 && fRect.left + r.left < pw)
+              .reduce((s, r) => s + r.width, 0);
             const totalW = rects.reduce((s, r) => s + r.width, 0);
-            const spansBeyond = rects.some((r) => r.right > pw + 6);
+            const spansBeyond = rects.some((r) => fRect.left + r.right > pw + 6);
             if (spansBeyond && totalW > 0 && firstPageW > 0) {
               const threshold = Math.min(0.9, Math.max(0.15, firstPageW / totalW));
               if (ratio >= threshold) {
                 this.ttsTurnedForSentence = true;
-                this.ttsNavigating = true;
+                this.markTtsNavigating(700);
                 void this.foliateView.next?.();
-                setTimeout(() => { this.ttsNavigating = false; }, 160);
               }
             }
           }
@@ -3604,15 +5067,72 @@ class SipBookController {
     return firstBox;
   }
 
-  clearTtsHighlight() {
-    if (this.mode === "foliate" && this.foliateView && this.activeTtsCfi) {
-      try {
-        this.foliateView.deleteAnnotation?.({ value: this.activeTtsCfi });
-      } catch {}
-      this.activeTtsCfi = null;
+  removeTtsOverlayCfi(cfi) {
+    if (!cfi || this.mode !== "foliate" || !this.foliateView) return;
+    if (this.waterfallActive && this.continuousScroller) {
+      for (const c of this.continuousScroller.getContents()) {
+        try { c.overlayer?.remove?.(cfi); } catch {}
+      }
+    } else {
+      try { this.foliateView.deleteAnnotation?.({ value: cfi }); } catch {}
     }
+  }
+
+  async applyTtsRangeHighlight(doc, cfi, range, overlayer) {
+    const win = doc?.defaultView;
+    if (win?.CSS?.highlights && typeof win.Highlight === "function" && range) {
+      try {
+        // Delete first and force a layout flush so WKWebView multi-column Custom Highlights always repaint.
+        win.CSS.highlights.delete?.("sip-tts");
+        void doc.documentElement?.offsetWidth;
+        win.CSS.highlights.set("sip-tts", new win.Highlight(range));
+        const startEl = range.startContainer?.nodeType === 1
+          ? range.startContainer
+          : range.startContainer?.parentElement;
+        const hostEl = startEl?.closest?.("p,li,blockquote,h1,h2,h3,h4,h5,h6,dd,dt,div") || startEl;
+        if (hostEl?.dataset) hostEl.dataset.sipTtsTick = String(this.ttsHighlightSeq || 0);
+        return "css-highlight";
+      } catch {}
+    }
+    if (this.waterfallActive && this.continuousScroller) {
+      if (overlayer && range) {
+        overlayer.add(
+          cfi,
+          range,
+          drawTtsUnderlineShape,
+          { color: getTtsFallbackHighlightColor(this.appearance) }
+        );
+        return "overlayer";
+      }
+      return null;
+    }
+    if (this.foliateView) {
+      await this.foliateView.addAnnotation({ value: cfi, isTts: true });
+      return "annotation";
+    }
+    return null;
+  }
+
+  clearTtsHighlight() {
+    this.ttsHighlightSeq = (this.ttsHighlightSeq || 0) + 1;
+    if (this.activeTtsDoc) {
+      try { this.activeTtsDoc.defaultView?.CSS?.highlights?.delete?.("sip-tts"); } catch {}
+    }
+    if (this.mode === "foliate" && this.foliateView) {
+      for (const c of this.getActiveFoliateContents()) {
+        try { c.doc?.defaultView?.CSS?.highlights?.delete?.("sip-tts"); } catch {}
+      }
+      if (this.activeTtsCfi && (this.activeTtsPaintKind === "overlayer" || this.activeTtsPaintKind === "annotation" || !this.activeTtsPaintKind)) {
+        this.removeTtsOverlayCfi(this.activeTtsCfi);
+      }
+    }
+    this.activeTtsCfi = null;
     this.activeTtsDoc = null;
     this.activeTtsRange = null;
+    this.activeTtsPaintKind = null;
+    this.ttsRangeMap?.clear?.();
+    this.ttsHighlightSeq = (this.ttsHighlightSeq || 0) + 1;
+    this.userNavigatingUntil = 0;
     this.activeTtsSentence = "";
     this.activeTtsPage = 0;
     this.ttsTurnedForSentence = false;
@@ -3628,12 +5148,12 @@ class SipBookController {
     }
     try {
       if (action === "rate") {
-        const r = Math.max(0.5, Math.min(2.5, Number(msg.rate) || 1.0));
+        const r = Math.max(0.5, Math.min(3.0, Number(msg.rate) || 1.0));
         this.mediaOverlayRate = r;
         mo.setRate?.(r);
       } else if (action === "start") {
         if (msg.rate) {
-          this.mediaOverlayRate = Math.max(0.5, Math.min(2.5, Number(msg.rate) || 1.0));
+          this.mediaOverlayRate = Math.max(0.5, Math.min(3.0, Number(msg.rate) || 1.0));
           mo.setRate?.(this.mediaOverlayRate);
         }
         await this.foliateView.startMediaOverlay();
@@ -3671,8 +5191,9 @@ class SipBookController {
   }
 
   async highlightTtsSentence(cmd) {
-    this.clearTtsHighlight();
+    const seq = (this.ttsHighlightSeq = (this.ttsHighlightSeq || 0) + 1);
     const follow = cmd.follow !== false;
+    const paintHighlight = cmd.highlight !== false;
     if (typeof cmd.spotlight === "boolean") {
       this.appearance.ttsSpotlight = cmd.spotlight;
     }
@@ -3682,29 +5203,111 @@ class SipBookController {
 
     if (this.mode === "foliate" && this.foliateView) {
       const cfi = String(cmd.cfi || "");
-      if (!cfi) return;
-      this.activeTtsCfi = cfi;
-      if (follow) {
-        this.ttsNavigating = true;
-        try {
-          await this.foliateView.goTo(cfi);
-        } catch {}
-        setTimeout(() => {
-          this.ttsNavigating = false;
-        }, 120);
+      if (!cfi) {
+        this.clearTtsHighlight();
+        return;
       }
+      const prevCfi = this.activeTtsCfi;
+      const prevDoc = this.activeTtsDoc;
+      const prevPaintKind = this.activeTtsPaintKind;
+      const cached =
+        (cmd.id && this.ttsRangeMap?.get?.(cmd.id)) ||
+        (cfi && this.ttsRangeMap?.get?.(cfi)) ||
+        null;
+      let nav = null;
+      let hit = null;
+      let preRange = null;
+
+      if (cached?.range?.startContainer?.isConnected) {
+        hit = this.getActiveFoliateContents().find((c) => c.doc === cached.doc) || null;
+        if (hit?.doc) preRange = cached.range;
+      }
+
+      if (!hit || !preRange) {
+        try {
+          nav = await this.foliateView.resolveNavigation?.(cfi);
+        } catch {}
+        if (seq !== this.ttsHighlightSeq) return;
+        hit = nav ? this.getActiveFoliateContents().find((c) => c.index === nav.index) : null;
+        preRange = hit?.doc ? (typeof nav.anchor === "function" ? nav.anchor(hit.doc) : nav.anchor) : null;
+      }
+
+      if (follow) {
+        if (this.waterfallActive && this.continuousScroller) {
+          this.markTtsNavigating(700);
+          try {
+            await this.continuousScroller.ensureVisible(cfi, "tts-follow");
+          } catch {}
+          if (seq !== this.ttsHighlightSeq) return;
+        } else if (!preRange || !this.isRangeVisibleInPaginatedViewport(preRange)) {
+          this.markTtsNavigating(700);
+          try {
+            await this.foliateView.goTo(cfi);
+          } catch {}
+          if (seq !== this.ttsHighlightSeq) return;
+        }
+      }
+
+      if (!paintHighlight) {
+        this.clearTtsHighlight();
+        this.activeTtsSentence = String(cmd.text || "");
+        this.activeTtsPage = Number(cmd.page || this.pdfPage || 0);
+        try {
+          if (cached?.range?.startContainer?.isConnected) {
+            const cHit = this.getActiveFoliateContents().find((c) => c.doc === cached.doc);
+            if (cHit?.doc) {
+              this.activeTtsDoc = cHit.doc;
+              this.activeTtsRange = cached.range;
+              return;
+            }
+          }
+          if (!nav) nav = await this.foliateView.resolveNavigation?.(cfi);
+          hit = nav ? this.getActiveFoliateContents().find((c) => c.index === nav.index) : null;
+          this.activeTtsDoc = hit?.doc || null;
+          this.activeTtsRange = hit?.doc ? (typeof nav.anchor === "function" ? nav.anchor(hit.doc) : nav.anchor) : preRange;
+        } catch {}
+        return;
+      }
+
       try {
-        await this.foliateView.addAnnotation({ value: cfi, isTts: true });
-        const nav = await this.foliateView.resolveNavigation?.(cfi);
-        if (nav) {
-          const hit = (this.foliateView.renderer?.getContents?.() || []).find((c) => c.index === nav.index);
-          if (hit?.doc) {
-            this.activeTtsDoc = hit.doc;
-            this.activeTtsRange = typeof nav.anchor === "function" ? nav.anchor(hit.doc) : nav.anchor;
+        let range = null;
+        if (cached?.range?.startContainer?.isConnected) {
+          const cHit = this.getActiveFoliateContents().find((c) => c.doc === cached.doc);
+          if (cHit?.doc) {
+            hit = cHit;
+            range = cached.range;
           }
         }
+        if (!hit || !range) {
+          if (!nav) nav = await this.foliateView.resolveNavigation?.(cfi);
+          if (seq !== this.ttsHighlightSeq) return;
+          hit = nav ? this.getActiveFoliateContents().find((c) => c.index === nav.index) : null;
+          range = hit?.doc ? (typeof nav.anchor === "function" ? nav.anchor(hit.doc) : nav.anchor) : preRange;
+        }
+
+        if (seq !== this.ttsHighlightSeq) return;
+        if (prevDoc && prevDoc !== hit?.doc) {
+          try { prevDoc.defaultView?.CSS?.highlights?.delete?.("sip-tts"); } catch {}
+        }
+        if (prevCfi && (prevPaintKind === "overlayer" || prevPaintKind === "annotation") && prevCfi !== cfi) {
+          this.removeTtsOverlayCfi(prevCfi);
+        }
+
+        if (hit?.doc && range) {
+          const nextKind = await this.applyTtsRangeHighlight(hit.doc, cfi, range, hit.overlayer);
+          if (seq !== this.ttsHighlightSeq) return;
+          if (nextKind === "css-highlight" && prevCfi && (prevPaintKind === "overlayer" || prevPaintKind === "annotation")) {
+            this.removeTtsOverlayCfi(prevCfi);
+          }
+          this.activeTtsPaintKind = nextKind;
+          this.activeTtsCfi = cfi;
+          this.activeTtsDoc = hit.doc;
+          this.activeTtsRange = range;
+        }
       } catch {}
-      this.syncTtsSpotlightClasses(Boolean(this.appearance.ttsSpotlight));
+      if (seq === this.ttsHighlightSeq) {
+        this.syncTtsSpotlightClasses(Boolean(this.appearance.ttsSpotlight));
+      }
       return;
     }
 
@@ -3712,12 +5315,20 @@ class SipBookController {
       const pageNum = Number(cmd.page || this.pdfPage);
       const needle = String(cmd.text || "").replace(/\s+/g, "").slice(0, 32).toLowerCase();
       if (follow && pageNum && pageNum !== this.pdfPage) {
+        this.markTtsNavigating(700);
         this.pdfPage = pageNum;
-        await this.navigate({ action: "gotoPage", target: pageNum });
+        await this.navigate({ action: "gotoPage", target: pageNum, reason: "tts-follow" });
+      }
+      if (!paintHighlight) {
+        document.querySelectorAll(".sip-pdf-tts-layer").forEach((el) => el.remove());
+        return;
       }
       const shell = document.querySelector(`.sip-pdf-page-shell[data-pdf-page="${pageNum}"]`);
       const textLayer = shell?.querySelector(".sip-pdf-text-layer");
-      if (!shell || !needle) return;
+      if (!shell || !needle) {
+        document.querySelectorAll(".sip-pdf-tts-layer").forEach((el) => el.remove());
+        return;
+      }
       const shellRect = shell.getBoundingClientRect();
       const layer = document.createElement("div");
       layer.className = "sip-pdf-tts-layer";
@@ -3740,6 +5351,7 @@ class SipBookController {
           }
         }
       }
+      document.querySelectorAll(".sip-pdf-tts-layer").forEach((el) => el.remove());
       if (firstBox) {
         shell.appendChild(layer);
       } else {
@@ -3749,7 +5361,25 @@ class SipBookController {
         }
       }
       if (follow && firstBox) {
-        firstBox.scrollIntoView({ behavior: "smooth", block: "center" });
+        const container = document.getElementById("sip-pdf-host") || document.scrollingElement;
+        if (container && container !== document.scrollingElement) {
+          const cRect = container.getBoundingClientRect();
+          const bRect = firstBox.getBoundingClientRect();
+          const viewTop = cRect.top;
+          const viewH = container.clientHeight || window.innerHeight || 600;
+          const comfortTop = viewTop + 48;
+          const comfortBottom = viewTop + Math.max(160, viewH - 136);
+          if (bRect.top < comfortTop || bRect.bottom > comfortBottom) {
+            const delta = bRect.top - (viewTop + Math.round(viewH * 0.24));
+            container.scrollTo({ top: Math.max(0, container.scrollTop + delta), behavior: "smooth" });
+          }
+        } else {
+          const bRect = firstBox.getBoundingClientRect();
+          const viewH = window.innerHeight || 600;
+          if (bRect.top < 48 || bRect.bottom > Math.max(160, viewH - 136)) {
+            firstBox.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }
       }
     }
   }
@@ -3765,6 +5395,9 @@ class SipBookController {
     switch (msg.type) {
       case "openBook":
         void this.openBook(msg);
+        break;
+      case "resumeQuote":
+        void this.resumeQuote(msg);
         break;
       case "navigate":
         void this.navigate(msg);
@@ -3789,13 +5422,10 @@ class SipBookController {
         });
         break;
       case "applyPdfBlockTranslations":
-        this.pdfFourView?.applyTranslations(msg.items || []);
+        this.pdfFourView?.applyTranslations(msg);
         break;
       case "translatePdfPage":
         this.pdfFourView?.requestTranslatePage(Number(msg.page) || this.pdfPage, Boolean(msg.force));
-        break;
-      case "setPdfGlossary":
-        this.pdfFourView?.setGlossary(msg.entries || []);
         break;
       case "setPdfSmartCandidates":
         this.setPdfSmartCandidates(msg.candidates || []);
@@ -3847,7 +5477,7 @@ class SipBookController {
         void this.extractAiContext(msg.mode || "auto", msg.requestId);
         break;
       case "ttsExtract":
-        void this.extractTtsItems(msg.scope || "currentPage");
+        void this.extractTtsItems(msg.scope || "currentPage", msg);
         break;
       case "ttsHighlight":
         void this.highlightTtsSentence(msg);
@@ -3884,11 +5514,246 @@ class SipBookController {
         break;
       case "clearSelection":
         window.getSelection()?.removeAllRanges?.();
-        for (const c of this.foliateView?.renderer?.getContents?.() || []) {
+        for (const c of this.getActiveFoliateContents()) {
           c.doc?.getSelection?.()?.removeAllRanges?.();
         }
         this.activeSelection = null;
+        this.pdfFourView?.onSelectionCleared?.();
         break;
+      case "beginResizeHighlight":
+        this.beginResizeHighlight(msg);
+        break;
+      case "commitResizeHighlight":
+        this.commitResizeHighlight();
+        break;
+      case "cancelResizeHighlight":
+        this.cancelResizeHighlight();
+        break;
+    }
+  }
+
+  // ── Visual drag-handle highlight range resizer (Foliate EPUB/TXT/MD) ──────
+
+  cancelResizeHighlight() {
+    const st = this._hlResizeState;
+    if (!st) return;
+    this._hlResizeState = null;
+    try { st.layer?.remove?.(); } catch {}
+    try {
+      st.startHandle?.removeEventListener?.("pointerdown", st.onStartDown);
+      st.endHandle?.removeEventListener?.("pointerdown", st.onEndDown);
+      window.removeEventListener("pointermove", st.onMove, true);
+      window.removeEventListener("pointerup", st.onUp, true);
+      window.removeEventListener("pointercancel", st.onUp, true);
+    } catch {}
+  }
+
+  beginResizeHighlight(msg) {
+    this.cancelResizeHighlight();
+    const id = String(msg?.id || "").trim();
+    const cfi = String(msg?.cfi || "").trim();
+    const colorId = String(msg?.colorId || "amber");
+    if (!id || this.mode !== "foliate" || !this.foliateView) {
+      postToHost("resizeHighlightUnsupported", { id });
+      return;
+    }
+    const targetHl = this.highlights.find((h) => h.id === id) || { id, locationCfi: cfi, colorId };
+    const contents = this.getActiveFoliateContents();
+    let match = null;
+    for (const c of contents) {
+      if (!c?.doc) continue;
+      if (targetHl.locationCfi && this.foliateView.resolveNavigation) {
+        try {
+          const nav = this.foliateView.resolveNavigation(targetHl.locationCfi);
+          if (nav && nav.index !== c.index) continue;
+        } catch {}
+      }
+      const range = this.resolveHighlightRangeInDoc(targetHl, c.doc, c.index);
+      if (range) {
+        match = { doc: c.doc, index: c.index, range: range.cloneRange() };
+        break;
+      }
+    }
+    if (!match) {
+      postToHost("resizeHighlightUnsupported", { id });
+      return;
+    }
+
+    const fill = HIGHLIGHT_FILLS[colorId] || HIGHLIGHT_FILLS.amber;
+    const dotColors = {
+      amber: "#E59F00", yellow: "#E59F00",
+      rose: "#DC2626", coral: "#DC2626", red: "#DC2626",
+      violet: "#7C3AED", purple: "#7C3AED",
+      sky: "#2563EB", blue: "#2563EB",
+      emerald: "#059669", green: "#059669",
+    };
+    const dotColor = dotColors[colorId] || "#E96F1A";
+
+    const layer = document.createElement("div");
+    layer.id = "sip-hl-resize-layer";
+    layer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:950;overflow:hidden;";
+    const rectsBox = document.createElement("div");
+    rectsBox.setAttribute("data-role", "rects");
+    rectsBox.style.cssText = "position:fixed;inset:0;pointer-events:none;";
+    layer.appendChild(rectsBox);
+
+    const makeHandle = (role) => {
+      const hit = document.createElement("div");
+      hit.setAttribute("data-role", role);
+      hit.style.cssText = "position:fixed;left:0;top:0;width:26px;height:26px;margin-left:-13px;margin-top:-13px;display:flex;align-items:center;justify-content:center;pointer-events:auto;touch-action:none;cursor:ew-resize;will-change:transform;";
+      const knob = document.createElement("div");
+      knob.style.cssText = `width:12px;height:12px;border-radius:9999px;background:${dotColor};border:2px solid #FFFFFF;box-shadow:0 1px 4px rgba(0,0,0,0.32);pointer-events:none;`;
+      hit.appendChild(knob);
+      return hit;
+    };
+    const startHandle = makeHandle("start");
+    const endHandle = makeHandle("end");
+    layer.appendChild(startHandle);
+    layer.appendChild(endHandle);
+    document.body.appendChild(layer);
+
+    const getFrameOffset = (doc) => {
+      const frame = doc?.defaultView?.frameElement;
+      const fr = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+      return { left: fr.left, top: fr.top };
+    };
+
+    const caretAtHostPoint = (doc, hostX, hostY) => {
+      const off = getFrameOffset(doc);
+      const lx = hostX - off.left;
+      const ly = hostY - off.top;
+      if (typeof doc.caretPositionFromPoint === "function") {
+        try {
+          const pos = doc.caretPositionFromPoint(lx, ly);
+          if (pos?.offsetNode) return { node: pos.offsetNode, offset: pos.offset };
+        } catch {}
+      }
+      if (typeof doc.caretRangeFromPoint === "function") {
+        try {
+          const r = doc.caretRangeFromPoint(lx, ly);
+          if (r?.startContainer) return { node: r.startContainer, offset: r.startOffset };
+        } catch {}
+      }
+      return null;
+    };
+
+    const paint = (range) => {
+      const off = getFrameOffset(match.doc);
+      const rects = Array.from(range.getClientRects?.() || []).filter((r) => r.width >= 0.5 && r.height >= 0.5);
+      rectsBox.replaceChildren();
+      for (const r of rects) {
+        const el = document.createElement("div");
+        el.style.cssText = `position:fixed;left:${off.left + r.left}px;top:${off.top + r.top}px;width:${r.width}px;height:${r.height}px;background:${fill};border-radius:3px;pointer-events:none;outline:1px solid ${dotColor}55;`;
+        rectsBox.appendChild(el);
+      }
+      if (rects.length > 0) {
+        const first = rects[0];
+        const last = rects[rects.length - 1];
+        startHandle.style.transform = `translate3d(${off.left + first.left}px, ${off.top + first.top + first.height * 0.5}px, 0)`;
+        endHandle.style.transform = `translate3d(${off.left + last.right}px, ${off.top + last.top + last.height * 0.5}px, 0)`;
+      }
+    };
+
+    const snapshot = (range) => {
+      const text = range.toString().replace(/\s+/g, " ").trim();
+      let nextCfi = "";
+      try { nextCfi = this.foliateView?.getCFI?.(match.index, range) || ""; } catch {}
+      const rect = this.rangeToHostRect(range);
+      return { id, text, cfi: nextCfi, rect };
+    };
+
+    const state = {
+      id,
+      doc: match.doc,
+      index: match.index,
+      range: match.range,
+      dragging: null,
+      pointerId: null,
+      layer,
+      startHandle,
+      endHandle,
+      preview: snapshot(match.range),
+    };
+
+    const startDrag = (which) => (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      state.dragging = which;
+      state.pointerId = e.pointerId;
+      try {
+        (which === "start" ? startHandle : endHandle).setPointerCapture(e.pointerId);
+      } catch {}
+    };
+
+    state.onStartDown = startDrag("start");
+    state.onEndDown = startDrag("end");
+    state.onMove = (e) => {
+      if (!state.dragging || (state.pointerId != null && e.pointerId !== state.pointerId)) return;
+      e.preventDefault();
+      const pt = caretAtHostPoint(state.doc, e.clientX, e.clientY);
+      if (!pt) return;
+      try {
+        const next = state.range.cloneRange();
+        if (state.dragging === "start") {
+          next.setStart(pt.node, pt.offset);
+          if (next.collapsed) {
+            const swapped = state.doc.createRange();
+            swapped.setStart(state.range.endContainer, state.range.endOffset);
+            swapped.setEnd(pt.node, pt.offset);
+            if (!swapped.collapsed && swapped.toString().trim().length > 0) {
+              state.range = swapped;
+              state.dragging = "end";
+            } else {
+              return;
+            }
+          } else if (next.toString().trim().length > 0) {
+            state.range = next;
+          }
+        } else {
+          next.setEnd(pt.node, pt.offset);
+          if (next.collapsed) {
+            const swapped = state.doc.createRange();
+            swapped.setStart(pt.node, pt.offset);
+            swapped.setEnd(state.range.startContainer, state.range.startOffset);
+            if (!swapped.collapsed && swapped.toString().trim().length > 0) {
+              state.range = swapped;
+              state.dragging = "start";
+            } else {
+              return;
+            }
+          } else if (next.toString().trim().length > 0) {
+            state.range = next;
+          }
+        }
+        paint(state.range);
+      } catch {}
+    };
+    state.onUp = (e) => {
+      if (!state.dragging || (state.pointerId != null && e.pointerId !== state.pointerId)) return;
+      state.dragging = null;
+      state.pointerId = null;
+      state.preview = snapshot(state.range);
+      postToHost("resizeHighlightPreview", state.preview);
+    };
+
+    startHandle.addEventListener("pointerdown", state.onStartDown);
+    endHandle.addEventListener("pointerdown", state.onEndDown);
+    window.addEventListener("pointermove", state.onMove, true);
+    window.addEventListener("pointerup", state.onUp, true);
+    window.addEventListener("pointercancel", state.onUp, true);
+
+    this._hlResizeState = state;
+    paint(state.range);
+    postToHost("resizeHighlightPreview", state.preview);
+  }
+
+  commitResizeHighlight() {
+    const st = this._hlResizeState;
+    if (!st) return;
+    const payload = st.preview;
+    this.cancelResizeHighlight();
+    if (payload?.text) {
+      postToHost("resizeHighlightCommit", payload);
     }
   }
 }
@@ -3904,6 +5769,25 @@ window.addEventListener("message", (event) => {
 // Global keyboard shortcuts (PDF zoom & universal EPUB/PDF/Text page turn)
 window.addEventListener("keydown", (e) => {
   controller.handleKeydown(e, document);
+});
+
+// Finish drag selections even when mouseup happens in outer margins / header / footer
+window.addEventListener("mouseup", (e) => {
+  if (controller.dragSelectionState) {
+    const { doc, index } = controller.dragSelectionState;
+    controller.dragSelectionState = null;
+    setTimeout(() => {
+      controller.emitFoliateSelectionFromDoc(doc, index);
+    }, 15);
+  }
+  if (controller.pdfDragState) {
+    const { pageNum, textLayer, shell, endEl } = controller.pdfDragState;
+    controller.pdfDragState = null;
+    if (endEl) endEl.classList.remove("active");
+    setTimeout(() => {
+      controller.emitPdfSelection(pageNum, textLayer, shell, e.detail);
+    }, 15);
+  }
 });
 
 // Notify host that canvas engine is ready

@@ -6,12 +6,14 @@
  */
 import { SYSTEM_TTS_ENGINE } from "../utils/ttsCatalog";
 import { toFileUrl } from "../utils/desktopFiles";
+import { safeDisposeAudioPlayer } from "../utils/safeAudioDispose";
 import { type Bounds, type TextStyle, AudioPlayer, cleanup, colorScheme, computed, Image, Scroll, signal, Text, View } from "nsh";
 import { Input, TextView, type TextViewInline } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify, vocabBook } from "../store/appStore";
 import type { VocabLookupResult, VocabWord, WordAtlasEntry, WordMemoryTipsResult } from "../types";
 import { bumpKnownWordsTick } from "../utils/difficultWords";
+import { lookupEnglishWordForm } from "../utils/mediaEnglishStudy";
 import { formatDuration } from "../utils/format";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import { Volume2, Square } from "./Icons";
@@ -134,6 +136,8 @@ export function LookupSentence(p:{
   text:string;
   source:Source;
   focus?:string;
+  wordHighlights?:Map<string,"vocab"|"difficult">;
+  darkSurface?:boolean;
   fontSize?:number;
   lineHeight?:number;
   fontWeight?:TextStyle["fontWeight"];
@@ -145,10 +149,13 @@ export function LookupSentence(p:{
   testID?:string;
   onSelecting?:()=>void;
   onSelected?:(t:string,bounds?:Bounds|null)=>void;
+  onWordPress?:(term:string,source:Source)=>void;
 }) {
   const rich=computed(()=>{
   const parts:TextViewInline[]=[];
   const words=new Map<string,string>();
+  const hl=p.wordHighlights;
+  const dark=p.darkSurface ?? (colorScheme()==="dark");
   let end=0;
   for(const match of p.text.matchAll(/[a-z]+(?:['’-][a-z]+)*/gi)){
     const start=match.index!;
@@ -157,7 +164,15 @@ export function LookupSentence(p:{
     words.set(url,match[0]);
     const term:TextViewInline={type:"text",text:match[0]};
     const focused=match[0].toLowerCase()===p.focus?.toLowerCase();
-    parts.push({type:"link",url,content:focused?[{type:"strong",content:[term]}]:[term]});
+    const kind=!focused&&hl?lookupEnglishWordForm(hl,match[0]):undefined;
+    const styledContent:TextViewInline[]=focused
+      ? [{type:"strong",content:[term]}]
+      : kind==="vocab"
+        ? [{type:"highlight",color:dark?"#433114":"#FEF3C7",content:[{type:"underline",content:[{type:"textStyle",color:dark?"#FCD34D":"#92400E",content:[term]}]}]}]
+        : kind==="difficult"
+          ? [{type:"underline",content:[{type:"textStyle",color:dark?"#93C5FD":"#1E40AF",content:[term]}]}]
+          : [term];
+    parts.push({type:"link",url,content:styledContent});
     end=start+match[0].length;
   }
   if(end<p.text.length)parts.push({type:"text",text:p.text.slice(end)});
@@ -185,7 +200,10 @@ export function LookupSentence(p:{
     onSelectionChange={e=>{if(e.dragging)p.onSelecting?.();else if(e.text.trim())p.onSelected?.(e.text.trim(),e.pageBounds);}}
     onLinkPress={event=>{
       const term=rich().words.get(event.url);
-      if(term)openWordCard(p.source,term);
+      if(term){
+        if(p.onWordPress)p.onWordPress(term,p.source);
+        else openWordCard(p.source,term);
+      }
     }}/>
 }
 
@@ -210,7 +228,7 @@ export function PronounceButton(p:{
     fetching.set(false);playing.set(false);repeat.set(false);
     const audio=player;
     player=undefined;
-    if(audio){audio.pause();audio.dispose();}
+    if(audio)safeDisposeAudioPlayer(audio);
   }
   cleanup(stop);
   async function speak(){

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on crate::state::SipState, crate::wk_cookies, subcast_core::{asr, db, hlsproxy, model, net}, once_cell, parking_lot, serde_json, tokio, url
- * [OUTPUT]: exports generic yt-dlp strategy for 1,800+ non-YouTube/non-Bilibili media URLs with SSRF/injection guards, scoped ephemeral cookie jar, 3-tier playback routing (Progressive MP4/audio -> HLS dynamic proxy -> 720p cached download), and audio extraction for ASR
+ * [OUTPUT]: exports generic yt-dlp strategy for 1,800+ non-YouTube/non-Bilibili media URLs with SSRF/injection guards, JS-runtime/proxy/timeout hardening, scoped ephemeral cookie jar, `with_ytdlp` auto-update retry, 3-tier playback routing (Progressive MP4/audio -> HLS dynamic proxy -> 720p cached download), and audio extraction for ASR
  * [POS]: Generic video/audio ingestion & streaming engine in ext/sip-native, keeping YouTube/Bilibili strategies decoupled from long-tail platforms
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -189,6 +189,7 @@ fn normalize_platform(extractor_key: Option<&str>, url: &Url) -> String {
 
 fn base_ytdlp_cmd(ytdlp: &Path, jar: Option<&EphemeralCookieJar>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(ytdlp);
+    cmd.env("PATH", subcast_core::asr::safe_ytdlp_path_pub(ytdlp));
     cmd.args([
         "--ignore-config",
         "--no-playlist",
@@ -197,9 +198,20 @@ fn base_ytdlp_cmd(ytdlp: &Path, jar: Option<&EphemeralCookieJar>) -> tokio::proc
         "--no-warnings",
         "--encoding",
         "utf-8",
+        "--socket-timeout",
+        "15",
     ]);
+    if subcast_core::asr::knows_js_runtimes_pub(ytdlp) {
+        cmd.args([
+            "--js-runtimes", "deno",
+            "--js-runtimes", "node",
+            "--js-runtimes", "bun",
+            "--js-runtimes", "quickjs",
+        ]);
+    }
     let proxy = subcast_core::net::effective_proxy();
     if !proxy.trim().is_empty() {
+        cmd.args(["--proxy", &proxy]);
         cmd.env("HTTPS_PROXY", &proxy).env("HTTP_PROXY", &proxy);
     }
     if let Some(j) = jar {
@@ -214,30 +226,38 @@ fn base_ytdlp_cmd(ytdlp: &Path, jar: Option<&EphemeralCookieJar>) -> tokio::proc
     cmd
 }
 
-/// Runs `yt-dlp -J` safely on a validated public URL with bounded timeout & stdout size.
+/// Runs `yt-dlp -J` safely on a validated public URL with bounded timeout, stdout size, and auto-update retry.
 async fn probe_json(state: &SipState, url: &Url) -> Result<Value> {
-    let ytdlp = subcast_core::asr::ytdlp(&state.subcast.data).await?;
-    let jar = build_scoped_cookie_jar(&state.subcast.data, url);
-    let mut cmd = base_ytdlp_cmd(&ytdlp, jar.as_ref());
-    cmd.arg("-J").arg("--").arg(url.as_str());
-
-    let output = tokio::time::timeout(Duration::from_secs(PROBE_TIMEOUT_SECS), cmd.output())
-        .await
-        .map_err(|_| anyhow!("解析链接超时（>{PROBE_TIMEOUT_SECS}秒），请稍后重试或检查网络"))?
-        .context("无法启动 yt-dlp")?;
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        let first_err = err
-            .lines()
-            .rev()
-            .find(|l| l.contains("ERROR:"))
-            .unwrap_or("该链接暂不支持或需要登录后访问");
-        return Err(anyhow!("{}", first_err.trim()));
-    }
-    if output.stdout.len() > MAX_JSON_BYTES {
-        return Err(anyhow!("目标页面返回的媒体元数据过大，已中止解析"));
-    }
+    let data = state.subcast.data.clone();
+    let url_str = url.as_str().to_string();
+    let output = subcast_core::asr::with_ytdlp(&data, |ytdlp| {
+        let d = data.clone();
+        let u = url.clone();
+        let u_s = url_str.clone();
+        async move {
+            let jar = build_scoped_cookie_jar(&d, &u);
+            let mut cmd = base_ytdlp_cmd(&ytdlp, jar.as_ref());
+            cmd.arg("-J").arg("--").arg(&u_s);
+            let out = tokio::time::timeout(Duration::from_secs(PROBE_TIMEOUT_SECS), cmd.output())
+                .await
+                .map_err(|_| anyhow!("解析链接超时（>{PROBE_TIMEOUT_SECS}秒），请稍后重试或检查网络"))?
+                .context("无法启动 yt-dlp")?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let first_err = err
+                    .lines()
+                    .rev()
+                    .find(|l| l.contains("ERROR:"))
+                    .unwrap_or("该链接暂不支持或需要登录后访问");
+                return Err(anyhow!("{}", first_err.trim()));
+            }
+            if out.stdout.len() > MAX_JSON_BYTES {
+                return Err(anyhow!("目标页面返回的媒体元数据过大，已中止解析"));
+            }
+            Ok(out)
+        }
+    })
+    .await?;
 
     let info: Value = serde_json::from_slice(&output.stdout).context("解析媒体元数据失败")?;
     let live_status = info["live_status"].as_str().unwrap_or("");
@@ -493,30 +513,40 @@ pub async fn resolve_generic_stream(state: &SipState, video_id: &str, fresh: boo
         return Ok(stream);
     }
 
-    // Tier 3: Fallback to bounded 720p cached download + Range loopback playback.
+    // Tier 3: Fallback to bounded 720p cached download + Range loopback playback (with auto-update retry).
     std::fs::create_dir_all(&cache_dir)?;
-    let ytdlp = subcast_core::asr::ytdlp(&state.subcast.data).await?;
-    let jar = build_scoped_cookie_jar(&state.subcast.data, &url);
+    let data = state.subcast.data.clone();
     let template = cache_dir.join(format!("{ep_id}.%(ext)s"));
-    let mut cmd = base_ytdlp_cmd(&ytdlp, jar.as_ref());
-    cmd.args([
-        "-f",
-        "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
-        "--merge-output-format",
-        "mp4",
-        "-o",
-    ])
-    .arg(&template)
-    .arg("--")
-    .arg(url.as_str());
+    subcast_core::asr::with_ytdlp(&data, |ytdlp| {
+        let d = data.clone();
+        let u = url.clone();
+        let tpl = template.clone();
+        let mp4 = cached_mp4.clone();
+        async move {
+            let jar = build_scoped_cookie_jar(&d, &u);
+            let mut cmd = base_ytdlp_cmd(&ytdlp, jar.as_ref());
+            cmd.args([
+                "-f",
+                "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
+                "--merge-output-format",
+                "mp4",
+                "-o",
+            ])
+            .arg(&tpl)
+            .arg("--")
+            .arg(u.as_str());
 
-    let out = tokio::time::timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS), cmd.output())
-        .await
-        .map_err(|_| anyhow!("缓存下载超时"))?
-        .context("无法启动 yt-dlp 下载")?;
-    if !out.status.success() || !cached_mp4.is_file() {
-        return Err(anyhow!("无法获取该链接的可播放视频流"));
-    }
+            let out = tokio::time::timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS), cmd.output())
+                .await
+                .map_err(|_| anyhow!("缓存下载超时"))?
+                .context("无法启动 yt-dlp 下载")?;
+            if !out.status.success() || !mp4.is_file() {
+                return Err(anyhow!("无法获取该链接的可播放视频流"));
+            }
+            Ok(())
+        }
+    })
+    .await?;
 
     let local_url = subcast_core::hlsproxy::local_file(&cached_mp4).await?;
     Ok(json!({ "url": local_url, "kind": "mp4", "local": true, "strategy": "downloaded" }))
@@ -534,26 +564,36 @@ pub async fn download_generic_audio(state: &SipState, ep_id: &str, dest: &Path) 
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let ytdlp = subcast_core::asr::ytdlp(&state.subcast.data).await?;
-    let jar = build_scoped_cookie_jar(&state.subcast.data, &url);
-    let mut cmd = base_ytdlp_cmd(&ytdlp, jar.as_ref());
-    cmd.args([
-        "-f",
-        "bestaudio[ext=m4a]/bestaudio/best",
-        "-o",
-    ])
-    .arg(dest)
-    .arg("--")
-    .arg(url.as_str());
+    let data = state.subcast.data.clone();
+    let dest_buf = dest.to_path_buf();
+    subcast_core::asr::with_ytdlp(&data, |ytdlp| {
+        let d = data.clone();
+        let u = url.clone();
+        let dst = dest_buf.clone();
+        async move {
+            let jar = build_scoped_cookie_jar(&d, &u);
+            let mut cmd = base_ytdlp_cmd(&ytdlp, jar.as_ref());
+            cmd.args([
+                "-f",
+                "bestaudio[ext=m4a]/bestaudio/best",
+                "-o",
+            ])
+            .arg(&dst)
+            .arg("--")
+            .arg(u.as_str());
 
-    let out = tokio::time::timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS), cmd.output())
-        .await
-        .map_err(|_| anyhow!("音频下载超时"))?
-        .context("无法启动 yt-dlp 下载音频")?;
-    if !out.status.success() || !dest.is_file() {
-        return Err(anyhow!("下载通用链接音频失败"));
-    }
-    Ok(dest.to_path_buf())
+            let out = tokio::time::timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS), cmd.output())
+                .await
+                .map_err(|_| anyhow!("音频下载超时"))?
+                .context("无法启动 yt-dlp 下载音频")?;
+            if !out.status.success() || !dst.is_file() {
+                return Err(anyhow!("下载通用链接音频失败"));
+            }
+            Ok(())
+        }
+    })
+    .await?;
+    Ok(dest_buf)
 }
 
 #[cfg(test)]
@@ -568,5 +608,28 @@ mod tests {
         assert!(validate_safe_public_url("http://169.254.169.254/latest/meta-data").is_err());
         assert!(validate_safe_public_url("http://localhost/test").is_err());
         assert!(validate_safe_public_url("https://vimeo.com/123456").is_ok());
+    }
+
+    #[test]
+    fn base_ytdlp_cmd_preserves_security_flags_and_timeout() {
+        let cmd = base_ytdlp_cmd(Path::new("/nonexistent/yt-dlp"), None);
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for required in [
+            "--ignore-config",
+            "--no-playlist",
+            "--playlist-items",
+            "1",
+            "--no-warnings",
+            "--encoding",
+            "utf-8",
+            "--socket-timeout",
+            "15",
+        ] {
+            assert!(args.iter().any(|a| a == required), "missing flag: {required}");
+        }
     }
 }

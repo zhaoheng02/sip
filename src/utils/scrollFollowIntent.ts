@@ -1,7 +1,7 @@
 /**
  * [INPUT]: pure geometry and scroll-intent heuristics with zero external dependencies
- * [OUTPUT]: exports wheel/drag unpin & repin predicates, extractWheelDelta, top-anchor spacer height (with Cindy-style MIN_VISIBLE_REPLY_OPENING_PX guard), reading-position restore target, active-turn index lookup, jump-to-bottom pill hysteresis, and createProgrammaticScrollGuard
- * [POS]: Shared scroll-follow intent controller used by MediaTranscriptBody and AI Q&A streams (Article, Book, Media)
+ * [OUTPUT]: 为 Mac 和 Windows 提供文章滚轮的速度和缓动配置。按转写范围和播放位置计算跟随行。exports wheel/drag unpin & repin predicates, extractWheelDelta, resolveTranscriptFollowTarget, top-anchor spacer height (with Cindy-style MIN_VISIBLE_REPLY_OPENING_PX guard), Orca/T3-Code unchanged-extent upward scroll & non-wheel bottom re-arm predicates, reading-position restore target, active-turn index lookup, jump-to-bottom pill hysteresis, and createProgrammaticScrollGuard
+ * [POS]: 文章、字幕与伴读对话共用的滚动策略。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 
@@ -13,6 +13,16 @@ export const MIN_VISIBLE_REPLY_OPENING_PX = 120;
 export const JUMP_PILL_SHOW_STREAMING_PX = 48;
 export const JUMP_PILL_SHOW_IDLE_PX = 140;
 export const JUMP_PILL_HIDE_PX = 20;
+
+export type ArticleWheelSpeed = "slow" | "normal" | "fast";
+
+// NSH 只对普通滚轮应用行步长。Mac 默认 10pt、Windows 默认 16pt，标准档统一提高到约一行正文。
+// 触控板与精确滚轮按系统点数移动，不经过这里的倍率换算。
+const wheelPoints = { slow: 20, normal: 40, fast: 60 };
+export function articleWheelSettings(os: string, speed: ArticleWheelSpeed, smooth: boolean) {
+  if (os !== "macos" && os !== "windows") return { smoothWheel: true, wheelLineHeight: 0 };
+  return { smoothWheel: smooth, wheelLineHeight: wheelPoints[speed] };
+}
 
 export interface WheelIntent {
   deltaX?: number;
@@ -43,6 +53,44 @@ export function extractWheelDelta(
         ? e.deltaY
         : 0;
   return { deltaX: dx, deltaY: dy };
+}
+
+/**
+ * Resolves the transcript segment index that auto-follow should keep in view.
+ * - Prefers the exact active segment when inside a spoken line.
+ * - During normal completed playback in brief silence gaps, returns -1 so scrolling stays calm.
+ * - During live transcription or explicit "回到当前句" (`forceNearest`), tracks the latest segment
+ *   whose start <= currentTime (avoiding snapping back to index 0 when past the end), or waits (-1)
+ *   when playback precedes an out-of-order concurrent chunk starting >= 15s ahead.
+ */
+export function resolveTranscriptFollowTarget(args: {
+  segments: readonly { start: number; end: number }[];
+  activeIndex: number;
+  currentTime: number;
+  isTranscribing: boolean;
+  forceNearest?: boolean;
+}): number {
+  const { segments, activeIndex, currentTime, isTranscribing, forceNearest } = args;
+  if (segments.length === 0) return -1;
+  if (activeIndex >= 0 && activeIndex < segments.length) return activeIndex;
+  if (!isTranscribing && !forceNearest) return -1;
+
+  let lo = 0;
+  let hi = segments.length - 1;
+  let picked = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (segments[mid].start <= currentTime) {
+      picked = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (picked >= 0) return picked;
+  if (forceNearest) return 0;
+  if (isTranscribing && segments[0].start >= 15) return -1;
+  return 0;
 }
 
 /** Computes trailing bottom spacer height so a newly submitted user turn can sit at the top of the viewport without twitching during screen-1 streaming. */
@@ -152,6 +200,41 @@ export function shouldRepinOnWheel(args: {
 
 export function shouldRepinAtBottom(distanceFromBottom: number): boolean {
   return distanceFromBottom <= REPIN_AT_BOTTOM_PX;
+}
+
+/**
+ * Orca / T3 Code upward-scroll predicate:
+ * Only treats an offset decrease as a user upward scroll when contentHeight did NOT shrink
+ * and viewportHeight did NOT change, preventing layout collapses from falsely detaching follow.
+ */
+export function isUnchangedExtentUpwardScroll(args: {
+  prevY: number;
+  nextY: number;
+  prevContentHeight: number;
+  nextContentHeight: number;
+  prevViewportHeight: number;
+  nextViewportHeight: number;
+  tolerancePx?: number;
+}): boolean {
+  if (args.nextContentHeight < args.prevContentHeight - 1) return false;
+  if (Math.abs(args.nextViewportHeight - args.prevViewportHeight) > 1) return false;
+  return args.nextY < args.prevY - (args.tolerancePx ?? 2);
+}
+
+/**
+ * Re-arms natural follow-bottom when any scroll input (wheel, trackpad momentum, scrollbar drag,
+ * or keyboard PageDown/End) moves toward the tail and settles inside the re-arm threshold.
+ */
+export function shouldRearmFollowOnScroll(args: {
+  prevDistanceFromBottom: number;
+  distanceFromBottom: number;
+  rearmThresholdPx?: number;
+}): boolean {
+  const threshold = args.rearmThresholdPx ?? REPIN_AT_BOTTOM_PX;
+  return (
+    args.distanceFromBottom <= threshold &&
+    args.distanceFromBottom <= args.prevDistanceFromBottom + 0.5
+  );
 }
 
 /**

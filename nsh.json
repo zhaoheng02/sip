@@ -1,9 +1,16 @@
 {
   "name": "Sip",
   "id": "ai.qiaomu.sip",
-  "icon": "assets/app-icon.png",
-  "version": "0.5.5",
-  "build": 36,
+  "icon": {
+    "macos": "assets/app-icon.png",
+    "windows": "assets/app-icon-desktop.png",
+    "linux": "assets/app-icon-desktop.png"
+  },
+  "version": "0.5.16",
+  "build": 47,
+  "schemes": [
+    "sip"
+  ],
   "window": {
     "title": "Sip · 细品",
     "defaultSize": {
@@ -30,7 +37,7 @@
         "popover-foreground": "#14161A",
         "primary": "#14161A",
         "primary-foreground": "#FFFFFF",
-        "secondary": "#F6F7F9",
+        "secondary": "#F5F5F7",
         "secondary-foreground": "#14161A",
         "muted": "#EFF1F5",
         "muted-foreground": "#545B68",
@@ -39,7 +46,7 @@
         "border": "#EAEEF4",
         "input": "#EAEEF4",
         "ring": "#D96814",
-        "sidebar": "#F6F7F9",
+        "sidebar": "#F5F5F7",
         "sidebar-foreground": "#14161A",
         "sidebar-primary": "#B44508",
         "sidebar-primary-foreground": "#FFFFFF",
@@ -49,7 +56,8 @@
         "sidebar-ring": "#D96814",
         "sip-accent": "#B44508",
         "sip-dot": "#D96814",
-        "sip-companion": "#FAFBFC"
+        "sip-article": "#FAF9F6",
+        "sip-companion": "#FAFAFB"
       },
       "dark": {
         "background": "#0F1115",
@@ -79,6 +87,7 @@
         "sidebar-ring": "#F59E56",
         "sip-accent": "#F59E56",
         "sip-dot": "#F59E56",
+        "sip-article": "#0F1115",
         "sip-companion": "#12151A"
       }
     }

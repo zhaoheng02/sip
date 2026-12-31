@@ -6,8 +6,10 @@
  */
 import { computed, effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { isAvailable as hasDesktopWindows } from "nsh/desktop";
 import { sipApi } from "../api/client";
 import {
+  effectiveTranslationTargetLang,
   notify,
   settingsSubTab,
   sipSettings,
@@ -55,6 +57,7 @@ import { settingAnchor } from "./SettingsJump";
 import { SettingsSegmentedTabs, SettingsSwitchRow } from "./SettingsPrimitives";
 import { SipButton } from "./SipButton";
 import { SipSegmentedControl } from "./SipChrome";
+import { desktopAutoFloat, setDesktopAutoFloat } from "./AudioSubtitles";
 import { SubtitleStyleEditor } from "./SubtitleStyleEditor";
 
 type ReadingTabId = "typography" | "bilingual" | "subtitles" | "export";
@@ -343,6 +346,18 @@ export function SettingsReadingSection() {
               </Text>
             </View>
 
+            <View class="pt-3 border-t border-border gap-1">
+              <ArtToggle
+                id="settings-show-images"
+                label={t("settings.showArticleImages")}
+                value={() => s().showImages}
+                change={(v) => void updateSipTypography({ showImages: v })}
+              />
+              <Text class="text-[11px] text-muted-foreground">
+                {t("settings.showArticleImagesDesc")}
+              </Text>
+            </View>
+
             <View
               testID="settings-target-prefetch"
               ref={settingAnchor("prefetch")}
@@ -442,6 +457,33 @@ export function SettingsReadingSection() {
             </View>
 
             <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+              <View class="gap-0.5">
+                <Text class="text-[12.5px] text-muted-foreground">{t("bilingual.targetLangTitle")}</Text>
+                <Text class="text-[11px] text-muted-foreground/80">
+                  {() => (s().translationTargetLang ?? "auto") === "auto"
+                    ? t("bilingual.targetLangAutoHint", {
+                        lang: effectiveTranslationTargetLang() === "zh-TW"
+                          ? t("bilingual.targetLangZhTw")
+                          : t("bilingual.targetLangZhCn"),
+                      })
+                    : t("bilingual.targetLangDesc")}
+                </Text>
+              </View>
+              <SipSegmentedControl<"auto" | "zh-CN" | "zh-TW">
+                size="xs"
+                options={[
+                  { id: "auto", label: t("bilingual.targetLangAuto"), testID: "bilingual-target-auto" },
+                  { id: "zh-CN", label: t("bilingual.targetLangZhCn"), testID: "bilingual-target-zh-cn" },
+                  { id: "zh-TW", label: t("bilingual.targetLangZhTw"), testID: "bilingual-target-zh-tw" },
+                ]}
+                value={() => s().translationTargetLang ?? "auto"}
+                onChange={(translationTargetLang) =>
+                  void updateSipTypography({ translationTargetLang })
+                }
+              />
+            </View>
+
+            <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
               <Text class="text-[12.5px] text-muted-foreground">双语顺序</Text>
               <SipSegmentedControl<"orig-first" | "zh-first">
                 size="xs"
@@ -525,7 +567,9 @@ export function SettingsReadingSection() {
                           : "text-muted-foreground"
                     }
                   >
-                    好的工具会隐入背景之中，让你的注意力始终停留在思想本身。
+                    {() => effectiveTranslationTargetLang() === "zh-TW"
+                      ? "好的工具會隱入背景之中，讓你的注意力始終停留在思想本身。"
+                      : "好的工具会隐入背景之中，让你的注意力始终停留在思想本身。"}
                   </Text>
                 );
                 if (mode() === "bilingual" && bStyle() === "paper") {
@@ -642,6 +686,16 @@ export function SettingsReadingSection() {
                   })
                 }
               />
+              <If when={hasDesktopWindows}>
+                <SettingsSwitchRow
+                  testID="settings-desktop-subtitles-auto-float"
+                  borderedTop
+                  title={t("media.autoFloatSubs")}
+                  desc={t("media.autoFloatSubsDesc")}
+                  checked={desktopAutoFloat}
+                  onToggle={() => setDesktopAutoFloat(!desktopAutoFloat())}
+                />
+              </If>
               <View class="flex-row flex-wrap items-center justify-between gap-4 border-t border-border px-3.5 py-2.5">
                 <View class="flex-1 min-w-0 gap-0.5">
                   <Text class="text-[13px] font-medium text-foreground">视频与字幕布局</Text>

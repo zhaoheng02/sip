@@ -1,9 +1,10 @@
 /**
- * [INPUT]: SIP_ACCENT 提供品牌橙。SocialAvatar 提供无头像时的平台首字头像占位。depends on nsh primitives, sipApi, appStore, Icons, format utilities, and DiscoverPreviewTarget
+ * [INPUT]: mediaReading 按播放来源显示单集类型。SIP_ACCENT 提供品牌橙。SocialAvatar 提供无头像时的平台首字头像占位。depends on nsh primitives, sipApi, appStore, Icons, format utilities, and DiscoverPreviewTarget
  * [OUTPUT]: 支持乔木精选、RSS、公众号与动态源在线预览（含一键订阅/退订、进入阅读、嵌入式 Cmd+K 浮层回调与单篇直读）以及小宇宙单集完整列表预览。exports PreviewDrawer inline full-height preview view for SubCast Media shows (with playable episodes before subscribing), Social feeds, Qiaomu curated columns, and RSS/Blog/WeChat feeds
  * [POS]: Detail preview view rendered inside DiscoverView when inspecting a show, podcast, YouTube channel, or RSS feed
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { playbackVideoId } from "../store/mediaReading";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { stripWechatOpenTail } from "../utils/wechatLinks";
 import { effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
@@ -93,6 +94,7 @@ export function PreviewDrawer(props: {
   };
   const loading = signal(true);
   const refreshing = signal(false);
+  const refreshNotice = signal<string | null>(null);
   const error = signal<string | null>(null);
   const subscribing = signal(false);
   const openingEpId = signal<string | null>(null);
@@ -111,7 +113,7 @@ export function PreviewDrawer(props: {
   const socialPlatform = signal<string>("");
   const socialFetchMode = signal<string>("");
   const socialNotice = signal<string | null>(null);
-  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit" | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "reddit" | null>(null);
   const openingArtId = signal<string | null>(null);
 
   const attempt = signal(0);
@@ -120,6 +122,7 @@ export function PreviewDrawer(props: {
   async function loadPreview(t: DiscoverPreviewTarget) {
     const seq = ++previewReqSeq;
     error.set(null);
+    refreshNotice.set(null);
     previewShow.set(null);
     previewEpisodes.set([]);
     rssArticles.set([]);
@@ -160,6 +163,9 @@ export function PreviewDrawer(props: {
         if (seq !== previewReqSeq) return;
         if (!hasCached) {
           error.set(String(e));
+        } else {
+          // 有缓存时保留已显示的内容，只提示这次刷新失败，避免上游故障被静默吞掉
+          refreshNotice.set("刷新失败，当前显示缓存内容");
         }
       } finally {
         if (seq === previewReqSeq) {
@@ -408,6 +414,11 @@ export function PreviewDrawer(props: {
         <View class="flex-row items-center gap-2">
           <If when={refreshing()}>
             <Text class="text-[11px] text-muted-foreground">正在同步最新期数…</Text>
+          </If>
+          <If when={!refreshing() && refreshNotice()}>
+            <Text class="text-[11px] text-amber-600 dark:text-amber-400">
+              {refreshNotice() ?? ""}
+            </Text>
           </If>
           <View
             onPress={() => {
@@ -718,7 +729,7 @@ export function PreviewDrawer(props: {
                 t.kind === "media" &&
                 !isBiliMedia &&
                 !isTedMedia &&
-                (t.isVideo || /youtube\.com|youtu\.be/i.test(t.input));
+                ((t.isVideo && !t.hasDeep) || /youtube\.com|youtu\.be/i.test(t.input));
               const needsBiliLogin =
                 isBiliMedia &&
                 (cleanErr.includes("412") || cleanErr.includes("风控") || cleanErr.includes("登录"));
@@ -728,6 +739,13 @@ export function PreviewDrawer(props: {
               const needsYtLogin =
                 isYtMedia &&
                 (cleanErr.includes("登录") || cleanErr.includes("机器人") || cleanErr.includes("Sign in"));
+              const isYtRateLimited =
+                isYtMedia &&
+                (cleanErr.includes("429") ||
+                  cleanErr.includes("502") ||
+                  cleanErr.includes("503") ||
+                  cleanErr.includes("上游限流") ||
+                  cleanErr.includes("上游暂时不可用"));
               const authPlat = inferSocialAuthPlatform(
                 error(),
                 t.kind === "social" ? t.input : t.kind === "rss" ? t.url : null
@@ -751,6 +769,11 @@ export function PreviewDrawer(props: {
                   <Text class="text-[13px] text-rose-700 dark:text-rose-300 leading-relaxed">
                     {`加载预览失败：${cleanErr}`}
                   </Text>
+                  <If when={isYtRateLimited}>
+                    <Text class="text-[12px] text-rose-700/85 dark:text-rose-300/85 leading-relaxed">
+                      YouTube 的 RSS 服务暂时不可用或被限流，通常不是这个频道本身的问题，稍后点「重试」即可。
+                    </Text>
+                  </If>
                   <View class="flex-row flex-wrap items-center gap-2">
                     <If when={needsBiliLogin}>
                       <View
@@ -809,7 +832,7 @@ export function PreviewDrawer(props: {
                       <Ico icon={RefreshCw} size={12} class="text-rose-700 dark:text-rose-300" />
                       <Text class="text-[12px] font-medium text-rose-700 dark:text-rose-300">重试</Text>
                     </View>
-                    <If when={canOpenWeb}>
+                    <If when={canOpenWeb && (t.kind !== "media" || isYtMedia || isBiliMedia || isTedMedia)}>
                       <View
                         onPress={() => void openUrl(targetUrl)}
                         role="button"
@@ -937,7 +960,7 @@ export function PreviewDrawer(props: {
                       <Text class="text-[11.5px] font-medium text-foreground">
                         {openingEpId() === ep().id
                           ? "打开中…"
-                          : ep().videoId
+                          : playbackVideoId(ep())
                             ? "观看"
                             : "试听"}
                       </Text>
@@ -1080,7 +1103,7 @@ export function PreviewDrawer(props: {
                         </Text>
                       </View>
                     </View>
-                    <If when={art().link}>
+                    <If when={art().link && !art().audioUrl}>
                       <View
                         onPress={() => void openUrl(art().link)}
                         role="button"

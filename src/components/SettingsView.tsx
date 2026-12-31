@@ -1,10 +1,12 @@
 /**
- * [INPUT]: SettingsReadingPanel 注册文章侧栏和音视频伴读标签。 SettingsJump 定位卡片。SipShell 分派快捷键并展开侧栏。appStore 保存返回目标。
- * [OUTPUT]: 搜索双击查词直达电子书偏好。可按剪藏或浏览器名称定位乔木剪藏扩展。按内容类型直达对应的标签设置。 SettingsView 提供四组设置与原位编辑。方向键选择搜索结果。回车直达卡片。
+ * [INPUT]: PluginArtwork 绘制用户所选插件图标。SettingsReadingPanel 注册文章侧栏和音视频伴读标签。 SettingsJump 定位卡片。SipShell 分派快捷键并展开侧栏。appStore 保存返回目标。
+ * [OUTPUT]: Mac 与 Windows 可搜索文章滚轮设置。可按协议搜索模型，按 DeepSeek 和音色名搜索朗读。Mac 可直达内置 Safari 扩展。支持搜索定位图标图鉴。搜索双击查词直达电子书偏好。Chrome 搜索首推 Sip。点乔木剪藏结果时展开。按内容类型直达对应的标签设置。 SettingsView 提供四组设置与原位编辑。方向键选择搜索结果。回车直达卡片。
  * [POS]: 设置占据主内容区。搜索阅读进度直达排版下的试读区。Esc 先清空搜索。离开后恢复原浏览位置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { cleanup, computed, effect, keymap, Scroll, signal, Text, View, type InputRef, type ViewRef } from "nsh";
+import { PluginPortrait } from "./PluginArtwork";
+import { pluginIcon } from "../store/pluginStore";
+import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, View, type InputRef, type ViewRef } from "nsh";
 import { settingsScroller, type SettingAnchor, type SettingsFinder } from "./SettingsJump";
 import { Input } from "nsh/base";
 import {
@@ -13,13 +15,16 @@ import {
   returnFromSettings,
   settingsReturnTarget,
   settingsSection,
+  settingsSubTab,
 } from "../store/appStore";
+import { installedPlugins, pluginDisplayName } from "../store/pluginStore";
 import type { SettingsPrimarySectionId } from "../types";
 import { SHOW_XHS_UI_ENTRY } from "../utils/socialMeta";
 import { t } from "../utils/i18n";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
   ArrowLeft,
+  Blocks,
   ChevronRight,
   BookOpen,
   Cpu,
@@ -46,11 +51,13 @@ import { SettingsBooksSection } from "./SettingsBooksPanel";
 import { SettingsFeedsSection } from "./SettingsFeedsPanel";
 import { SettingsIntegrationsPanel } from "./SettingsIntegrationsPanel";
 import { SettingsObsidianSection } from "./SettingsObsidianPanel";
+import { SettingsPluginsPanel } from "./SettingsPluginsPanel";
+import { PluginSettingsForm } from "./PluginSettingsForm";
 import { SettingsReadingSection } from "./SettingsReadingPanel";
 import { SettingsShortcutsPanel } from "./SettingsShortcutsPanel";
 import { SettingsSocialPanel } from "./SettingsSocialPanel";
 import { SettingsVoicePanel } from "./SettingsVoicePanel";
-import { isMacPlatform, SipTooltip } from "./SipTooltip";
+import { SipTooltip } from "./SipTooltip";
 
 interface NavItem {
   id: SettingsPrimarySectionId;
@@ -69,12 +76,15 @@ const NAV_ITEMS: NavItem[] = [
   { id: "ai", label: () => t("settings.nav.ai"), icon: Cpu, groupTitle: () => t("settings.group.aiConnections") },
   { id: "voice", label: () => t("settings.nav.voice"), icon: Mic },
   { id: "integrations", label: () => t("settings.nav.integrations"), icon: Link2 },
+  { id: "plugins", label: () => t("settings.nav.plugins"), icon: Blocks },
   { id: "general", label: () => t("settings.nav.general"), icon: Globe, groupTitle: () => t("settings.group.system") },
   { id: "shortcuts", label: () => t("settings.nav.shortcuts"), icon: Keyboard },
   { id: "about", label: () => t("settings.nav.about"), icon: Info },
 ];
 
 interface SearchEntry {
+  macOnly?: boolean;
+  desktopOnly?: boolean;
   section: SettingsPrimarySectionId;
   subTab?: string;
   target?: SettingAnchor;
@@ -87,8 +97,16 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   {
     section: "appearance",
     subTab: "theme",
+    target: "icons",
+    get title() { return t("iconShelf.title"); },
+    get desc() { return t("iconShelf.search"); },
+    keywords: "app icon logo dock 应用图标 图标 图示 圖示 解鎖 解锁 歪头猫 吸管 アイコン",
+  },
+  {
+    section: "appearance",
+    subTab: "theme",
     title: "外观与主题",
-    desc: "5 套主题与浅色 / 深色 / 跟随系统",
+    desc: "4 套主题与浅色 / 深色 / 跟随系统",
     keywords: "theme dark light appearance 主题 浅色 深色 皮肤 霜银 素纸",
   },
   {
@@ -112,8 +130,8 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     subTab: "layout",
     target: "sidebar",
     title: "侧栏栏目",
-    desc: "笔记、生词本、学习统计、X 书签与社交动态开关",
-    keywords: "sidebar modules highlights vocab stats social 侧栏 金句 笔记 生词 统计 书房 X 书签 动态",
+    desc: "笔记、生词本、学习统计、X 书签、社交动态与最近浏览开关",
+    keywords: "sidebar modules highlights vocab stats social history recent 侧栏 金句 笔记 生词 统计 书房 X 书签 动态 最近浏览 浏览记录 履歴",
   },
   {
     section: "reading",
@@ -172,6 +190,15 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   },
   {
     section: "reading",
+    subTab: "typography",
+    target: "reading-progress",
+    desktopOnly: true,
+    get title() { return t("articleWheel.title"); },
+    get desc() { return t("articleWheel.hint"); },
+    keywords: "mouse wheel speed smooth scrolling inertia 鼠标 滚轮 速度 惯性 平滑滚动 滑鼠 滾輪 慣性 平滑捲動 マウス ホイール 慣性",
+  },
+  {
+    section: "reading",
     subTab: "export",
     target: "selection",
     title: "选文工具栏",
@@ -194,6 +221,23 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   },
   {
     section: "integrations",
+    target: "chrome",
+    get title() { return t("chromeExtension.title"); },
+    get desc() { return t("chromeExtension.description"); },
+    keywords: "sip chrome browser extension clip translation pairing 浏览器 扩展 插件 细品 双语 翻译 网页剪藏 伴读 商店 下载 安装 连接码",
+  },
+  {
+    section: "integrations",
+    target: "safari",
+    macOnly: true,
+    get title() { return t("safariExtension.title"); },
+    get desc() { return t("safariExtension.guide"); },
+    keywords: "safari sip browser extension translation 翻译 双语 伴读 译图 扩展 插件 浏览器 安装 启用",
+  },
+  {
+    section: "integrations",
+    target: "clipper",
+    subTab: "clipper",
     get title() { return t("browserExtension.title"); },
     get desc() { return t("browserExtension.connect"); },
     keywords: "clipper chrome browser highlight 浏览器 扩展 插件 乔木剪藏 网页剪藏 一键连接 商店 下载 安装 连接码 X 书签",
@@ -298,7 +342,7 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     subTab: "engines",
     title: "本机 Agent 与云端模型",
     desc: "Claude Code / Codex / OpenCode / DeepSeek / OpenRouter / Ollama 与模型搜索",
-    keywords: "ai llm agent claude codex opencode gemini deepseek openrouter ollama api key 模型 并发",
+    keywords: "ai llm agent claude codex opencode gemini deepseek openrouter ollama openai anthropic messages api key 自定义 协议 模型 并发",
   },
   {
     section: "ai",
@@ -325,8 +369,8 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     section: "voice",
     subTab: "tts",
     title: "朗读与音色（TTS）",
-    desc: "系统语音、Edge、豆包和 OpenAI 的音色、语速与试听",
-    keywords: "tts voice edge doubao openai read aloud 朗读 音色 语速 试听",
+    desc: "DeepSeek、豆包、系统语音等引擎的音色、语速与试听",
+    keywords: "tts voice deepseek stella tide edge doubao openai read aloud 朗读 音色 语速 试听",
   },
   {
     section: "social",
@@ -334,6 +378,20 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     title: "EveryInfra 数据与检索 API",
     desc: "配置 API Key 扩充全网、新闻、学术检索与 Telegram / Threads / Medium / Google News 订阅源",
     keywords: "everyinfra 万有引擎 api key 全网搜索 新闻 学术 telegram threads medium google news 兜底",
+  },
+  {
+    section: "plugins",
+    target: "plugins",
+    title: "插件与社区插件市场",
+    desc: "管理已安装插件、开启安全模式、本地导入或打开社区插件市场（Notion / Obsidian / OpenList / OPDS）",
+    keywords: "plugin marketplace notion obsidian openlist alist opds agent export 插件 市场 导出 网盘 书库 安全模式",
+  },
+  {
+    section: "integrations",
+    target: "mcp-clients",
+    title: "外部 MCP 服务",
+    desc: "接入 Notion、GitHub、Composio、Renoise 或自定义远程 MCP",
+    keywords: "mcp notion github composio renoise gmail oauth sse http 外部 工具 助理 学习助手",
   },
   {
     section: "integrations",
@@ -357,10 +415,24 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   },
   {
     section: "general",
+    target: "media-toolchain",
+    get title() { return t("mediaToolchain.title"); },
+    get desc() { return t("mediaToolchain.searchDesc"); },
+    keywords: "yt-dlp ytdlp youtube video quickjs bgutil pot 视频解析 解析引擎 依赖 组件 自动更新 修复 影片解析 動画解析",
+  },
+  {
+    section: "general",
     target: "youtube",
     title: "YouTube 账号（可选）",
     desc: "当代理节点触发 YouTube 机器人验证时，在本机登录 YouTube 用于播放与转写",
     keywords: "youtube login account cookie bot 油管 登录 账号 验证 机器人",
+  },
+  {
+    section: "general",
+    target: "backup",
+    title: "本地自动备份与恢复",
+    desc: "升级前、同步前与每日自动备份，一键回到历史版本",
+    keywords: "backup restore snapshot history 备份 自动备份 恢复 历史版本 时光机 数据安全",
   },
   {
     section: "general",
@@ -388,8 +460,14 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   {
     section: "integrations", target: "doctor",
     title: "Sip Doctor 健康自检",
-    desc: "检查数据库、资源和服务状态，复制诊断报告",
-    keywords: "诊断 检查 健康 报告 diagnostics repair doctor",
+    desc: "检查数据库、资源和服务状态，一键导出诊断包",
+    keywords: "诊断 检查 健康 报告 diagnostics repair doctor 卡顿 CPU 诊断包 反馈 上报 崩溃 日志 hang freeze",
+  },
+  {
+    section: "about",
+    title: "问题排查与诊断",
+    desc: "一键导出脱敏诊断包（含自动捕获的卡顿与高 CPU 快照）",
+    keywords: "卡顿 CPU 诊断包 反馈 上报 崩溃 日志 hang freeze diagnostics bundle watchdog",
   },
   {
     section: "general", target: "bilibili",
@@ -425,12 +503,35 @@ export function SettingsView(props: {
   const content = settingsScroller();
   let input: InputRef | null = null;
   const rows = new Map<number, ViewRef>();
-  const mac = isMacPlatform();
-  const searchHits = computed(() => {
+  const mac = platform.os === "macos";
+  const desktop = mac || platform.os === "windows";
+  const activePluginSettingId = computed(() => {
+    if (settingsSection() !== "plugins") return null;
+    const sub = settingsSubTab();
+    return sub.startsWith("plugin:") ? sub.slice("plugin:".length) : null;
+  });
+  const activePluginSetting = computed(() => {
+    const id = activePluginSettingId();
+    if (!id) return null;
+    return installedPlugins().find((p) => p.manifest.id === id) ?? null;
+  });
+  const searchHits = computed<SearchEntry[]>(() => {
     const q = searchQuery().trim().toLowerCase();
     if (!q) return [];
     const tokens = q.split(/\s+/).filter(Boolean);
-    return SETTINGS_SEARCH_INDEX.filter(item => {
+    const dynamicPluginEntries: SearchEntry[] = installedPlugins().map((p) => {
+      const display = pluginDisplayName(p);
+      return {
+        section: "plugins",
+        subTab: `plugin:${p.manifest.id}`,
+        title: display,
+        desc: `v${p.manifest.version} · ${p.manifest.author}`,
+        keywords: `${display} ${p.manifest.name} ${p.manifest.id} ${p.manifest.author} ${p.manifest.tagline} plugin 插件`,
+      };
+    });
+    return [...SETTINGS_SEARCH_INDEX, ...dynamicPluginEntries].filter(item => {
+      if (item.macOnly && !mac) return false;
+      if (item.desktopOnly && !desktop) return false;
       const hay = `${item.title} ${item.desc} ${item.keywords}`.toLowerCase();
       return tokens.every(term => hay.includes(term));
     }).sort((a, b) => Number(b.title.toLowerCase().includes(q)) - Number(a.title.toLowerCase().includes(q)));
@@ -503,7 +604,27 @@ export function SettingsView(props: {
           </View>
           <Text class="text-[13px] text-muted-foreground">{t("settings.title")}</Text>
           <Ico icon={ChevronRight} size={13} class="text-muted-foreground" />
-          <Text testID="settings-current" class="text-[15px] font-semibold text-foreground line-clamp-1">{currentMeta().label()}</Text>
+          <If
+            when={activePluginSetting() !== null}
+            else={
+              <Text testID="settings-current" class="text-[15px] font-semibold text-foreground line-clamp-1">{currentMeta().label()}</Text>
+            }
+          >
+            <View class="flex-row items-center gap-2 min-w-0">
+              <View
+                role="button"
+                onPress={() => { navigateSettings("plugins", ""); content.show(); }}
+                style={{ cursor: "pointer" }}
+                class="rounded-md px-1 -mx-1 hover:bg-accent"
+              >
+                <Text class="text-[13px] text-muted-foreground">{t("settings.nav.plugins")}</Text>
+              </View>
+              <Ico icon={ChevronRight} size={13} class="text-muted-foreground" />
+              <Text testID="settings-current" class="text-[15px] font-semibold text-foreground line-clamp-1">
+                {pluginDisplayName(activePluginSetting()!)}
+              </Text>
+            </View>
+          </If>
         </View>
         <If when={() => Boolean(settingsReturnTarget())}>
           <View
@@ -615,7 +736,9 @@ export function SettingsView(props: {
             >
               <Each of={NAV_ITEMS}>
                 {(item) => {
-                  const active = () => settingsSection() === item().id;
+                  const active = () =>
+                    settingsSection() === item().id &&
+                    !(item().id === "plugins" && activePluginSettingId());
                   return (
                     <View>
                       <If when={Boolean(item().groupTitle)}>
@@ -628,7 +751,10 @@ export function SettingsView(props: {
                       </If>
                       <View
                         testID={`settings-nav-${item().id}`}
-                        onPress={() => { navigateSettings(item().id); content.show(); }}
+                        onPress={() => {
+                          navigateSettings(item().id, item().id === "plugins" ? "" : undefined);
+                          content.show();
+                        }}
                         role="button" accessibilityLabel={item().label()}
                         accessibilityState={{ selected: active() }}
                         style={{ height: 35, cursor: "pointer" }}
@@ -657,6 +783,48 @@ export function SettingsView(props: {
                   );
                 }}
               </Each>
+              <If when={installedPlugins().length > 0}>
+                <View class="pt-3">
+                  <Text class="px-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground">
+                    {t("plugins.settingsPage.navGroup")}
+                  </Text>
+                  <Each of={installedPlugins()}>
+                    {(plugin) => {
+                      const active = () => activePluginSettingId() === plugin().manifest.id;
+
+                      return (
+                        <View
+                          testID={`settings-nav-plugin-${plugin().manifest.id}`}
+                          onPress={() => {
+                            navigateSettings("plugins", `plugin:${plugin().manifest.id}`);
+                            content.show();
+                          }}
+                          role="button"
+                          accessibilityLabel={pluginDisplayName(plugin())}
+                          accessibilityState={{ selected: active() }}
+                          style={{ height: 34, cursor: "pointer", opacity: plugin().enabled ? 1 : 0.6 }}
+                          class={
+                            active()
+                              ? "flex-row items-center gap-2.5 rounded-lg bg-sip-dot/10 border border-transparent px-3 active:opacity-80"
+                              : "flex-row items-center gap-2.5 rounded-lg border border-transparent px-3 hover:bg-accent active:opacity-80"
+                          }
+                        >
+                          <PluginPortrait id={plugin().manifest.id} icon={pluginIcon(plugin())} category={plugin().manifest.category} size={18} />
+                          <Text
+                            class={
+                              active()
+                                ? "text-[12.5px] font-semibold text-foreground line-clamp-1 flex-1"
+                                : "text-[12.5px] text-foreground/80 line-clamp-1 flex-1"
+                            }
+                          >
+                            {pluginDisplayName(plugin())}
+                          </Text>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
             </If>
           </Scroll>
         </View>
@@ -674,7 +842,7 @@ export function SettingsView(props: {
               <SettingsFeedsSection />
             </If>
             <If when={settingsSection() === "folders"}>
-              <SettingsObsidianSection />
+              <SettingsObsidianSection onExtensions={() => { navigateSettings("integrations"); content.show("chrome"); }} />
             </If>
             <If when={settingsSection() === "social"}>
               <SettingsSocialPanel />
@@ -690,6 +858,21 @@ export function SettingsView(props: {
             </If>
             <If when={settingsSection() === "integrations"}>
               <SettingsIntegrationsPanel />
+            </If>
+            <If when={settingsSection() === "plugins"}>
+              <If
+                when={activePluginSetting() !== null}
+                else={<SettingsPluginsPanel />}
+              >
+                <PluginSettingsForm
+                  plugin={() => activePluginSetting()!}
+                  mode="page"
+                  onUninstalled={() => {
+                    navigateSettings("plugins", "");
+                    content.show();
+                  }}
+                />
+              </If>
             </If>
             <If when={settingsSection() === "general"}>
               <SettingsGeneralSection />

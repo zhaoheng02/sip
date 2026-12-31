@@ -1,12 +1,15 @@
 /**
- * [INPUT]: 记录本机工具调用次数，不运行任何 CLI。真实启动接口与内存中模拟的本机 Agent（Claude Code 3 档 / OpenCode 30 档）及设置持久化。
+ * [INPUT]: 用合成端口和令牌验证连接码。用合成状态测试 Safari 跳转。固定简体中文。区分手动刷新和前台补查。用合成多款图标解锁与首次切换失败回执和模拟持久化验证选图。记录本机工具调用次数，不运行任何 CLI。真实启动接口与内存中模拟的本机 Agent（Claude Code 3 档 / OpenCode 30 档）及设置持久化。
  * [OUTPUT]: 为 SettingsRedesign.test.tsx 提供隔离的设置中心测试窗口。
  * [POS]: 验证大量模型折叠搜索、场景路由搜索与设置左栏全局搜索跳转。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { mount, Storage } from "nsh";
 import { Window } from "nsh/desktop";
-import { sipApi } from "../src/api/client";
+import { sipApi, type AppIconId } from "../src/api/client";
+import { setAppUiLanguage } from "../src/store/appStore";
+import { installedPlugins, pluginSafeMode } from "../src/store/pluginStore";
+import { pendingIcon } from "../src/store/appIcons";
 import { SipShell } from "../src/components/SipShell";
 import type { LocalAgentInfo, UnifiedSettings } from "../src/types";
 
@@ -51,6 +54,56 @@ const MOCK_AGENTS: LocalAgentInfo[] = [
   { id: "cli-codex", kind: "codex", name: "Codex CLI", path: "/usr/local/bin/codex", version: "0.121.0", login: "ready" },
   { id: "cli-opencode", kind: "opencode", name: "OpenCode", path: "/usr/local/bin/opencode", version: "v2.0.16", login: "ready" },
 ];
+
+let chosenIcon: AppIconId = "orange";
+sipApi.getMcpStatus = async () => ({
+  running: true, port: 42123, token: "fixture+code", endpointUrl: "http://127.0.0.1:42123/mcp",
+  configFile: "", tools: [], brainStats: { highlights: 0, articles: 0, books: 0 },
+});
+
+let safariOpens = 0;
+sipApi.safariExtension = async action => {
+  if (action === "preferences") {
+    await Storage.setItem("fixture.safariOpened", String(++safariOpens));
+    if (await Storage.getItem("fixture.safariFailure")) throw new Error("模拟系统跳转失败");
+    return { state: "opened" };
+  }
+  await Storage.setItem("fixture.safariChecked", "yes");
+  return { state: safariOpens ? "enabled" : "disabled" };
+};
+
+let iconChecks = 0;
+let strawAttempts = 0;
+sipApi.appIcons = async action => {
+  // 启动时也会静默读取图鉴。只让指定的刷新推进合成进度。
+  const previous = iconChecks;
+  if (action === "collection") {
+    if (await Storage.getItem("fixture.iconLifecycle")) iconChecks++;
+    else if (pendingIcon()) {
+      if (chosenIcon === "classic") iconChecks = 2;
+      else if (chosenIcon === "apricot") iconChecks = 3;
+    }
+  }
+  if (action !== "collection" && action !== "restore") {
+    if (action === "straw" && iconChecks >= 3) {
+      if (++strawAttempts === 1) throw new Error("switch failed");
+    } else if (action !== "classic" && action !== "orange" && !(action === "apricot" && iconChecks >= 2)) {
+      throw new Error("locked");
+    }
+    chosenIcon = action;
+  }
+  return {
+    selected: chosenIcon,
+    colors: ["rose"], tracks: [300, 129, 0], today: true,
+    newly: previous === iconChecks ? [] : iconChecks === 2 ? ["apricot"] : iconChecks === 3 ? ["porcelain", "straw"] : [],
+    items: [
+      { id: "apricot", value: iconChecks >= 2 ? 3 : 2, goal: 3, unlocked: iconChecks >= 2 },
+      { id: "porcelain", value: iconChecks >= 3 ? 5 : 1, goal: 5, unlocked: iconChecks >= 3 },
+      { id: "straw", value: iconChecks >= 3 ? 3 : 1, goal: 3, unlocked: iconChecks >= 3 },
+      { id: "blocks", value: 4, goal: 7, unlocked: false },
+    ],
+  };
+};
 
 let memSettings: UnifiedSettings | null = null;
 let memInitPromise: Promise<UnifiedSettings> | null = null;
@@ -131,6 +184,79 @@ sipApi.runAgentUpdate = async (kind) => {
 };
 sipApi.getAgentPoolStatus = async () => ({ pools: [], maxConcurrency: 3 });
 
+void setAppUiLanguage("zh-CN");
+const DEMO_PLUGIN = {
+  manifest: {
+    schemaVersion: 2,
+    id: "demo-papers",
+    name: "全学科经典与前沿论文库",
+    tagline: "每日热榜与经典论文",
+    description: "desc",
+    version: "1.1.1",
+    author: "林砚舟",
+    license: "MIT",
+    homepage: "",
+    repository: "https://github.com/joeseesun/linyan-sip-plugins",
+    category: "catalog",
+    runtime: "js-sandbox" as const,
+    entry: "main.js",
+    capabilities: ["catalog" as const],
+    exportTargets: [],
+    mobileCompatible: true,
+    tags: [],
+    permissions: { domains: ["*"], localNetwork: false, fs: "none" as const, secrets: [], dataScopes: [] },
+    settingsSchema: [
+      { key: "bilingual", label: "双语标题与简介", description: "自动翻译标题与摘要", kind: "boolean" as const, default: true },
+      {
+        key: "defaultView",
+        label: "默认首页",
+        description: "默认打开栏目",
+        kind: "select" as const,
+        default: "",
+        options: [
+          { value: "", label: "精选总览" },
+          { value: "hf:daily", label: "今日热榜" },
+          { value: "five", label: "5 星必读" },
+          { value: "sec", label: "AI 十大专题" },
+        ],
+      },
+      {
+        key: "maxResults",
+        label: "单页数量",
+        description: "每页加载篇数",
+        kind: "select" as const,
+        default: "20",
+        options: [
+          { value: "15", label: "15 篇" },
+          { value: "20", label: "20 篇" },
+          { value: "30", label: "30 篇" },
+        ],
+      },
+    ],
+  },
+  enabled: true,
+  installedAt: 1700000000,
+  updatedAt: 1700000000,
+  sourceKind: "registry",
+  sourceRef: "https://sip-plugins.qiaomu.ai/registry.json",
+  sha256: "abc",
+  hasUpdate: false,
+  settings: { bilingual: true, defaultView: "", maxResults: "20" },
+  configuredSecrets: [],
+};
+pluginSafeMode.set({ safeMode: false, consentedAt: 1700000000 });
+installedPlugins.set([DEMO_PLUGIN]);
+sipApi.browsePluginMarketplace = async () => ({
+  safeMode: { safeMode: false, consentedAt: 1700000000 },
+  registries: [],
+  entries: [],
+  installed: [DEMO_PLUGIN],
+  installedCount: 1,
+});
+sipApi.savePluginSettings = async (_id, settings) => ({
+  ...DEMO_PLUGIN,
+  settings,
+});
 mount(() => (
   <Window id="main" title="Sip" defaultSize={{ width: 1380, height: 860 }} titleBar={{ style: "hidden", height: 36 }}>
     <SipShell />

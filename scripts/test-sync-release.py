@@ -1,6 +1,6 @@
 """
 [INPUT]: 本地 README 和模拟的 GitHub Release。
-[OUTPUT]: 验证双架构 Homebrew 更新。用真实 README 标记验证完整版与 OTA 的 AppImage 选择、下载页校验及原有同步边界。
+[OUTPUT]: 验证官网直达下载与清单的构建号。验证双架构 Homebrew 更新。用真实 README 标记验证完整版与 OTA 的 AppImage 选择、下载页校验及原有同步边界。
 [POS]: 发版后同步脚本的离线回归测试。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -206,19 +206,42 @@ class SyncTests(unittest.TestCase):
             with patch.dict(metadata.__globals__, OUT=root):
                 self.assertNotIn("appImageAsset", metadata(full, full))
 
+    def live_page(self, path, data):
+        if path == "/release.json":
+            return json.dumps(dict(appId="ai.qiaomu.sip", tag=data["tag"], version=data["version"],
+                                   build=data["build"], releaseUrl=sync["BASE"] + "/tag/" + data["tag"]))
+        return " ".join(f"{sync['BASE']}/download/v1.2.3/Sip-1.2.3-macos-{arch}.dmg"
+                        for arch in ("arm64", "x86_64"))
+
+    def test_live_requires_current_build_and_both_languages_without_tag_links(self):
+        data = metadata(fixture(True), fixture(), False)
+        live = sync["live"]
+
+        def page(*args):
+            path = args[-1].removeprefix(sync["WEB"])
+            if path == "/release.json" and wait.call_count == 0:
+                return self.live_page(path, dict(data, build=data["build"] - 1))
+            if path == "/en/" and wait.call_count == 1:
+                return "stale"
+            return self.live_page(path, data) + (" " + data["dmgSha256"] if "download" in path else "")
+
+        with patch.dict(live.__globals__, run=page), patch("time.sleep") as wait:
+            live(data)
+            self.assertEqual(wait.call_count, 2)
+
     def test_live_waits_for_the_appimage_sha_on_both_download_pages(self):
         full = with_appimage(fixture())
         data = metadata(full, full, False)
         live = sync["live"]
-        tag = sync["BASE"] + "/tag/" + data["tag"]
 
         def page(*args):
             path = args[-1].removeprefix(sync["WEB"])
-            if path in ("/", "/en/", "/llms.txt"):
-                return tag + '"'
+            base = self.live_page(path, data)
+            if "download" not in path:
+                return base
             if path == "/en/download/" and wait.call_count == 0:
                 return data["dmgSha256"]
-            return data["dmgSha256"] + " " + data["appImageSha"]
+            return base + " " + data["dmgSha256"] + " " + data["appImageSha"]
 
         with patch.dict(live.__globals__, run=page), patch("time.sleep") as wait:
             live(data)
@@ -227,14 +250,14 @@ class SyncTests(unittest.TestCase):
     def test_live_without_appimage_waits_for_stale_download_link_to_disappear(self):
         data = metadata(fixture(), fixture(), False)
         live = sync["live"]
-        tag = sync["BASE"] + "/tag/" + data["tag"]
         stale = sync["BASE"] + "/download/v1.2.3/" + IMAGE
 
         def page(*args):
             path = args[-1].removeprefix(sync["WEB"])
-            if path in ("/", "/en/", "/llms.txt"):
-                return tag + '"'
-            return data["dmgSha256"] + (" " + stale if wait.call_count == 0 else "")
+            base = self.live_page(path, data)
+            if "download" not in path:
+                return base
+            return base + " " + data["dmgSha256"] + (" " + stale if wait.call_count == 0 else "")
 
         with patch.dict(live.__globals__, run=page), patch("time.sleep") as wait:
             live(data)

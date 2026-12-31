@@ -1,9 +1,11 @@
 /**
- * [INPUT]: bookStore 共享全书热门榜。微信读书书架快照与 /weread/info 按需返回的书籍资料。SipDialog 提供统一弹窗壳。
+ * [INPUT]: 按书名提示候选。可发起查书或手动关联。bookStore 共享全书热门榜。微信读书书架快照与 /weread/info 按需返回的书籍资料。SipDialog 提供统一弹窗壳。
  * [OUTPUT]: WeReadDetails 展示书籍资料和阅读入口。openWeRead 优先打开阅读器。
  * [POS]: 书架封面弹层。简介加载不阻塞本地数据、阅读和书摘入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import {desk,lookup,word,rememberLinks} from "../shelfHost"
+import {privateKey,baseTitle} from "../shelfPlan"
 import { computed, effect, openUrl, Scroll, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
@@ -85,6 +87,14 @@ export function WeReadDetails(p: {
       .filter(Boolean)
       .join("  ·  ");
   };
+  function organize(search=false){
+    const b=desk.index().get(privateKey(p.book.bookId))
+    if(!b)return
+    rememberLinks(b,book().readerLink,book().deepLink)
+    p.close()
+    if(search)lookup(b)
+    else desk.select(b)
+  }
   function notes(hot: boolean) {
     const b = book();
     p.notes(b, hot);
@@ -94,7 +104,7 @@ export function WeReadDetails(p: {
     <SipDialog
       raw
       size="xl"
-      height={452}
+      height={512}
       maxWidth="91%"
       testID="weread-details"
       onClose={p.close}
@@ -164,6 +174,11 @@ export function WeReadDetails(p: {
               </If>
             </Scroll>
           </View>
+        </View>
+        <View class="px-6 flex-row items-center gap-2 flex-wrap">
+          <SipButton testID="wr-organize" label={word('action')+' · '+word('book')} onPress={()=>organize()}/>
+          <SipButton testID="wr-lookup" label={word('lookup')} onPress={()=>organize(true)}/>
+          <Text class="text-[12px] text-muted-foreground">{!book().localBookId&&desk.all().some(b=>!b.wx&&baseTitle(b.title)===baseTitle(book().title))?word('candidate'):word('personal')}</Text>
         </View>
         <SipDialogFooter
           class="px-6"

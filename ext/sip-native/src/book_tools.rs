@@ -4,7 +4,6 @@
  * [POS]: Desktop power-tool backend bringing full Qiaomu Reader Calibre, Kindle, Font, and TTS parity into Sip
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-use crate::book_db::sha256_bytes;
 use crate::book_discovery::import_downloaded_book;
 use crate::state::SipState;
 use anyhow::{anyhow, Result};
@@ -848,50 +847,11 @@ pub async fn synthesize_book_tts(state: &SipState, payload: &Value) -> Result<Va
     let voice = payload.get("voice").and_then(Value::as_str).unwrap_or("");
     let rate = payload.get("rate").and_then(Value::as_f64).unwrap_or(1.0);
 
-    #[cfg(target_os = "macos")]
-    if engine == "macos" {
-        let tmp = state.data_dir.join("tts_cache");
-        std::fs::create_dir_all(&tmp)?;
-        let wpm = (185.0 * rate.clamp(0.5, 2.0)).round() as i32;
-        let hash = sha256_bytes(format!("mac|{voice}|{wpm}|{text}").as_bytes());
-        let aiff = tmp.join(format!("{}.aiff", &hash[..16]));
-        let m4a = tmp.join(format!("{}.m4a", &hash[..16]));
-        if !m4a.is_file() {
-            let mut cmd = crate::desktop_process::command("say");
-            if !voice.is_empty() {
-                cmd.args(["-v", voice]);
-            }
-            cmd.args(["-r", &wpm.to_string(), "-o", &aiff.to_string_lossy(), text]);
-            let out = cmd.output()?;
-            if !out.status.success() {
-                return Err(anyhow!("macOS 本地语音合成失败"));
-            }
-            let conv = crate::desktop_process::command("afconvert")
-                .args([
-                    "-f",
-                    "m4af",
-                    "-d",
-                    "aac",
-                    &aiff.to_string_lossy(),
-                    &m4a.to_string_lossy(),
-                ])
-                .output();
-            let _ = std::fs::remove_file(&aiff);
-            if conv.is_err() || !m4a.is_file() {
-                return Err(anyhow!("macOS 语音编码失败"));
-            }
-        }
-        return Ok(json!({
-            "filePath": m4a.to_string_lossy(),
-            "mime": "audio/mp4",
-        }));
-    }
-
-    // Reuse Sip's unified TTS engine (Edge, Doubao, OpenAI, Qwen, MiniMax, ElevenLabs, Azure, Compatible)
+    // Reuse Sip's unified TTS engine (local pokka/mili/melo/kokoro, m5, neutts, system say/SAPI/espeak-ng, cloud)
+    // so every offline engine shares direct PCM output and unified prosody trimming.
     let mut synth_payload = payload.clone();
     synth_payload["text"] = json!(text);
     synth_payload["engine"] = json!(engine);
-    // 兼容旧版保存的 macos 引擎。系统朗读始终留在本机。
     if matches!(engine, "system" | "macos") {
         synth_payload["engine"] = json!("system");
         synth_payload["protocol"] = json!("system");
@@ -900,7 +860,110 @@ pub async fn synthesize_book_tts(state: &SipState, payload: &Value) -> Result<Va
         synth_payload["voice"] = json!(voice);
     }
     synth_payload["rate"] = json!(rate);
-    crate::media::tts_preview(state, &synth_payload).await
+    let mut res = crate::media::tts_preview(state, &synth_payload).await?;
+    if let Some(obj) = res.as_object_mut() {
+        if let Some(path) = obj.get("path").and_then(Value::as_str).map(String::from) {
+            let mime = if path.to_ascii_lowercase().ends_with(".mp3") {
+                "audio/mpeg"
+            } else {
+                "audio/wav"
+            };
+            obj.entry("filePath".to_string()).or_insert_with(|| json!(path));
+            obj.entry("mime".to_string()).or_insert_with(|| json!(mime));
+        }
+    }
+    Ok(res)
+}
+
+pub async fn synthesize_book_tts_window(state: &SipState, payload: &Value) -> Result<Value> {
+    let raw_texts = payload
+        .get("texts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow!("缺少朗读文本列表"))?;
+    let texts: Vec<String> = raw_texts
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if texts.is_empty() {
+        return Err(anyhow!("缺少朗读文本"));
+    }
+
+    let raw_engine = payload
+        .get("engine")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("edge");
+    let engine = if raw_engine == "macos" { "system" } else { raw_engine };
+    let preset = subcast_core::settings::TTS_PRESETS.iter().find(|t| t.id == engine);
+    let protocol = payload
+        .get("protocol")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| preset.map(|p| p.protocol))
+        .unwrap_or("edge");
+    let (protocol, model, rate) = if engine == "system" {
+        (
+            "system".to_string(),
+            payload.get("model").and_then(Value::as_str).map(String::from),
+            payload.get("rate").and_then(Value::as_f64).unwrap_or(1.0),
+        )
+    } else if engine == "neutts" || protocol == "neutts" {
+        ("neutts".to_string(), Some("mini1-tn1".to_string()), 1.0)
+    } else {
+        (
+            protocol.to_string(),
+            payload
+                .get("model")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .or_else(|| preset.map(|p| p.model.to_string())),
+            payload.get("rate").and_then(Value::as_f64).unwrap_or(1.0),
+        )
+    };
+    let fallback_voice = preset.map(|p| p.voice).unwrap_or("zh-CN-YunxiNeural");
+    let raw_voice = payload.get("voice").and_then(Value::as_str).unwrap_or("");
+    let voice = crate::media::sanitize_tts_voice(&protocol, raw_voice, fallback_voice);
+
+    let mut req = subcast_core::speech::TtsWindowRequest {
+        engine: engine.to_string(),
+        protocol,
+        base_url: payload
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or_else(|| preset.map(|p| p.base_url.to_string())),
+        model,
+        voice,
+        resource: payload
+            .get("resource")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or_else(|| preset.and_then(|p| p.resource.map(String::from))),
+        texts,
+        rate: Some(rate),
+        needs_key: preset.map(|p| p.needs_key),
+        deepseek_key_source: None,
+    };
+    if engine == "deepseek" {
+        let s = subcast_core::settings::load_effective(&state.subcast)?;
+        let svc = &s["ttsServices"]["deepseek"];
+        req.protocol = "deepseek".into();
+        req.base_url = svc["baseUrl"].as_str().map(String::from);
+        req.deepseek_key_source =
+            subcast_core::speech::key_source(&s, engine, "deepseek", svc["useSharedKey"] == true);
+    }
+
+    let res = subcast_core::speech::synthesize_window(&state.subcast.data, req).await?;
+    Ok(json!({
+        "filePath": res.path,
+        "path": res.path,
+        "seconds": res.seconds,
+        "spans": res.spans,
+        "mime": "audio/wav",
+    }))
 }
 
 #[cfg(test)]

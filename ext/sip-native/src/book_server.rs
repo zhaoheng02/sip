@@ -1,6 +1,6 @@
 /**
- * [INPUT]: book_source 读取在线书。transport 限制自定义书源的网络请求。book_fonts 核实受管路径。font_catalog 提供已校验的预览字节。depends on tokio::net::TcpListener, tokio::io, book_db::BookDb, system_fonts::resolve_system_font_path, hackerbooks::cover, assets/book-engine/, assets/fonts/ 和 Joka 离线脚本
- * [OUTPUT]: 按令牌返回在线书清单和章节。自定义代理仅访问启用书源的原站。小红书两类图床共用来源标头。/fonts/catalog/ 只读本次预览，校验会话令牌。提供 /fonts/system/ 本机白名单字体直出、/vault-asset（含视频 MIME、HEAD 与 HTTP Range 206）、/img-proxy 防盗链图片代理（微博/X/公众号）与 /yt-embed（双栈 127.0.0.1+[::1] 绑定、strict-origin-when-cross-origin Referrer-Policy、无边框 yt-shield 交互层与 YT.Player 双向控制桥）。exports BookAssetServer serving embedded offline book engine, fonts, covers, and HTTP Range-streamed book files on localhost/127.0.0.1
+ * [INPUT]: bilibili::playback 续签已登记的播放流。book_source 读取在线书。transport 限制自定义书源的网络请求。book_fonts 核实受管路径。font_catalog 提供已校验的预览字节。depends on tokio::net::TcpListener, tokio::io, book_db::BookDb, system_fonts::resolve_system_font_path, hackerbooks::cover, assets/book-engine/, assets/fonts/ 和 Joka 离线脚本
+ * [OUTPUT]: B 站播放流拒绝访问时用原请求头重试一次。 按令牌返回在线书清单和章节。自定义代理仅访问启用书源的原站。小红书两类图床共用来源标头。/fonts/catalog/ 只读本次预览，校验会话令牌。提供 /fonts/system/ 本机白名单字体直出、/vault-asset（含视频 MIME、HEAD 与 HTTP Range 206）、/img-proxy 防盗链图片代理（微博/X/公众号）与 /yt-embed（双栈 127.0.0.1+[::1] 绑定、strict-origin-when-cross-origin Referrer-Policy、无边框 yt-shield 交互层与 YT.Player 双向控制桥）。exports BookAssetServer serving embedded offline book engine, fonts, covers, and HTTP Range-streamed book files on localhost/127.0.0.1
  * [POS]: Zero-CORS local loopback HTTP server powering WKWebView book canvas and native Bookshelf cover images
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,6 +21,11 @@ const INFOGRAPHIC_JS_GZ: &[u8] = include_bytes!("../assets/infographic.min.js.gz
 pub(crate) const SIP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/sip-logo.png");
 
 const MAC_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
+
+pub(crate) fn next_accept_backoff_ms(consecutive_errors: u32) -> u64 {
+    let shift = consecutive_errors.saturating_sub(1).min(4);
+    (100u64 << shift).min(1000)
+}
 
 pub struct BookAssetServer {
     pub port: u16,
@@ -52,17 +57,28 @@ impl BookAssetServer {
                 let roots = Arc::clone(&roots_clone);
                 let dir = data_dir.clone();
                 tokio::spawn(async move {
+                    let mut accept_err_streak = 0u32;
                     loop {
-                        let Ok((stream, _)) = l.accept().await else {
-                            continue;
-                        };
-                        let db = Arc::clone(&db);
-                        let tok = tok.clone();
-                        let roots = Arc::clone(&roots);
-                        let dir = dir.clone();
-                        tokio::spawn(async move {
-                            let _ = handle_conn(stream, port, db, &tok, roots, dir).await;
-                        });
+                        match l.accept().await {
+                            Ok((stream, _)) => {
+                                accept_err_streak = 0;
+                                let db = Arc::clone(&db);
+                                let tok = tok.clone();
+                                let roots = Arc::clone(&roots);
+                                let dir = dir.clone();
+                                tokio::spawn(async move {
+                                    let _ = handle_conn(stream, port, db, &tok, roots, dir).await;
+                                });
+                            }
+                            Err(err) => {
+                                accept_err_streak = accept_err_streak.saturating_add(1);
+                                let delay = next_accept_backoff_ms(accept_err_streak);
+                                if accept_err_streak == 1 || accept_err_streak % 20 == 0 {
+                                    crate::watchdog::record_breadcrumb("net:accept_err", Some(&err.to_string()));
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                            }
+                        }
                     }
                 });
             };
@@ -384,21 +400,12 @@ fn is_valid_youtube_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn build_youtube_embed_html(
-    video_id: &str,
-    start_sec: u64,
-    autoplay: bool,
-    rate: f64,
-    init_muted: bool,
-) -> Option<String> {
+fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate: f64) -> Option<String> {
     if !is_valid_youtube_id(video_id) {
         return None;
     }
     let clamped_rate = if rate.is_finite() { rate.clamp(0.5, 2.0) } else { 1.0 };
     let auto_str = if autoplay { "1" } else { "0" };
-    let mute_num = if init_muted { "1" } else { "0" };
-    let init_vol = if init_muted { 0 } else { 100 };
-    let init_muted_js = if init_muted { "true" } else { "false" };
     Some(format!(
         r#"<!doctype html>
 <html lang="zh-CN">
@@ -433,10 +440,10 @@ fn build_youtube_embed_html(
   var readyTimer = null;
   var autoplayTimer = null;
   var desiredRate = RATE;
-  var desiredVol = {init_vol};
-  var desiredMuted = {init_muted_js};
+  var desiredVol = 100;
+  var desiredMuted = false;
   var seekGuardUntil = 0;
-  var seekTarget = 0;
+  var seekTargetSec = 0;
 
   function post(payload) {{
     try {{
@@ -450,7 +457,6 @@ fn build_youtube_embed_html(
     try {{
       if (player && typeof player.setOption === "function") {{
         player.setOption("captions", "track", {{}});
-        player.setOption("cc", "track", {{}});
       }}
       if (player && typeof player.unloadModule === "function") {{
         player.unloadModule("captions");
@@ -499,7 +505,6 @@ fn build_youtube_embed_html(
       modestbranding: "1",
       cc_load_policy: "0",
       iv_load_policy: "3",
-      mute: "{mute_num}",
       autoplay: AUTOPLAY ? "1" : "0",
       start: String(Math.max(0, Math.floor(START_SEC))),
       origin: origin,
@@ -510,7 +515,7 @@ fn build_youtube_embed_html(
 
     readyTimer = setTimeout(function() {{
       if (!ready && !disposed) post({{ type: "error", code: "timeout" }});
-    }}, 12000);
+    }}, 20000);
 
     player = new window.YT.Player(iframe, {{
       events: {{
@@ -540,16 +545,15 @@ fn build_youtube_embed_html(
               hideCaptions();
               var ct = player.getCurrentTime();
               var d = Number(player.getDuration()) || 0;
-              if (Date.now() < seekGuardUntil && Math.abs(ct - seekTarget) > 1.5) return;
               if (typeof ct === "number" && isFinite(ct) && (started || ct > 0)) {{
+                if (seekGuardUntil > Date.now() && Math.abs(ct - seekTargetSec) > 1.5) return;
                 post({{ type: "time", currentTime: ct, duration: d }});
               }}
             }} catch (_) {{}}
-          }}, 200);
+          }}, 250);
         }},
         onApiChange: function() {{
-          if (disposed) return;
-          hideCaptions();
+          if (!disposed) hideCaptions();
         }},
         onStateChange: function(e) {{
           if (disposed) return;
@@ -611,7 +615,12 @@ fn build_youtube_embed_html(
   }}
 
   window.__sipYtCmd = function(cmd) {{
-    if (!cmd || !player || !ready || disposed) return;
+    if (!cmd || disposed) return;
+    if (cmd.type === "destroy") {{
+      teardown();
+      return;
+    }}
+    if (!player || !ready) return;
     try {{
       switch (cmd.type) {{
         case "play": player.playVideo(); break;
@@ -619,7 +628,7 @@ fn build_youtube_embed_html(
         case "seek":
           var sec = Math.max(0, Number(cmd.seconds) || 0);
           START_SEC = sec;
-          seekTarget = sec;
+          seekTargetSec = sec;
           seekGuardUntil = Date.now() + 650;
           player.seekTo(sec, true);
           break;
@@ -651,6 +660,10 @@ fn build_youtube_embed_html(
     clearTimers();
     try {{ if (player && typeof player.destroy === "function") player.destroy(); }} catch (_) {{}}
     player = null;
+    try {{
+      var root = document.getElementById("yt-root");
+      if (root) root.innerHTML = "";
+    }} catch (_) {{}}
   }}
   window.addEventListener("pagehide", teardown);
   window.addEventListener("beforeunload", teardown);
@@ -986,8 +999,7 @@ async fn handle_conn(
             let rate = parse_query_param(query, "rate")
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(1.0);
-            let init_muted = parse_query_param(query, "muted").as_deref() == Some("1");
-            if let Some(html) = build_youtube_embed_html(&vid, start, autoplay, rate, init_muted) {
+            if let Some(html) = build_youtube_embed_html(&vid, start, autoplay, rate) {
                 return write_bytes_response(
                     &mut stream,
                     "200 OK",
@@ -1382,20 +1394,24 @@ async fn handle_conn(
         let referer = dyn_referer.as_str();
         let is_head = method.eq_ignore_ascii_case("HEAD");
         let origin = referer.trim_end_matches('/');
-        let mut req = if is_head {
-            http.head(&target_url)
+        let request = |url: &str| {
+            let mut req = if is_head { http.head(url) } else { http.get(url) }
+                .header("User-Agent", MAC_SAFARI_UA)
+                .header("Referer", referer)
+                .header("Origin", origin)
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+                .header("Accept", "*/*");
+            if let Some(ref r) = range_hdr {
+                req = req.header("Range", r.as_str());
+            }
+            req
+        };
+        let response = if let Some(entry) = crate::bilibili::playback::lookup(&target_url) {
+            entry.send(request).await
         } else {
-            http.get(&target_url)
-        }
-        .header("User-Agent", MAC_SAFARI_UA)
-        .header("Referer", referer)
-        .header("Origin", origin)
-        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-        .header("Accept", "*/*");
-        if let Some(ref r) = range_hdr {
-            req = req.header("Range", r.as_str());
-        }
-        match req.send().await {
+            request(&target_url).send().await
+        };
+        match response {
             Ok(mut resp) if resp.status().is_success() || resp.status().as_u16() == 206 => {
                 let code = resp.status().as_u16();
                 let status_line = if code == 206 { "206 Partial Content" } else { "200 OK" };
@@ -1528,6 +1544,109 @@ async fn handle_conn(
         }
     }
 
+    if path_only == "/plugin-asset" {
+        let tok = parse_query_param(query, "token").unwrap_or_default();
+        if tok != expected_token {
+            return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "", allowed_origin).await;
+        }
+        let ticket_id = parse_query_param(query, "ticket").unwrap_or_default();
+        if ticket_id.is_empty() {
+            return write_bytes_response(&mut stream, "400 Bad Request", "text/plain", b"Missing ticket", "", allowed_origin).await;
+        }
+        let Some(ticket) = crate::plugins::comic::resolve_plugin_asset_ticket(&ticket_id) else {
+            return write_bytes_response(&mut stream, "404 Not Found", "text/plain", b"Ticket expired or not found", "", allowed_origin).await;
+        };
+        if let Some(cached) = crate::plugins::comic::read_comic_cache(&data_dir, &ticket.url) {
+            let mime = crate::plugins::comic::detect_image_mime(&ticket.url, &cached);
+            return write_bytes_response(
+                &mut stream,
+                "200 OK",
+                mime,
+                &cached,
+                "Cache-Control: private, max-age=3600\r\n",
+                allowed_origin,
+            )
+            .await;
+        }
+        let http = crate::http_client::client();
+        let mut req = http.get(&ticket.url);
+        for (k, v) in &ticket.headers {
+            if let (Ok(hk), Ok(hv)) = (
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                reqwest::header::HeaderValue::from_str(v),
+            ) {
+                req = req.header(hk, hv);
+            }
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let upstream_mime = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|s| s.to_ascii_lowercase().starts_with("image/"))
+                    .map(String::from);
+                match crate::book_source::transport::read_limited(
+                    resp,
+                    crate::plugins::comic::MAX_COMIC_PAGE_BYTES,
+                )
+                .await
+                {
+                    Ok(bytes) => {
+                        crate::plugins::comic::write_comic_cache_atomic(&data_dir, &ticket.url, &bytes);
+                        let mime = upstream_mime
+                            .unwrap_or_else(|| crate::plugins::comic::detect_image_mime(&ticket.url, &bytes).to_string());
+                        return write_bytes_response(
+                            &mut stream,
+                            "200 OK",
+                            &mime,
+                            &bytes,
+                            "Cache-Control: private, max-age=3600\r\n",
+                            allowed_origin,
+                        )
+                        .await;
+                    }
+                    Err(_) => {
+                        return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Plugin asset too large or unreadable", "", allowed_origin).await;
+                    }
+                }
+            }
+            _ => {
+                return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Upstream plugin asset error", "", allowed_origin).await;
+            }
+        }
+    }
+
+    if let Some(rest) = path_only.strip_prefix("/cbz-page/") {
+        let tok = parse_query_param(query, "token").unwrap_or_default();
+        if tok != expected_token {
+            return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "", allowed_origin).await;
+        }
+        let mut parts = rest.splitn(2, '/');
+        let enc_id = parts.next().unwrap_or("");
+        let idx_str = parts.next().unwrap_or("");
+        let Ok(page_idx) = idx_str.parse::<usize>() else {
+            return write_bytes_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid page index", "", allowed_origin).await;
+        };
+        let book_id = urlencoding::decode(enc_id).unwrap_or_default();
+        match crate::plugins::comic::read_cbz_page_bytes_from_db(&book_db, &book_id, page_idx) {
+            Ok((bytes, mime)) => {
+                return write_bytes_response(
+                    &mut stream,
+                    "200 OK",
+                    mime,
+                    &bytes,
+                    "Cache-Control: private, max-age=86400\r\n",
+                    allowed_origin,
+                )
+                .await;
+            }
+            Err(_) => {
+                return write_bytes_response(&mut stream, "404 Not Found", "text/plain", b"CBZ page not found", "", allowed_origin).await;
+            }
+        }
+    }
+
     if let Some(enc_id) = path_only.strip_prefix("/archive/") {
         let tok = parse_query_param(query, "token").unwrap_or_default();
         if tok != expected_token {
@@ -1649,16 +1768,14 @@ mod tests {
 
     #[test]
     fn youtube_embed_html_validates_id_and_enforces_referrer_policy() {
-        assert!(build_youtube_embed_html("bad", 0, true, 1.0, false).is_none());
-        assert!(build_youtube_embed_html("dQw4w9WgXc;", 0, true, 1.0, false).is_none());
-        let html = build_youtube_embed_html("dQw4w9WgXcQ", 42, true, 1.5, true).expect("valid id");
+        assert!(build_youtube_embed_html("bad", 0, true, 1.0).is_none());
+        assert!(build_youtube_embed_html("dQw4w9WgXc;", 0, true, 1.0).is_none());
+        let html = build_youtube_embed_html("dQw4w9WgXcQ", 42, true, 1.5).expect("valid id");
         assert!(html.contains(r#"<meta name="referrer" content="strict-origin-when-cross-origin" />"#));
         assert!(html.contains(r#"iframe.referrerPolicy = "strict-origin-when-cross-origin";"#));
         assert!(html.contains("https://www.youtube-nocookie.com"));
         assert!(html.contains("window.__sipYtCmd"));
         assert!(html.contains(r#"controls: "0""#));
-        assert!(html.contains(r#"mute: "1""#));
-        assert!(html.contains("onApiChange"));
         assert!(html.contains(r#"id="yt-shield""#));
         assert!(html.contains("surface-click"));
         assert!(html.contains("START_SEC = 42"));
@@ -1918,5 +2035,16 @@ mod tests {
         assert!(evil.starts_with("HTTP/1.1 403 Forbidden\r\n"));
         assert!(rebind.starts_with("HTTP/1.1 403 Forbidden\r\n"));
         assert!(cross_site.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+    }
+
+    #[test]
+    fn accept_backoff_is_bounded_exponential() {
+        assert_eq!(next_accept_backoff_ms(0), 100);
+        assert_eq!(next_accept_backoff_ms(1), 100);
+        assert_eq!(next_accept_backoff_ms(2), 200);
+        assert_eq!(next_accept_backoff_ms(3), 400);
+        assert_eq!(next_accept_backoff_ms(4), 800);
+        assert_eq!(next_accept_backoff_ms(5), 1000);
+        assert_eq!(next_accept_backoff_ms(100), 1000);
     }
 }

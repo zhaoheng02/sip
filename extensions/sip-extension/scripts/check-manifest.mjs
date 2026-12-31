@@ -1,11 +1,11 @@
 /**
  * [INPUT]: package.json 版本与 WXT 生成的 manifest.json。
- * [OUTPUT]: 校验浏览器版本、命令、图标像素和入口文件。发现缺件时终止构建。
+ * [OUTPUT]: 仅 Chrome 包含商店主页和固定指南。校验 Safari 脚本编码、浏览器版本、命令、图标像素、设置与伴读入口。发现缺件时终止构建。
  * [POS]: 网页扩展和 Safari 原生封装共用的产物检查。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import assert from "node:assert/strict";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const [browser, bundleDir] = process.argv.slice(2);
@@ -33,18 +33,39 @@ for (const size of [16, 20, 24, 28, 32, 40, 48, 64, 128]) {
   assert.equal(bytes.readUInt32BE(20), size, `${file} 高度不符`);
 }
 
+assert.equal(manifest.options_ui?.page, "options.html", "缺少扩展设置页");
 const files = [
+  manifest.options_ui.page,
   ...Object.values(manifest.icons),
   ...manifest.content_scripts.flatMap((entry) => entry.js),
 ];
 if (browser === "chrome") {
-  files.push(manifest.action.default_popup, manifest.background.service_worker, manifest.side_panel.default_path);
+  assert.equal(manifest.homepage_url, "https://chromewebstore.google.com/detail/cfaabjcpibgdbmpnceiffbaicpkdgljk",
+    "工具栏右键菜单标题应打开 Sip 的 Chrome 商店详情页");
+  files.push(
+    manifest.action.default_popup,
+    manifest.background.service_worker,
+    manifest.side_panel.default_path,
+    "mic-permission.html",
+    "offscreen.html",
+  );
+  files.push("welcome.html");
   files.push(...manifest.web_accessible_resources.flatMap((entry) => entry.resources));
 } else {
+  assert.ok(!existsSync(join(root, "welcome.html")), "Safari 不应包含 Chrome 固定指南");
   assert.ok(!manifest.side_panel && !manifest.permissions.includes("sidePanel"));
-  files.push(manifest.browser_action.default_popup, ...manifest.background.scripts, ...manifest.web_accessible_resources);
+  const scripts = [...manifest.background.scripts, ...manifest.content_scripts.flatMap(entry => entry.js ?? [])];
+  for (const file of scripts) {
+    assert.equal(readFileSync(join(root, file)).subarray(0, 3).toString("hex"), "efbbbf", file + " 缺少 UTF-8 BOM");
+  }
+  files.push("sidepanel.html", manifest.browser_action.default_popup, ...manifest.background.scripts, ...manifest.web_accessible_resources);
 }
 assert.ok(files.includes("yt-hook.js"));
+assert.ok(files.includes("x-hook.js"), "缺少 X 浏览量钩子");
+assert.ok(
+  manifest.content_scripts.some((entry) => entry.js?.some((file) => file.includes("x-tools")) && entry.matches.includes("*://x.com/*")),
+  "缺少 X 增强内容脚本",
+);
 for (const file of new Set(files)) {
   assert.ok(statSync(join(root, file)).isFile(), file);
 }

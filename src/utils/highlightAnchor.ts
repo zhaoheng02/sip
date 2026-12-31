@@ -538,12 +538,26 @@ export function createDocumentMatcher(normalizedText:string, contentVersion:stri
       }
     }
 
+    // Level 2a: Fast C-speed direct exact search before paying for full-document regex typography folding
+    const directHits = findAllOccurrences(normalizedText, exact);
+    if (directHits.length > 0) {
+      const start = pickBestOccurrence(
+        normalizedText,
+        directHits,
+        exact.length,
+        anchor.quote?.prefix || "",
+        anchor.quote?.suffix || "",
+        hintStart
+      );
+      return { start, end: start + exact.length, method: "quote" };
+    }
+
     const foldedText = folded ??= foldTypography(normalizedText);
     const foldedExact = foldTypography(exact);
     const foldedPrefix = foldTypography(anchor.quote?.prefix || "");
     const foldedSuffix = foldTypography(anchor.quote?.suffix || "");
 
-    // Level 2: Exact typography-folded quote search with context disambiguation
+    // Level 2b: Typography-folded quote search with context disambiguation
     const quoteHits = findAllOccurrences(foldedText, foldedExact);
     if (quoteHits.length > 0) {
       const start = pickBestOccurrence(

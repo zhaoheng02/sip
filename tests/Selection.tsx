@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 首位导入 selectionStorageHook 控制划线记忆色持久化读回与写入失败；静态引入 firstTouch 和 briefingVideo 供原生测试解包。选文工具栏、真实 MediaTranscriptBody 和三类合成选文。内存替换翻译与可控延迟写入。
- * [OUTPUT]: 原生浮条、右键划线入口、真实字幕行内/浮层选文、翻译弹窗和可核对的入库/锁定状态。
+ * [OUTPUT]: 带想法的本地摘录、原生浮条、右键划线入口、真实字幕行内/浮层选文、翻译弹窗和可核对的入库/锁定状态。
  * [POS]: 隔离用户收藏，供 Selection.test.tsx 验证。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -88,7 +88,9 @@ sipApi.addVocabWord=async item=>({words:[item]} as unknown as VocabBookResponse)
 sipApi.getBookDetail=async id=>({book:{id,lastCfi:"old",lastPage:1},appearance:{},prompts:[]} as unknown as BookDetailPayload);
 sipApi.getEpisodeDetail=async id=>({episode:{id,title:"沿河",progress:80},study:{offset:3}} as unknown as EpisodeDetail);
 const selected=signal<Passage|null>(null);
+const lastSpeechAction=signal("none");
 const latest=()=>highlights()[0];
+const narrowNotes=signal(false);
 const word=()=>vocabBook()?.words[0];
 mount(()=><Window id="main" title="选文" defaultSize={{width:900,height:650}}>
   <View class="flex-1 items-center justify-start pt-4 gap-3 bg-[#FAF9F6]">
@@ -116,6 +118,14 @@ mount(()=><Window id="main" title="选文" defaultSize={{width:900,height:650}}>
         bilingualMatchedId.set("none");
         bilingualBlurOpen.set(true);
       }}><Text>双语模糊</Text></View>
+      <View testID="seed-narrow-notes" onPress={()=>{
+        narrowNotes.set(true);
+        highlights.set([{
+          id:"hl-note",sourceKind:"book",sourceId:"book-1",sourceTitle:"本地书",sourceAuthor:"作者",
+          sourceUrl:"",quoteOrig:"这段摘录会随想法一起删除",quoteZh:"",note:"[color:sky] 核对这条想法",timeLabel:"",createdAt:1999,color:"sky",
+        }]);
+        activeChannel.set({mode:"highlights",label:"金句"});
+      }}><Text>窄栏笔记</Text></View>
       <View testID="seed-weread-kv" onPress={()=>{
         highlights.set([
           {
@@ -210,7 +220,7 @@ mount(()=><Window id="main" title="选文" defaultSize={{width:900,height:650}}>
       activeChannel.set({mode:"highlights",label:"金句"});
     }}><Text>金句</Text></View>
     <If when={activeChannel().mode==="highlights"}>
-      <View style={{width:840,height:380}}><HighlightsView/></View>
+      <View style={{width:narrowNotes()?360:840,height:380}}><HighlightsView/></View>
     </If>
     <If when={activeBookDetail()}>{d=><Text>{d().book.lastCfi+"@"+d().book.lastPage}</Text>}</If>
     <If when={activeEpisodeDetail()}>{d=><Text>{d().episode.id+"@"+d().episode.progress}</Text>}</If>
@@ -222,9 +232,13 @@ mount(()=><Window id="main" title="选文" defaultSize={{width:900,height:650}}>
     </If>
     <If when={selected()}>{p=>
       <Overlay anchor={{origin:{x:420,y:420},size:{width:60,height:24}}} placement="top" offset={8}>
-        <SelectionBar prefix="sample" passage={p} canLookup ask={()=>{}} hold={v=>held.set(v)} close={()=>selected.set(null)}/>
+        <SelectionBar prefix="sample" passage={p} canLookup ask={()=>{}}
+          read={()=>{lastSpeechAction.set("read");selected.set(null);}}
+          readFromHere={()=>{lastSpeechAction.set("readFromHere");selected.set(null);}}
+          hold={v=>held.set(v)} close={()=>selected.set(null)}/>
       </Overlay>}
     </If>
+    <Text>{()=>"speech:"+lastSpeechAction()}</Text>
     <SelectionTranslation/>
   </View>
 </Window>);

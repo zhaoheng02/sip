@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 定义单集时间和章节。 (pure domain types matching ext/sip-native JSON serialization)
- * [OUTPUT]: 约定书库插件、传书、PDF 批注与术语类型。主动短聊引用可附原句和字幕起点。学习回顾和主动提醒开关独立。单篇导读、两段对读与练习追问分开传递。出处卡可携带已核对的前文和后文。练习材料含出处、题面、作答和已有译文。推荐保留原因编号和原始主题。主动建议和限时推荐带可定位的原句。区分网页剪藏与本地笔记。audioSubtitles 独立于视频字幕。PdfFonts 锁定导出时的中英文字体。简报 missingTranslations 计入未翻译的标题和导读。 VideoDownloadFeatures 描述片源与已校时的字幕样本。TaskStatus.download 保存实测字节和已绘字幕句数。MediaEpisode.isFavorite 标记列表中的收藏状态。MediaEpisode.matchedTitle 表示命中的译名。频道别名显示在 showTitle。日报 creativeHint 仅用于本次新建。reuseAction.creativeHint 仅用于重绘。previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SidebarSortMode/sidebarExpandedFolders、SocialVideoMeta/SocialLinkCard/HnMeta/HnDiscussionBundle/BilingualDisplayMode/BilingualOrder/BilingualStyle/autoBilingual、PersonalFeed 入库时间与内容活跃度字段（createdAt/articleCount/latestPublishedTs）、本地文件夹预览、多目录导入、单书同步策略、海报预览（含离线回退 `PosterResult.fallbackFont`）与偏好、漫步来源标记。exports TypeScript interfaces for RSS, HN, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
+ * [OUTPUT]: 插件清单与市场共用内置图标名。本机朗读报告模型大小与安装状态。区分 NeuTTS 本机安装、运行库支持和预设就绪。 模型预设附带官方地址。朗读预设标识密钥来源与复用状态。声明字幕、剪藏和模型配置的可选同步范围。OPDS 结果携带已核验的本机书号。同步范围可单独选择快捷提示词。 声明会话摘要、搜索命中、记忆来源和版本。声明小歪线索、全文阅读范围、协作回执与私密会话。声明阅读列表和书页授权范围。传递公版书原文语言。声明听读授权和待接续问答。声明会话摘要、搜索命中、记忆来源和版本。会话索引分开当前编号和历史标题。约定书库插件、传书、PDF 批注与术语类型。主动短聊引用可附原句和字幕起点。学习回顾和主动提醒开关独立。单篇导读、两段对读与练习追问分开传递。出处卡可携带已核对的前文和后文。练习材料含出处、题面、作答和已有译文。推荐保留原因编号和原始主题。主动建议和限时推荐带可定位的原句。区分网页剪藏与本地笔记。audioSubtitles 独立于视频字幕。PdfFonts 锁定导出时的中英文字体。简报 missingTranslations 计入未翻译的标题和导读。 VideoDownloadFeatures 描述片源与已校时的字幕样本。TaskStatus.download 保存实测字节和已绘字幕句数。MediaEpisode.isFavorite 标记列表中的收藏状态。MediaEpisode.matchedTitle 表示命中的译名。频道别名显示在 showTitle。日报 creativeHint 仅用于本次新建。reuseAction.creativeHint 仅用于重绘。previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SidebarSortMode/sidebarExpandedFolders、SocialVideoMeta/SocialLinkCard/HnMeta/HnDiscussionBundle/BilingualDisplayMode/BilingualOrder/BilingualStyle/autoBilingual、PersonalFeed 入库时间与内容活跃度字段（createdAt/articleCount/latestPublishedTs）、本地文件夹预览、多目录导入、单书同步策略、海报预览（含离线回退 `PosterResult.fallbackFont`）与偏好、漫步来源标记。exports TypeScript interfaces for RSS, HN, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
  * [POS]: Shared type contract between src/api/client.ts, src/store/appStore.ts, and all UI components
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,6 +9,7 @@ export type BilingualDisplayMode = "bilingual" | "zh" | "orig";
 export type BilingualOrder = "orig-first" | "zh-first";
 export type BilingualStyle = "subtle" | "tint" | "paper" | "blur";
 export type BilingualTranslateStyle = "standard" | "precision";
+export type TranslationTargetLang = "auto" | "zh-CN" | "zh-TW";
 export type EnglishLevel =
   | "off"
   | "vocab_only"
@@ -69,7 +70,7 @@ export interface WordMemoryTipsResult {
   engineLabel?: string;
   cached?: boolean;
 }
-export type SipThemeId = "frost-amber" | "pure-ink" | "cloud-indigo" | "bone-seal" | "celadon-rain";
+export type SipThemeId = "frost-amber" | "pure-ink" | "cloud-indigo" | "bone-seal";
 export type SipColorMode = "system" | "light" | "dark";
 export type SipUiLanguage = "system" | "zh-CN" | "en" | "zh-TW" | "ja";
 export type SidebarSortMode = "manual" | "unread" | "name" | "recent";
@@ -657,6 +658,7 @@ export interface ChatTurn {
 }
 
 export interface EpisodeDetail {
+  pendingLesson?: {question:string; answer:string; stamp:number; digest:string} | null;
   study?:import("./store/study").Timing;
   previousTranscript?: string | null;
   episode: MediaEpisode;
@@ -664,7 +666,6 @@ export interface EpisodeDetail {
   transcript?: Transcript | null;
   zh?: (string | null)[] | null;
   zhEngine?: string | null;
-  zhLang?: string | null;
   guide?: string | null;
   deepArticle?: string | null;
   chat: ChatTurn[];
@@ -690,6 +691,7 @@ export interface HighlightItem {
   anchorJson?: string;
   positionOrder?: number;
   externalId?: string;
+  rangeUpdatedAt?: number;
 }
 
 export interface ObsidianSource {
@@ -838,6 +840,60 @@ export interface McpStatusPayload {
   };
 }
 
+export type ExternalMcpTransport = "http" | "sse";
+
+export type ExternalMcpOAuthState = "available" | "connected" | "needs_relogin";
+
+export interface ExternalMcpIssue {
+  category: "oauth" | "unauthorized" | "server" | "network" | string;
+  httpStatus?: number;
+  message: string;
+}
+
+export interface ExternalMcpToolSummary {
+  name: string;
+  description: string;
+}
+
+export interface ExternalMcpServerView {
+  id: string;
+  name: string;
+  transport: ExternalMcpTransport;
+  url: string;
+  enabled: boolean;
+  hasToken: boolean;
+  headerNames: string[];
+  oauthClientId?: string;
+  oauthState?: ExternalMcpOAuthState;
+  toolsCount: number;
+  tools: ExternalMcpToolSummary[];
+  connected: boolean;
+  issue?: ExternalMcpIssue;
+  updatedAt: number;
+}
+
+export interface ExternalMcpSavePayload {
+  id?: string;
+  name: string;
+  transport: ExternalMcpTransport;
+  url: string;
+  enabled?: boolean;
+  token?: string;
+  clearToken?: boolean;
+  headers?: Record<string, string>;
+  clearHeaders?: boolean;
+  oauthClientId?: string;
+}
+
+export interface ExternalMcpTestResult {
+  ok: boolean;
+  toolsCount: number;
+  tools: ExternalMcpToolSummary[];
+  oauthAvailable: boolean;
+  issue?: ExternalMcpIssue;
+  servers: ExternalMcpServerView[];
+}
+
 export interface DiagnosticCheck {
   id: string;
   label: string;
@@ -880,6 +936,32 @@ export interface DiagnosticsReport {
   markdown: string;
   rearviewStats?: RearviewStats;
   rearviewRecent?: RearviewEntry[];
+}
+
+export interface WatchdogStallEntry {
+  fileName: string;
+  timestamp: string;
+  kind: string;
+  summary: string;
+  hasSample: boolean;
+}
+
+export interface WatchdogStatusPayload {
+  openFds: number;
+  inflightRpcs: Array<{ id: number; route: string; elapsedMs: number }>;
+  lastCpuPct: number;
+  lastRssMb: number;
+  stalls: WatchdogStallEntry[];
+}
+
+export interface DiagnosticBundlePayload {
+  ok: boolean;
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  stallCount: number;
+  crashReportCount: number;
+  summaryText: string;
 }
 
 export interface PosterDraft {
@@ -1183,6 +1265,7 @@ export interface SipSettings {
   maxWidth: number;
   showImages: boolean;
   showDiscover?: boolean;
+  showHistory?: boolean;
   showForYou?: boolean;
   showAssistant?: boolean;
   showWalk?: boolean;
@@ -1227,6 +1310,8 @@ export interface SipSettings {
   bilingualOrder?: BilingualOrder;
   bilingualStyle?: BilingualStyle;
   bilingualTranslateStyle?: BilingualTranslateStyle;
+  translationTargetLang?: TranslationTargetLang;
+  resolvedUiLanguage?: string;
   englishLevel?: EnglishLevel;
   posterAutoSave?: boolean;
   posterShowLogo?: boolean;
@@ -1267,6 +1352,7 @@ export interface SipSettings {
   globalShortcutsEnabled?: boolean;
   globalShortcuts?: Partial<Record<GlobalShortcutActionId, GlobalShortcutBinding>>;
   readingFocusShortcut?: string | null;
+  appShortcuts?: Partial<Record<string, string>>;
 }
 
 export type GlobalShortcutActionId =
@@ -1282,6 +1368,7 @@ export interface GlobalShortcutBinding {
 }
 
 export interface ProviderPreset {
+  officialBaseUrl?: string;
   id: string;
   name: string;
   group: string;
@@ -1325,6 +1412,9 @@ export interface LocalAsrModel {
 }
 
 export interface TtsPreset {
+  keySource?: "tts" | "asr" | "model" | null;
+  hasDedicatedKey?: boolean;
+  hasSharedKey?: boolean;
   id: string;
   name: string;
   group: "local" | "cloud";
@@ -1417,6 +1507,58 @@ export interface NetworkCheckItem {
   detail: string;
 }
 
+export interface YtdlpToolStatus {
+  installed: boolean;
+  managed: boolean;
+  path?: string | null;
+  version?: string | null;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  staleDays?: number | null;
+  mirrorUrl: string;
+  lastCheckedAtMs?: number | null;
+  lastUpdatedAtMs?: number | null;
+  lastResult: string;
+  lastError?: string | null;
+  consecutiveFailures: number;
+  source?: string | null;
+  updating: boolean;
+}
+
+export interface JsRuntimeStatus {
+  ready: boolean;
+  kind?: string | null;
+  managed: boolean;
+  path?: string | null;
+  version?: string | null;
+  pinnedVersion: string;
+}
+
+export interface PotProviderStatus {
+  ready: boolean;
+  path?: string | null;
+  version?: string | null;
+  pinnedVersion: string;
+}
+
+export interface MediaToolchainStatus {
+  ytdlp: YtdlpToolStatus;
+  jsRuntime: JsRuntimeStatus;
+  potProvider: PotProviderStatus;
+  autoUpdate: boolean;
+}
+
+export interface MediaToolchainUpdateResult {
+  action: "updated" | "installed" | "up_to_date" | "skipped" | "error";
+  changed: boolean;
+  previousVersion?: string | null;
+  currentVersion?: string | null;
+  source?: string | null;
+  companionUpdated: boolean;
+  message: string;
+  status: MediaToolchainStatus;
+}
+
 export interface UnifiedSettings {
   sip: SipSettings;
   subcast: Record<string, unknown>;
@@ -1425,7 +1567,9 @@ export interface UnifiedSettings {
   ttsPresets: TtsPreset[];
   localModels: LocalAsrModel[];
   useCohere?: boolean;
-  localTts?: Record<string, unknown>;
+  neuttsSupported?: boolean;
+  neuttsInstalled?: boolean;
+  localTts?: { supported: boolean; runtime: boolean; models: { id: string; bytes: number; installed: boolean }[] };
   crispasrInstalled?: boolean;
   hasImageCustomKey?: boolean;
   dataDir?: string;
@@ -1442,6 +1586,7 @@ export type SettingsPrimarySectionId =
   | "ai"
   | "voice"
   | "integrations"
+  | "plugins"
   | "general"
   | "shortcuts"
   | "about";
@@ -1624,6 +1769,9 @@ export interface DetectedCloudFolder {
 }
 
 export interface AppSyncScopes {
+  pagePoints?: boolean;
+  podcastContinuity?: boolean;
+  podcastLessons?: boolean;
   books: boolean;
   subscriptions: boolean;
   mediaShows: boolean;
@@ -1632,9 +1780,15 @@ export interface AppSyncScopes {
   vocab: boolean;
   memory: boolean;
   settings: boolean;
+  quickPrompts?: boolean;
+  transcripts?: boolean;
+  clips?: boolean;
+  aiConfig?: boolean;
+  apiKeys?: boolean;
 }
 
 export interface AppSyncReport {
+  podcastChangedLocal?: boolean;
   subscriptionsSynced: number;
   mediaShowsSynced: number;
   readingStateSynced: number;
@@ -1642,6 +1796,10 @@ export interface AppSyncReport {
   vocabSynced: number;
   memorySynced: boolean;
   settingsSynced?: boolean;
+  transcriptsSynced?: number;
+  clipsSynced?: number;
+  aiConfigSynced?: boolean;
+  v2DevicesSeen?: number;
   subscriptionsChangedLocal: boolean;
   mediaShowsChangedLocal: boolean;
   readingStateChangedLocal: boolean;
@@ -1676,6 +1834,7 @@ export interface WebDavConfig {
 }
 
 export interface WebDavStatus {
+  pendingPodcasts?:number;
   configured: boolean;
   hasPassword: boolean;
   syncing: boolean;
@@ -1846,6 +2005,7 @@ export interface BookAppearance {
   textAlign: "left" | "justify" | "center" | "right";
   columns: "1" | "2";
   readMode: "paginated" | "scroll";
+  bookReadModes?: Record<string, "paginated" | "scroll">;
   compactEpubSpacers: boolean;
   eink: boolean;
   showImages: boolean;
@@ -1859,6 +2019,9 @@ export interface BookAppearance {
   watchFolders?: string[];
   watchAutoScrape?: boolean;
   showReadingTimer?: boolean;
+  clickTurnPage?: boolean;
+  wheelTurnPage?: boolean;
+  pageWidth?: "narrow" | "standard" | "wide";
   ttsSpotlight?: boolean;
   highlightStyle?: "marker" | "underline" | "wavy";
 }
@@ -1938,6 +2101,34 @@ export interface BookLookupResponse {
   sentence?: string;
 }
 
+export type WeReadCatalogCategory =
+  | "all"
+  | "rising"
+  | "newbook"
+  | "newrating_publish"
+  | "newrating_potential_publish"
+  | "hot_search";
+
+export interface WeReadCatalogBook {
+  id: string;
+  title: string;
+  author: string;
+  cover: string;
+  intro: string;
+  category: string;
+  rating: number;
+  readingCount: number;
+  publisher: string;
+  rank: number;
+}
+
+export interface WeReadCatalogPage {
+  items: WeReadCatalogBook[];
+  hasMore: boolean;
+  nextOffset: number;
+  total: number;
+}
+
 export interface HackerBookEntry {
   id: string;
   t: string;
@@ -1958,6 +2149,7 @@ export interface HackerBookEntry {
 }
 
 export interface GutenbergResult {
+  language?: string;
   id: string;
   title: string;
   author: string;
@@ -2144,6 +2336,7 @@ export interface OpdsCatalog {
 }
 
 export interface ExternalBookCandidate {
+  localBookId?: string;
   id: string;
   title: string;
   authors: string[];
@@ -2556,13 +2749,61 @@ export interface StatsOverviewPayload {
 
 export type StreamModality = "all" | "article" | "social" | "media";
 
+export type MediaSortOrder = "desc" | "asc";
+
+export interface EpisodeMonthCount {
+  month: string;
+  count: number;
+}
+
 export type ClipsMixedItem =
   | { kind: "article"; key: string; sortTs: number; article: RssArticle }
   | { kind: "episode"; key: string; sortTs: number; episode: MediaEpisode };
 
+export type VisitHistoryKind = "article" | "podcast" | "video" | "book";
+
+export interface VisitHistoryCounts {
+  all: number;
+  article: number;
+  podcast: number;
+  video: number;
+  book: number;
+  unfinished: number;
+}
+
+export interface VisitHistoryItem {
+  itemKey: string;
+  kind: VisitHistoryKind;
+  itemId: string;
+  title: string;
+  sourceName: string;
+  sourceId: string;
+  coverUrl: string;
+  link: string;
+  origin: string;
+  visitedAt: number;
+  progress: number;
+  positionSec: number;
+  durationSec: number;
+  page: number;
+  totalPages: number;
+  chapter: string;
+  completed: boolean;
+  isBookmarked: boolean;
+  summary?: string;
+}
+
+export interface VisitHistoryListResponse {
+  items: VisitHistoryItem[];
+  total: number;
+  hasMore: boolean;
+  counts: VisitHistoryCounts;
+}
+
 export type ChannelSelection =
   | { mode: "all"; label: string }
   | { mode: "clips"; label: string }
+  | { mode: "history"; label: string }
   | { mode: "discover"; tab?: string; label: string }
   | { mode: "walk"; label: string }
   | { mode: "recommend"; label: string }
@@ -2579,7 +2820,400 @@ export type ChannelSelection =
   | { mode: "media"; fromWalk?: boolean; showId?: string; collection?: "link" | "local" | "imported"; label: string }
   | { mode: "highlights"; label: string }
   | { mode: "vocab"; wordId?: string; label: string }
+  | { mode: "plugins"; tab?: PluginMarketplaceTab; category?: string; label: string }
+  | { mode: "comics"; pluginId?: string; label: string }
+  | { mode: "comic-reader"; label: string }
+  | { mode: "plugin-catalog"; pluginId: string; path?: string; label: string }
   | { mode: "settings"; section?: SettingsSectionId; subTab?: string; label: string };
+
+// ── Desktop Community Plugin Marketplace (sip-plugin/v2.2) ───────────────────
+export type PluginMarketplaceTab = "browse" | "installed" | "build" | "registries";
+export type PluginRuntime = "recipe" | "js-sandbox" | "cli-json";
+export type PluginCapability =
+  | "exporter"
+  | "catalog"
+  | "feed"
+  | "importer"
+  | "sync"
+  | "comic"
+  | "translator"
+  | "assistant_tool"
+  | "hook";
+export type PluginFsScope = "none" | "user-picked-dir";
+export type PluginSettingFieldKind =
+  | "string"
+  | "url"
+  | "number"
+  | "textarea"
+  | "secret"
+  | "directory"
+  | "boolean"
+  | "select"
+  | "multi-select"
+  | "tags";
+
+export interface PluginPermissions {
+  domains: string[];
+  localNetwork: boolean;
+  fs: PluginFsScope;
+  secrets: string[];
+  dataScopes: string[];
+}
+
+export interface PluginSettingOption {
+  value: string;
+  label: string;
+}
+
+export interface PluginSettingFieldSpec {
+  key: string;
+  label: string;
+  description: string;
+  kind: PluginSettingFieldKind;
+  required?: boolean;
+  default?: unknown;
+  placeholder?: string;
+  options?: PluginSettingOption[];
+  dynamicOptionsAction?: string;
+}
+
+export type PluginCatalogLayout = "list" | "grid" | "bookshelf" | "gallery";
+export type PluginCatalogCoverAspect = "book" | "portrait" | "square" | "landscape" | "auto";
+export type PluginCatalogCardStyle = "side-cover" | "top-cover" | "compact";
+
+export interface PluginCatalogViewConfig {
+  layout?: PluginCatalogLayout | "auto" | "editorial" | "shelf";
+  defaultLayout?: PluginCatalogLayout | "auto" | "editorial" | "shelf";
+  coverAspect?: PluginCatalogCoverAspect;
+  coverFit?: "cover" | "contain";
+  cardStyle?: PluginCatalogCardStyle;
+  columns?: "auto" | 2 | 3 | 4;
+  searchPlaceholder?: string;
+  emptyTitle?: string;
+  emptyHint?: string;
+  primaryActionLabel?: string;
+  showUnimportedFilter?: boolean;
+  showLayoutSwitcher?: boolean;
+}
+
+export interface PluginManifestV2 {
+  icon?: string;
+  schemaVersion: number;
+  protocolVersion?: string;
+  minSipVersion?: string;
+  fundingUrl?: string;
+  hookEvents?: string[];
+  id: string;
+  name: string;
+  tagline: string;
+  description: string;
+  version: string;
+  author: string;
+  license: string;
+  homepage: string;
+  repository: string;
+  category: string;
+  runtime: PluginRuntime;
+  entry: string;
+  capabilities: PluginCapability[];
+  exportTargets: string[];
+  mobileCompatible: boolean;
+  tags: string[];
+  permissions: PluginPermissions;
+  settingsSchema: PluginSettingFieldSpec[];
+  catalog?: PluginCatalogViewConfig;
+}
+
+export interface PluginRegistryEntry {
+  icon?: string;
+  id: string;
+  protocolVersion?: string;
+  minSipVersion?: string;
+  fundingUrl?: string;
+  hookEvents?: string[];
+  name: string;
+  tagline: string;
+  description: string;
+  version: string;
+  author: string;
+  repository: string;
+  homepage: string;
+  license: string;
+  category: string;
+  runtime: PluginRuntime;
+  capabilities: PluginCapability[];
+  exportTargets: string[];
+  mobileCompatible: boolean;
+  permissions: PluginPermissions;
+  manifestUrl: string;
+  scriptUrl?: string | null;
+  sha256: string;
+  updatedAt: string;
+  tags: string[];
+  officialStarter?: boolean;
+  registryId: string;
+  registryName: string;
+  views: number;
+  installs: number;
+}
+
+export interface PluginRegistrySource {
+  id: string;
+  name: string;
+  url: string;
+  statsUrl?: string | null;
+  enabled: boolean;
+  builtin: boolean;
+  lastSyncedAt?: number | null;
+  lastError?: string | null;
+  pluginCount: number;
+}
+
+export interface InstalledPluginV2 {
+  manifest: PluginManifestV2;
+  enabled: boolean;
+  installedAt: number;
+  updatedAt: number;
+  sourceKind: string;
+  sourceRef: string;
+  sha256: string;
+  hasUpdate: boolean;
+  latestVersion?: string | null;
+  settings: Record<string, unknown>;
+  configuredSecrets: string[];
+  lastStatus?: string | null;
+}
+
+export interface PluginSafeModeState {
+  safeMode: boolean;
+  consentedAt?: number | null;
+}
+
+export interface PluginValidationReport {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  sha256: string;
+  manifest?: PluginManifestV2 | null;
+  scriptBytes: number;
+}
+
+export interface PluginExecutionResult {
+  ok: boolean;
+  data: Record<string, unknown>;
+  logs: string[];
+  elapsedMs: number;
+}
+
+export interface PluginCatalogBreadcrumb {
+  label: string;
+  path: string;
+}
+
+export interface PluginCatalogMetaField {
+  label: string;
+  value: string;
+}
+
+export interface PluginCatalogGalleryImage {
+  url: string;
+  caption?: string;
+}
+
+export interface PluginCatalogVariant {
+  id: string;
+  label: string;
+  format?: string;
+  size?: string;
+}
+
+export interface PluginCatalogItemAction {
+  id?: string;
+  label: string;
+  webUrl?: string;
+  copyText?: string;
+  actionId?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface PluginCatalogPageAction {
+  id: string;
+  label: string;
+  actionId: string;
+  payload?: Record<string, unknown>;
+  variant?: "secondary" | "ghost";
+}
+
+export interface PluginCatalogSection {
+  id: string;
+  title: string;
+  subtitle?: string;
+  viewAllPath?: string;
+  viewAllLabel?: string;
+  layout?: "row" | "bookshelf" | "grid" | "list";
+  items: PluginCatalogItem[];
+}
+
+export interface PluginCatalogTab {
+  id: string;
+  label: string;
+  path: string;
+  badge?: string;
+}
+
+export interface PluginCatalogFilterOption {
+  value: string;
+  label: string;
+}
+
+export interface PluginCatalogFilterSpec {
+  key: string;
+  label: string;
+  defaultValue?: string;
+  options: PluginCatalogFilterOption[];
+}
+
+export interface PluginCatalogSortOption {
+  value: string;
+  label: string;
+}
+
+export interface PluginCatalogHero {
+  title?: string;
+  subtitle?: string;
+  badge?: string;
+  coverUrl?: string;
+  stats?: Array<{ label: string; value: string }>;
+  action?: {
+    label: string;
+    path?: string;
+    webUrl?: string;
+    actionId?: string;
+    payload?: Record<string, unknown>;
+  };
+}
+
+export interface PluginCatalogNotice {
+  tone?: "info" | "warning" | "success";
+  text: string;
+  actionLabel?: string;
+  action?: "open-settings" | "refresh" | "open-url" | "catalog-action";
+  url?: string;
+  actionId?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface PluginCatalogActionResult {
+  ok?: boolean;
+  message?: string;
+  toast?: string;
+  refresh?: boolean;
+  navigatePath?: string;
+  searchQuery?: string;
+  openUrl?: string;
+  copyText?: string;
+  patchItem?: Partial<PluginCatalogItem> & { id?: string };
+  notice?: PluginCatalogNotice | null;
+  hero?: PluginCatalogHero | null;
+}
+
+export interface PluginCatalogItem {
+  id: string;
+  name: string;
+  title?: string;
+  isFolder: boolean;
+  path?: string;
+  size?: string;
+  format?: string;
+  supported?: boolean;
+  author?: string;
+  description?: string;
+  downloadUrl?: string;
+  coverUrl?: string;
+  gallery?: Array<string | PluginCatalogGalleryImage>;
+  rating?: string | number;
+  variants?: PluginCatalogVariant[];
+  actions?: PluginCatalogItemAction[];
+  actionLabel?: string;
+  detailNotice?: PluginCatalogNotice;
+  subtitle?: string;
+  summary?: string;
+  reason?: string;
+  language?: string;
+  badge?: string;
+  tags?: string[];
+  year?: number;
+  formats?: string[];
+  publishedAt?: string;
+  stats?: string;
+  webUrl?: string;
+  itemCount?: number;
+  meta?: PluginCatalogMetaField[];
+}
+
+export interface PluginCatalogListData {
+  path?: string;
+  title?: string;
+  subtitle?: string;
+  layout?: "auto" | "editorial" | "grid" | "shelf" | PluginCatalogLayout;
+  view?: PluginCatalogViewConfig;
+  searchPlaceholder?: string;
+  tabs?: PluginCatalogTab[];
+  sections?: PluginCatalogSection[];
+  pageActions?: PluginCatalogPageAction[];
+  filters?: PluginCatalogFilterSpec[];
+  sortOptions?: PluginCatalogSortOption[];
+  hero?: PluginCatalogHero;
+  notice?: PluginCatalogNotice;
+  breadcrumbs?: PluginCatalogBreadcrumb[];
+  items: PluginCatalogItem[];
+  hasMore?: boolean;
+  nextCursor?: string | null;
+}
+
+export interface PluginRunLogEntry {
+  ts?: number;
+  timestamp?: number;
+  pluginId: string;
+  action: string;
+  durationMs: number;
+  ok: boolean;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+}
+
+export interface PluginAssistantTool {
+  pluginId: string;
+  pluginName?: string;
+  name: string;
+  title?: string;
+  description?: string;
+  inputHint?: string;
+}
+
+export interface PluginTermLookupResult {
+  term?: string;
+  summary?: string;
+  phonetic?: string;
+  definitions?: string[];
+  examples?: string[];
+  message?: string;
+}
+
+export interface CbzManifestPage {
+  index: number;
+  name: string;
+  url: string;
+  width?: number;
+  height?: number;
+}
+
+export interface CbzManifestResponse {
+  bookId: string;
+  title?: string;
+  pageCount: number;
+  pages: CbzManifestPage[];
+}
 
 // ── Personal Learning Assistant (Personas, Layered Memory & Heartbeat) ───────
 export type AssistantReplyLength = "concise" | "balanced" | "detailed";
@@ -2607,14 +3241,32 @@ export interface AssistantPersonaOverride {
   customPrompt?: string;
   replyLength?: AssistantReplyLength | "";
   styleTraits?: AssistantStyleTraitId[];
+  providerId?: string;
+  model?: string;
+}
+
+export interface AssistantCustomPersona {
+  id: string;
+  name: string;
+  avatar: string;
+  templateId?: string;
+  tag: string;
+  customPrompt: string;
+  replyLength?: AssistantReplyLength;
+  styleTraits?: AssistantStyleTraitId[];
+  providerId?: string;
+  model?: string;
 }
 
 export interface AssistantConfig {
+  privateSessions?: string[];
   onboarded: boolean;
   activePersonaId: string;
   personas: Record<string, AssistantPersonaOverride>;
+  customPersonas?: AssistantCustomPersona[];
   heartbeatEnabled: boolean;
   learningHistoryEnabled?: boolean;
+  crossSessionEnabled?: boolean;
   quietHoursStart: number;
   quietHoursEnd: number;
   dailyProactiveCap: number;
@@ -2633,6 +3285,9 @@ export interface AssistantActivePersona {
   avatar: string;
   tag: string;
   greeting: string;
+  templateId?: string;
+  providerId?: string;
+  model?: string;
 }
 
 export interface AssistantPracticeMaterial {
@@ -2694,6 +3349,16 @@ export interface AssistantToolCall {
   summary: string;
 }
 
+export interface PendingToolAction {
+  id: string;
+  tool: string;
+  label: string;
+  summary: string;
+  args: Record<string, unknown>;
+  status: "pending" | "confirmed" | "cancelled" | "failed" | string;
+  resultSummary?: string | null;
+}
+
 export interface AssistantAskEffects {
   settingsPatch?: Partial<SipSettings> | null;
   refreshSubscriptions?: boolean;
@@ -2723,6 +3388,22 @@ export interface AssistantResourceRef {
   sourceStartSec?: number | null;
 }
 
+export interface AssistantMemorySource {
+  kind: "past" | "recent" | "summary" | "learning" | "profile" | "rules" | "memory" | "library" | "picks" | "study" | "quote";
+  sessionId?: string;
+  messageId?: string;
+  at?: number;
+  links?: [string,string][];
+  version?: string;
+}
+export interface AssistantSessionHit {
+  sessionId: string;
+  messageId: string;
+  at: number;
+  question: string;
+  reply: string;
+}
+
 export interface AssistantMessage {
   id: string;
   role: "user" | "assistant";
@@ -2736,6 +3417,8 @@ export interface AssistantMessage {
   picks?: AssistantPickCard[];
   refs?: AssistantResourceRef[];
   toolCalls?: AssistantToolCall[];
+  pendingActions?: PendingToolAction[];
+  memorySources?: AssistantMemorySource[];
   memoryDiff?: string | null;
   unread?: boolean;
 }
@@ -2777,10 +3460,33 @@ export interface AssistantNextStep {
   timestamp: number;
 }
 
+export interface XiaowaiItem {
+  id: string;
+  title: string;
+  reason: string;
+  quote: string;
+  articleId: string;
+  signals: string[];
+}
+export interface XiaowaiReport {
+  article?: { chars: number; parts: number };
+  answer: string;
+  workers: Array<{ personaId: string; name: string; answer: string }>;
+  sources?: string[];
+}
+
+export interface AssistantSessions {
+  returnSession?: string;
+  active: string;
+  others: { id: string; title: string; updated: number; summary?: string | null }[];
+}
+
 export interface AssistantStatePayload {
+  sessions?: AssistantSessions;
   config: AssistantConfig;
   activePersona: AssistantActivePersona;
   presets: AssistantPreset[];
+  templates?: AssistantPreset[];
   messages: AssistantMessage[];
   unreadCount: number;
   nextStep?: AssistantNextStep | null;
@@ -2792,9 +3498,55 @@ export interface AssistantDailyLog {
 }
 
 export interface AssistantMemoryFiles {
+  memoryVersion?: string;
   assistantMarkdown: string;
   userProfileMarkdown: string;
   memoryMarkdown: string;
   heartbeatMarkdown: string;
   dailyLogs: AssistantDailyLog[];
+}
+
+export type ReadingShelfEntry = { id:string; title:string; origin?:string; book?:boolean; line?:string; minutes?:number; fraction?:number };
+export type ReadingShelfData = {recent:ReadingShelfEntry[]; short:ReadingShelfEntry[]}
+
+export interface BackupCounts {
+  subscriptions: number;
+  highlights: number;
+  books: number;
+  vocab: number;
+}
+
+export interface BackupEntry {
+  id: string;
+  fileName: string;
+  createdAt: number;
+  appVersion: string;
+  reason: "daily" | "pre_upgrade" | "pre_sync" | "manual" | "pre_restore" | string;
+  detail: string;
+  sizeBytes: number;
+  counts: BackupCounts;
+}
+
+export interface BackupRestoreNotice {
+  ok: boolean;
+  restoredAt: number;
+  backupId: string;
+  backupCreatedAt: number;
+  backupReason: string;
+  backupDetail: string;
+  pausedCloudSync: boolean;
+  autoRecoveredFromCorruption: boolean;
+  message: string;
+}
+
+export interface BackupStatus {
+  backupDir: string;
+  count: number;
+  totalBytes: number;
+  maxBackups: number;
+  lastBackupAt: number | null;
+  backups: BackupEntry[];
+  pendingRestore: boolean;
+  anomalyWarning: string | null;
+  notice: BackupRestoreNotice | null;
 }

@@ -6,6 +6,7 @@
  */
 import { expect, test } from "nsh/test";
 import {
+  formatRecallSubmission,
   parseSipUiAnchors,
   parseSipUiBlock,
   projectMarkdownWithSipUi,
@@ -234,4 +235,91 @@ test("detectImageIntent 拒绝半截裸量词和矢量图请求，防止误弹�
   expect(detectImageIntent("画一个思维导图介绍恐龙")).toEqual({ mode: "none" });
   expect(detectImageIntent("画一个 Transformer 流程图")).toEqual({ mode: "none" });
   expect(detectImageIntent("解释这个概念并配一张思维导图")).toEqual({ mode: "none" });
+});
+
+test("sip-ui recall 支持 role 解析（含全角冒号与 JSON 兜底）并向后兼容无 role 卡片", () => {
+  const lors = [
+    "title: 预测显存变化",
+    "role：predict",
+    "mode: choice",
+    "---",
+    "q: 对话变长时，哪项开销会线性增长？",
+    "options: 模型权重 | KV Cache | 分词词表",
+    "answer: 1",
+    "hint: 想想每生成一个新 token 要保存什么",
+    "explain: KV Cache 会随上下文长度线性增长",
+  ].join("\n");
+  const card = parseSipUiBlock("recall", lors, false, 0);
+  expect(card.recallData?.role).toBe("predict");
+  expect(card.recallData?.mode).toBe("choice");
+  expect(card.recallData?.items.length).toBe(1);
+
+  const jsonCard = parseSipUiBlock(
+    "recall",
+    '{"role":"check","mode":"cloze","items":[{"q":"为什么需要缓存 K 和 V？","answer":"避免重复计算"}]}',
+    false,
+    1
+  );
+  expect(jsonCard.recallData?.role).toBe("check");
+  expect(jsonCard.recallData?.mode).toBe("cloze");
+
+  const plainCard = parseSipUiBlock(
+    "recall",
+    "title: 普通自测\nmode: choice\n---\nq: 1+1=?\noptions: 1 | 2\nanswer: 1",
+    false,
+    2
+  );
+  expect(plainCard.recallData?.role).toBeUndefined();
+
+  // Unknown role safely ignored
+  const badRole = parseSipUiBlock(
+    "recall",
+    "title: 测试\nrole: unknown\nmode: choice\n---\nq: test\noptions: A | B\nanswer: 0",
+    false,
+    3
+  );
+  expect(badRole.recallData?.role).toBeUndefined();
+});
+
+test("formatRecallSubmission 与 Markdown/TTS 投影正确携带理由、把握度并防剧透", () => {
+  const card = parseSipUiBlock(
+    "recall",
+    "title: 迁移小考\nrole: transfer\nmode: choice\n---\nq: 新场景选哪个方案？\noptions: 方案A | 方案B\nanswer: 1\nhint: 看瓶颈在哪里\nexplain: 瓶颈在重复计算",
+    false,
+    0
+  );
+  const item = card.recallData!.items[0]!;
+
+  const unsureMsg = formatRecallSubmission(
+    item,
+    { selectedIndex: 1, confidence: "unsure", reasoning: "感觉像是在省重复计算" },
+    "transfer"
+  );
+  expect(unsureMsg).toContain("[学透作答] 阶段：transfer");
+  expect(unsureMsg).toContain("选择：B. 方案B");
+  expect(unsureMsg).toContain("把握度：不太确定");
+  expect(unsureMsg).toContain("理由：感觉像是在省重复计算");
+
+  const dkMsg = formatRecallSubmission(
+    item,
+    { dontKnow: true, confidence: "dont_know", reasoning: "没想通前缀复用" },
+    "probe"
+  );
+  expect(dkMsg).toContain("[学透作答] 阶段：probe");
+  expect(dkMsg).toContain("回答：不知道");
+  expect(dkMsg).toContain("把握度：不知道");
+  expect(dkMsg).toContain("理由：没想通前缀复用");
+
+  const md = sipUiToMarkdown(card, {
+    recall: {
+      [item.id]: { selectedIndex: 0, confidence: "sure", reasoning: "我猜是A", revealed: false },
+    },
+  });
+  expect(md).toContain("把握度：很确定");
+  expect(md).toContain("理由：我猜是A");
+  expect(md).not.toContain("瓶颈在重复计算");
+
+  const speech = sipUiToSpeechText(card, { recall: { [item.id]: { revealed: false } } });
+  expect(speech).toContain("新场景选哪个方案");
+  expect(speech).not.toContain("瓶颈在重复计算");
 });

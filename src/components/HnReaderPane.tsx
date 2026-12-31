@@ -325,7 +325,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
     let offset = 0;
     const pollStream = async () => {
       while (!stopped) {
-        await new Promise((r) => setTimeout(r, 250));
+        await new Promise((r) => setTimeout(r, accumulated.length === 0 ? 25 : 45));
         if (stopped) break;
         try {
           const res = await sipApi.readAiStream(streamKey, offset);
@@ -1112,6 +1112,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                   <BilingualArticleBody
                     rawHtml={props.rawOriginalHtml}
                     baseUrl={() => props.article().link}
+                    showImages={() => sipSettings().showImages}
                     translations={props.bilingualMap}
                     mode={props.bilingualMode}
                     order={() => sipSettings().bilingualOrder ?? "orig-first"}
@@ -2012,6 +2013,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                         return prepareDocumentImages(commentDoc(), {
                           baseUrl: c().url || commentsUrl(),
                           colors: { paper: colors.card, ink: colors.ink },
+                          showImages: sipSettings().showImages,
                         });
                       });
                       return (

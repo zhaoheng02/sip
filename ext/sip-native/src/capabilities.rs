@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on state::SipState, mcp_handlers, diagnostics::SipErrorCode, serde_json
- * [OUTPUT]: exports CapabilityAccess, CapabilitySpec, all_capabilities, mcp_tools_schema, capabilities_catalog_json, execute_capability
+ * [OUTPUT]: 书目检索可选 public 或 fireside。exports CapabilityAccess, CapabilitySpec, all_capabilities, mcp_tools_schema, capabilities_catalog_json, execute_capability
  * [POS]: Single capability registry shared by sip-mcp (45 tools: 22 Read + 23 Write), router diagnostics/catalog, and frontend self-test with full MCP annotations and outputSchema
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -165,7 +165,7 @@ fn schema_discover_web() -> Value {
                 "type": "string",
                 "description": "Optional subreddit filter for Reddit (e.g. 'LocalLLaMA' or 'rust')"
             },
-            "book_source": { "type": "string", "enum": ["hackerbooks", "gutenberg", "qiaomu", "calibre"], "default": "hackerbooks" },
+            "book_source": { "type": "string", "enum": ["hackerbooks", "public", "gutenberg", "fireside", "qiaomu", "calibre"], "default": "hackerbooks" },
             "limit": { "type": "integer", "default": 12 }
         }
     })
@@ -350,6 +350,20 @@ fn schema_get_daily_briefing() -> Value {
             "date": { "type": "string", "description": "Optional YYYY-MM-DD" },
             "force": { "type": "boolean", "default": false },
             "use_ai": { "type": "boolean", "default": false }
+        }
+    })
+}
+
+fn schema_recommend_books() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "topic": { "type": "string", "description": "Book title, author, or topic keyword (optional)" },
+            "scope": { "type": "string", "enum": ["all", "local", "public"], "default": "all", "description": "all = local shelf + public domain, local = local shelf only, public = public domain catalog only" },
+            "lang": { "type": "string", "description": "Optional language filter: zh | en | ja" },
+            "count": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
+            "ready_only": { "type": "boolean", "default": false, "description": "If true, return only immediately readable local unread/in-progress books" },
+            "private": { "type": "boolean", "default": false, "description": "If true, exclude personal bookshelf and WeRead excerpts" }
         }
     })
 }
@@ -591,7 +605,7 @@ fn schema_download_book() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "source": { "type": "string", "enum": ["gutenberg", "qiaomu", "calibre", "local"], "default": "gutenberg" },
+            "source": { "type": "string", "enum": ["gutenberg", "fireside", "qiaomu", "calibre", "local"], "default": "gutenberg" },
             "id": { "type": "string" },
             "title": { "type": "string" },
             "author": { "type": "string" },
@@ -830,7 +844,7 @@ static CAPABILITIES: &[CapabilitySpec] = &[
         destructive_hint: false,
         idempotent_hint: true,
         open_world_hint: true,
-        description: "Live cross-platform discovery across Reddit, YouTube, Bilibili, Podcasts, TED, Hacker News, X, Weibo, Jike, Zhihu, Xiaohongshu, Bluesky, GitHub, WeChat Official Accounts, and Online Books (HackerBooks/Gutenberg/Qiaomu/Calibre).",
+        description: "Live cross-platform discovery across Reddit, YouTube, Bilibili, Podcasts, TED, Hacker News, X, Weibo, Jike, Zhihu, Xiaohongshu, Bluesky, GitHub, WeChat Official Accounts, and Online Books (HackerBooks/public (Gutenberg + Fireside Folio)/Qiaomu/Calibre).",
         input_schema: schema_discover_web,
         output_schema: schema_generic_object_output,
     },
@@ -976,6 +990,18 @@ static CAPABILITIES: &[CapabilitySpec] = &[
         open_world_hint: true,
         description: "Retrieve Sip's curated cross-modal Daily Briefing for today or a specified YYYY-MM-DD date.",
         input_schema: schema_get_daily_briefing,
+        output_schema: schema_generic_object_output,
+    },
+    CapabilitySpec {
+        name: "sip_recommend_books",
+        title: "Recommend Books",
+        route: "/assistant/recommend-books",
+        access: CapabilityAccess::Read,
+        destructive_hint: false,
+        idempotent_hint: true,
+        open_world_hint: false,
+        description: "Verify and recommend books from the local bookshelf, WeRead excerpts (when privacy allows), and bundled public-domain picks without inventing IDs or sending private notes externally.",
+        input_schema: schema_recommend_books,
         output_schema: schema_generic_object_output,
     },
     CapabilitySpec {
@@ -1167,7 +1193,7 @@ static CAPABILITIES: &[CapabilitySpec] = &[
         destructive_hint: false,
         idempotent_hint: true,
         open_world_hint: true,
-        description: "Download a book from Project Gutenberg or Qiaomu Ebook Library, import from Calibre, or import a local EPUB/PDF/TXT file into Sip Bookshelf.",
+        description: "Download a book from Project Gutenberg, Fireside Folio (use the edition id returned by search) or Qiaomu Ebook Library, import from Calibre, or import a local EPUB/PDF/TXT file into Sip Bookshelf.",
         input_schema: schema_download_book,
         output_schema: schema_generic_object_output,
     },
@@ -1407,6 +1433,7 @@ pub fn execute_capability(
         "sip_list_vocab" => mcp_handlers::handle_list_vocab(state, args),
         "sip_lookup_word" => mcp_handlers::handle_lookup_word(state, args),
         "sip_get_daily_briefing" => mcp_handlers::handle_get_daily_briefing(state, args),
+        "sip_recommend_books" => crate::learning_assistant::book_advice::recommend_books_tool(state, args),
         "sip_get_recommendations" => mcp_handlers::handle_get_recommendations(state, args),
         "sip_get_learning_stats" => mcp_handlers::handle_get_learning_stats(state, args),
         "sip_run_diagnostics" => mcp_handlers::handle_run_diagnostics(state, args),
@@ -1453,8 +1480,8 @@ mod tests {
         let ro = mcp_tools_schema(false);
         let all_arr = all.as_array().unwrap();
         let ro_arr = ro.as_array().unwrap();
-        assert_eq!(all_arr.len(), 45);
-        assert_eq!(ro_arr.len(), 22);
+        assert_eq!(all_arr.len(), 46);
+        assert_eq!(ro_arr.len(), 23);
         for t in all_arr {
             assert!(t["title"].is_string());
             assert!(t["outputSchema"].is_object());

@@ -1562,4 +1562,63 @@ mod tests {
         assert_eq!(extract_wechat_token_from_url("https://mp.weixin.qq.com/?token=123"), None);
         assert_eq!(extract_wechat_token_from_url("https://mp.weixin.qq.com/?token=abc12345"), None);
     }
+
+    #[test]
+    fn persisted_local_cookie_store_saves_loads_and_clears_platform_domains() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("web_cookies.local.json");
+        let prev = LOCAL_COOKIE_STORE.read().clone();
+        set_local_cookie_store_path(Some(store_path.clone()), false);
+
+        let now = now_unix_secs();
+        let sample = vec![
+            WkCookieItem {
+                name: "SID".into(),
+                value: "yt_sid".into(),
+                domain: ".youtube.com".into(),
+                path: "/".into(),
+                expires: now + 7200,
+                http_only: true,
+                secure: true,
+            },
+            WkCookieItem {
+                name: "SAPISID".into(),
+                value: "g_sapisid".into(),
+                domain: ".google.com".into(),
+                path: "/".into(),
+                expires: now + 7200,
+                http_only: false,
+                secure: true,
+            },
+            WkCookieItem {
+                name: "auth_token".into(),
+                value: "x_token_keep".into(),
+                domain: ".x.com".into(),
+                path: "/".into(),
+                expires: now + 7200,
+                http_only: true,
+                secure: true,
+            },
+        ];
+        save_persisted_local_cookies(&sample);
+        assert!(store_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&store_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let loaded = load_persisted_local_cookies();
+        assert_eq!(loaded.len(), 3);
+
+        let removed = clear_persisted_domains("youtube.com,google.com");
+        assert_eq!(removed, 2);
+        let remaining = load_persisted_local_cookies();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].domain, ".x.com");
+        assert_eq!(remaining[0].name, "auth_token");
+
+        set_local_cookie_store_path(prev, false);
+    }
 }

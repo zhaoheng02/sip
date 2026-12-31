@@ -1,9 +1,10 @@
 /**
- * [INPUT]: SipDialog 提供统一弹窗壳与进行态关闭保护。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
+ * [INPUT]: Calibre 按本机别名查询并按书籍编号去重。SipDialog 提供统一弹窗壳与进行态关闭保护。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
  * [OUTPUT]: exports CalibreImportModal (native Rust rusqlite Calibre metadata.db importer) and KindleSendModal (KOReader & Native Kindle Wi-Fi wireless delivery with USB pairing and offline AZW3 conversion)
  * [POS]: Desktop power-tool modals mounted globally inside SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { bookTerms } from "../utils/bookSearch";
 import { effect, Picker, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -39,11 +40,13 @@ export function CalibreImportModal() {
   const importedMap = signal<Record<number, string>>({});
   const errorMsg = signal<string | null>(null);
 
+  let version = 0;
   effect(() => {
+    const ticket = ++version;
     if (calibreModalOpen()) {
       errorMsg.set(null);
       void sipApi.calibreDetect(libPath() || undefined).then((res) => {
-        if (res.found && res.path) {
+        if (ticket === version && res.found && res.path) {
           libPath.set(res.path);
           void runSearch(res.path, "");
         }
@@ -57,15 +60,22 @@ export function CalibreImportModal() {
       errorMsg.set("请输入或确认本机 Calibre 书库目录（包含 metadata.db）");
       return;
     }
+    const ticket = ++version;
     searching.set(true);
     errorMsg.set(null);
     try {
-      const res = await sipApi.calibreSearch(p, qOverride ?? query(), false, 50);
-      results.set(res.books);
+      const found = new Map<number, CalibreBookItem>();
+      for (const term of bookTerms(qOverride ?? query())) {
+        const res = await sipApi.calibreSearch(p, term, false, 50);
+        if (ticket !== version || !calibreModalOpen()) return;
+        for (const book of res.books) found.set(book.id, book);
+        if (found.size >= 50) break;
+      }
+      results.set(Array.from(found.values()).slice(0, 50));
     } catch (e) {
-      errorMsg.set(String(e));
+      if (ticket === version) errorMsg.set(String(e));
     } finally {
-      searching.set(false);
+      if (ticket === version) searching.set(false);
     }
   }
 
@@ -107,7 +117,7 @@ export function CalibreImportModal() {
               <View class="flex-1">
                 <Input
                   value={libPath()}
-                  onChange={(e) => { const v = e.value; libPath.set(v) }}
+                  onChange={(e) => { version++; searching.set(false); libPath.set(e.value) }}
                   placeholder="包含 metadata.db 的 Calibre 书库路径"
                   class="h-8 rounded-lg border border-border bg-card px-3 text-[12px] text-foreground"
                 />
@@ -124,7 +134,7 @@ export function CalibreImportModal() {
               <View class="flex-1">
                 <Input
                   value={query()}
-                  onChange={(e) => { const v = e.value; query.set(v) }}
+                  onChange={(e) => { version++; searching.set(false); query.set(e.value) }}
                   onSubmit={() => void runSearch()}
                   placeholder="搜书名、作者或标签…"
                   class="h-8 rounded-lg border border-border bg-card px-3 text-[12.5px] text-foreground"

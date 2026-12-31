@@ -1,9 +1,11 @@
 /**
  * [INPUT]: WXT 根据目标浏览器选取入口。package.json 提供扩展版本。
- * [OUTPUT]: 按浏览器声明权限、命令、弹窗、图标倍率和网页可访问脚本。
+ * [OUTPUT]: Chrome 声明 offscreen 和请求头改写权限，用于直连微软在线语音。正式构建压缩脚本。Chrome 声明 scripting，用于注入伴读抽屉分包。Chrome 菜单标题直达商店。为 Safari 非模块脚本标明 UTF-8 编码。按浏览器声明权限、命令、弹窗、图标倍率、网页可访问脚本（视频字幕钩子与 X 浏览量钩子）和文楷字体。
  * [POS]: Chrome 使用侧边栏。Safari 交给 WXT 转换为 MV2。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { defineConfig } from "wxt";
 
 const toolbarIcons = Object.fromEntries(
@@ -12,13 +14,44 @@ const toolbarIcons = Object.fromEntries(
 
 export default defineConfig({
   srcDir: "src",
+  hooks: {
+    // -- Safari 的生成式后台页面没有 charset。用 BOM 阻止本地编码误判。 --
+    async "build:done"({ config }, { manifest }) {
+      if (config.browser !== "safari" || manifest.manifest_version !== 2) return;
+      const background = manifest.background as { scripts?: string[] } | undefined;
+      const scripts = new Set([
+        ...(background?.scripts ?? []),
+        ...(manifest.content_scripts ?? []).flatMap(entry => entry.js ?? []),
+      ]);
+      for (const file of scripts) {
+        const target = join(config.outDir, file);
+        const source = await readFile(target, "utf8");
+        if (!source.startsWith("\uFEFF")) await writeFile(target, "\uFEFF" + source);
+      }
+    },
+  },
+  vite: () =>
+    process.env.SIP_EXT_FAST === "1"
+      ? {
+          build: {
+            minify: false,
+            sourcemap: false,
+            cssMinify: false,
+            reportCompressedSize: false,
+          },
+        }
+      : {
+          // 内容脚本随每个网页解析。压缩后首包约为原来的一半。
+          build: { minify: "esbuild" },
+        },
   manifest: ({ browser }) => {
     const isSafari = browser === "safari";
     return {
       name: "Sip · 细品",
       short_name: "Sip",
-      description:
-        "双语对照翻译、图鉴级语境划词与长难句拆解、全网生词本高亮、YouTube/B站/Netflix 双语字幕与时间轴、伴读大脑与一键剪藏（Safari & Chrome）。",
+      description: isSafari
+        ? "Bilingual web & video reader with contextual lookup, AI side panel & clipper. 网页与视频双语精读、语境划词、YouTube/B站字幕、AI 伴读与一键剪藏（Safari）。"
+        : "Bilingual web & video reader with contextual lookup, AI side panel & clipper. 网页与视频双语精读、语境划词、YouTube/B站字幕、AI 伴读与一键剪藏。",
       icons: {
         ...toolbarIcons,
         64: "icon/64.png",
@@ -26,16 +59,18 @@ export default defineConfig({
       },
       permissions: isSafari
         ? ["storage", "activeTab", "contextMenus"]
-        : ["storage", "activeTab", "contextMenus", "sidePanel"],
+        : ["storage", "activeTab", "contextMenus", "sidePanel", "scripting", "offscreen", "declarativeNetRequestWithHostAccess"],
       ...(isSafari
         ? {}
         : {
+            homepage_url: "https://chromewebstore.google.com/detail/cfaabjcpibgdbmpnceiffbaicpkdgljk",
             side_panel: {
               default_path: "sidepanel.html",
             },
           }),
       host_permissions: ["http://127.0.0.1/*", "http://localhost/*", "<all_urls>"],
       web_accessible_resources: [
+        { resources: ["wenkai.woff2"], matches: ["<all_urls>"] },
         {
           resources: ["yt-hook.js"],
           matches: [
@@ -44,23 +79,31 @@ export default defineConfig({
             "*://*.netflix.com/*",
           ],
         },
+        {
+          resources: ["x-hook.js"],
+          matches: ["*://x.com/*", "*://twitter.com/*", "*://mobile.x.com/*", "*://mobile.twitter.com/*"],
+        },
       ],
       commands: {
         "toggle-bilingual": {
-          suggested_key: { default: "Alt+T", mac: "Alt+T" },
-          description: "切换当前网页双语对照翻译",
+          suggested_key: { default: "Alt+Shift+T", mac: "Alt+Shift+T" },
+          description: "翻译选中文本，或切换当前网页双语对照",
         },
-        "toggle-vocab-highlights": {
-          suggested_key: { default: "Alt+H", mac: "Alt+H" },
-          description: "切换当前网页生词本高亮回显",
+        "ask-selection": {
+          suggested_key: { default: "Alt+Shift+Q", mac: "Alt+Shift+Q" },
+          description: "引用选中文本打开 Sip AI 问答",
         },
         "clip-page": {
-          suggested_key: { default: "Alt+S", mac: "Alt+S" },
+          suggested_key: { default: "Alt+Shift+S", mac: "Alt+Shift+S" },
           description: "剪藏当前网页到 Sip 精读",
         },
         "open-companion": {
-          suggested_key: { default: "Alt+B", mac: "Alt+B" },
-          description: "打开 Sip 伴读大脑",
+          suggested_key: { default: "Alt+Shift+B", mac: "Alt+Shift+B" },
+          description: "打开 Sip 伴读大脑（有选区时同步引用）",
+        },
+        "toggle-vocab-highlights": {
+          // Chrome 最多预设四个快捷键。保留命令，允许用户自行分配。
+          description: "切换当前网页生词本高亮回显",
         },
         "open-spotlight": {
           // Chrome 最多预设四个快捷键。保留命令，允许用户自行分配。

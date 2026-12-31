@@ -1,22 +1,23 @@
 /**
  * [INPUT]: ttsCatalog 提供本机音色、模型选项和共享加载状态。sipTts 立即试听并应用选择。
- * [OUTPUT]: macOS 支持打开朗读设置并刷新音色。TtsVoicePopover 只列出本机可用的系统音色。云端引擎沿用各自的模型与音色。
+ * [OUTPUT]: 本机只列已下载模型，切换时重新匹配音色。支持安装 NeuTTS，展示已就绪的本机音色。 同等就绪状态下优先列出 DeepSeek、豆包。macOS 支持打开朗读设置并刷新音色。TtsVoicePopover 只列出本机可用的系统音色。云端引擎沿用各自的模型与音色。
  * [POS]: Reusable voice & model picker popup anchored to TtsTransportBar across BookReaderWorkspace, ArticleReader, and DeepReader
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
+import { NeuDownload } from "./NeuDownload";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify, openSettingsPage, unifiedSettings } from "../store/appStore";
 import { isMacPlatform } from "../utils/desktopPlatform";
 import {
   SYSTEM_TTS_ENGINE, systemVoices, loadSystemVoices, loadingSystemVoices,
-  engineDisplayName,
+  engineDisplayName, installedModel, localVoices, localVoiceFor,
   findTtsPreset,
   formatTtsVoiceLabel,
   getRecentTtsChoices,
   getTtsModelOptions,
-  isTtsEngineReady,
+  isTtsEngineReady, ttsRecommendation, ttsVoiceId,
   persistRecentTtsChoices,
   persistTtsProfile,
   resolveActiveTtsProfile,
@@ -34,6 +35,8 @@ import { SipSpinner } from "./SipArt";
 import { SipTooltip } from "./SipTooltip";
 
 const ENGINE_ORDER = [
+  "neutts",
+  "m5",
   "edge",
   SYSTEM_TTS_ENGINE,
   "local",
@@ -55,6 +58,7 @@ function savedModelForEngine(engine: string): string {
   const svc = services[engine] ?? (engine === "macos" ? services.system : undefined) ?? {};
   const preset = findTtsPreset(engine);
   const fromSvc = typeof svc.model === "string" ? svc.model.trim() : "";
+  if (engine === "local") return installedModel(fromSvc || preset?.model);
   if (fromSvc) return fromSvc;
   if (preset?.model) return preset.model;
   return TTS_VOICE_CATALOG[engine]?.models?.[0]?.id ?? "";
@@ -66,7 +70,7 @@ function defaultVoiceForEngine(engine: string): string {
   const services = (sub.ttsServices as Record<string, Record<string, unknown>> | undefined) ?? {};
   const svc = services[engine] ?? (engine === "macos" ? services.system : undefined) ?? {};
   const fromSvc = typeof svc.voice === "string" ? svc.voice.trim() : "";
-  if (fromSvc) return fromSvc;
+  if (fromSvc) return ttsVoiceId(engine, fromSvc);
   const preset = findTtsPreset(engine);
   if (preset?.voice) return preset.voice;
   if (engine === SYSTEM_TTS_ENGINE) return systemVoices()[0]?.id || "";
@@ -93,7 +97,7 @@ function buildProfileFor(engine: string, voice: string, extra?: Partial<TtsRecen
   return {
     engine,
     voice,
-    protocol: (typeof svc.protocol === "string" && svc.protocol) || preset?.protocol,
+    protocol: engine === "local" ? "local" : (typeof svc.protocol === "string" && svc.protocol) || preset?.protocol,
     model: resolvedModel,
     baseUrl: extra?.baseUrl || (typeof svc.baseUrl === "string" && svc.baseUrl) || preset?.baseUrl,
     resource: resolvedResource,
@@ -131,10 +135,10 @@ export function TtsVoicePopover(props: {
     }, 1800);
   }
 
-  const recentList = computed<TtsRecentChoice[]>(() => getRecentTtsChoices());
+  const recentList = computed<TtsRecentChoice[]>(() => getRecentTtsChoices().filter(item => item.engine !== "local" || (item.model && installedModel(item.model) === item.model)).filter((item) => (item.engine !== "m5" && item.engine !== "neutts") || findTtsPreset(item.engine)));
 
   const engineOptions = computed(() => {
-    const items = ENGINE_ORDER.map((id) => {
+    const items = ENGINE_ORDER.filter(id => id !== "local" || isTtsEngineReady(id)).filter((id) => (id !== "m5" && id !== "neutts") || findTtsPreset(id)).map((id) => {
       const preset = findTtsPreset(id);
       const ready = isTtsEngineReady(id);
       return {
@@ -145,10 +149,8 @@ export function TtsVoicePopover(props: {
         ready,
       };
     });
-    // Ready engines first so usable options are immediately reachable
-    const readyItems = items.filter((item) => item.ready);
-    const unconfiguredItems = items.filter((item) => !item.ready);
-    return [...readyItems, ...unconfiguredItems];
+    return items.sort((a, b) => Number(b.ready) - Number(a.ready)
+      || ttsRecommendation(a.id) - ttsRecommendation(b.id));
   });
 
   const showMacVoiceGuide = computed(() => {
@@ -198,8 +200,10 @@ export function TtsVoicePopover(props: {
         label: v.friendlyName || `${v.name} · ${v.lang}${v.quality === "premium" ? " (Premium)" : v.quality === "enhanced" ? " (Enhanced)" : ""}`,
       }));
     }
+    if (eng === "local") return localVoices(selectedModel());
     const cat = TTS_VOICE_CATALOG[eng];
     const base = cat ? [...cat.voices] : [];
+    if (eng === "deepseek") return base;
     const preset = findTtsPreset(eng);
     if (preset?.voice && !base.some((v) => v.id === preset.voice)) {
       base.unshift({ id: preset.voice, label: `默认音色（${preset.voice}）` });
@@ -236,7 +240,7 @@ export function TtsVoicePopover(props: {
     const active = activeProfile();
     // Hot-apply immediately if editing the currently active ready engine
     if (active.engine === eng && isTtsEngineReady(eng)) {
-      const nextProf = buildProfileFor(eng, active.voice || defaultVoiceForEngine(eng), {
+      const nextProf = buildProfileFor(eng, eng === "local" ? localVoiceFor(modelId, active.voice) : active.voice || defaultVoiceForEngine(eng), {
         model: modelId,
       });
       sipTts.applyProfile(nextProf);
@@ -267,7 +271,7 @@ export function TtsVoicePopover(props: {
 
   function quickApplyBrowseEngine() {
     const eng = browseEngine();
-    const voice = defaultVoiceForEngine(eng);
+    const voice = eng === "local" ? localVoiceFor(selectedModel(), defaultVoiceForEngine(eng)) : defaultVoiceForEngine(eng);
     const prof = buildProfileFor(eng, voice, {
       model: selectedModel() || undefined,
     });
@@ -336,6 +340,12 @@ export function TtsVoicePopover(props: {
           </If>
         </View>
 
+        <NeuDownload enabled={(voice) => {
+          switchEngine("neutts");
+          const profile = buildProfileFor("neutts", voice);
+          sipTts.applyProfile(profile);
+          props.onSelectProfile?.(profile);
+        }} />
         {/* Engine Switcher Chips (Ready engines first; dot marks active playback engine) */}
         <View class="flex-row flex-wrap gap-1">
           <Each of={engineOptions()}>

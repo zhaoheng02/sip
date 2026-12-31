@@ -1,10 +1,11 @@
 /**
- * [INPUT]: briefingSession 持有速览反馈。classifyAiError 识别需要重新登录的模型。 briefingSession 提供当期简报、读写状态与返回位置。音视频状态来自各自的 store。
- * [OUTPUT]: 只请求打开原文。阅读器确认成功后记录行为。只在精编失败或漏译时显示恢复操作。 DailyBriefingPanel 显示期次、播报与分组已读篇数。过期请求由会话丢弃。
+ * [INPUT]: 阅读书架复用简报会话的快照。briefingSession 持有速览反馈。classifyAiError 识别需要重新登录的模型。 briefingSession 提供当期简报、读写状态与返回位置。音视频状态来自各自的 store。
+ * [OUTPUT]: 仅在非 macOS 桌面展示继续阅读与限时短文。只请求打开原文。阅读器确认成功后记录行为。只在精编失败或漏译时显示恢复操作。 DailyBriefingPanel 显示期次、播报与分组已读篇数。过期请求由会话丢弃。
  * [POS]: ForYouView 首屏。精读交给 BriefingSpread，速览交给 BriefingQuickSection。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { cleanup, computed, effect, Scroll, type ScrollRef, signal, Text, View } from "nsh";
+import { ReadingShelf } from "./ReadingShelf";
+import { cleanup, computed, effect, platform, Scroll, type ScrollRef, signal, Text, View } from "nsh";
 import { openAiProviderSettings, openDiscoverPage, sipSettings } from "../store/appStore";
 import {
   briefingAudioExportDone,
@@ -219,6 +220,7 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
       onScroll={e=>{ if (!restoring) session.rememberPosition(e.offset.y); }}
       contentStyle={{ paddingHorizontal: 24, paddingVertical: 20, gap: 20 }}>
       <View class="w-full gap-5 self-center" style={{ maxWidth: 1100 }}>
+        <If when={platform.os !== "macos"}><ReadingShelf shelf={session.shelf} /></If>
         {/* Loading State */}
         <If when={session.loading() && !deepReads().length && !briefs().length}>
           <View class="py-20 items-center justify-center gap-3">

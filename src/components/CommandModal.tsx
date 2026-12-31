@@ -1,12 +1,14 @@
 /**
- * [INPUT]: SipShell 提供窗口操作。CommandList 推荐常用命令。commandSearch 分开调度本地和在线结果。
- * [OUTPUT]: CommandModal 固定查找框与面板宽度。dismissCommandStep 先退出预览并恢复输入焦点。
+ * [INPUT]: 书目候选复用书架的本机规则。matchQiaomuSources 在前 24 个匹配项后停止。SipShell 提供窗口操作。CommandList 推荐常用命令。commandSearch 分开调度本地和在线结果。
+ * [OUTPUT]: 记录主动提交和打开结果的查询。只在真正关闭后重置命令状态。CommandModal 固定查找框与面板宽度。dismissCommandStep 先退出预览并恢复输入焦点。
  * [POS]: 全局命令与搜索入口。优先读取本地库。结果按键值跟随选择，失效时取消选择。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { bookMatcher } from "../utils/bookSearch";
 import { cleanup, computed, effect, keymap, signal, Text, View, type InputRef } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { t } from "../utils/i18n";
+import { rememberSearch } from "../store/xiaowai";
 import { sipApi } from "../api/client";
 import {
   commandOpen,
@@ -34,7 +36,7 @@ import type {
   HackerBookEntry,
   QiaomuSource,
 } from "../types";
-import { buildLinkDirectSpec, normDiscoverUrl } from "../utils/discoverSearch";
+import { buildLinkDirectSpec, matchQiaomuSources, normDiscoverUrl } from "../utils/discoverSearch";
 import { looksLikeLink } from "../utils/format";
 import { SIP_ACCENT } from "../utils/tokens";
 import type { CommandAction, WorkspaceCommands } from "./commandCatalog";
@@ -61,7 +63,6 @@ export function CommandModal(props: { workspace: WorkspaceCommands }) {
   const previewTarget = signal<DiscoverPreviewTarget | null>(null);
   const linkSubscribing = signal(false);
   const wechatDajialaConfigured = signal(false);
-  const wechatMpConfigured = signal(false);
   const hbCatalog = signal<Catalog | null>(null);
   const search = createCommandSearch();
   const {
@@ -142,8 +143,12 @@ export function CommandModal(props: { workspace: WorkspaceCommands }) {
     if (activeCommandStepDismisser === dismissStep) activeCommandStepDismisser = null;
   });
 
+  let wasOpen = false;
   effect(() => {
-    if (!commandOpen()) {
+    const open = commandOpen();
+    if (open === wasOpen) return;
+    wasOpen = open;
+    if (!open) {
       composing = false;
       search.holdQuery.set(false);
       clearSearchResults();
@@ -167,7 +172,6 @@ export function CommandModal(props: { workspace: WorkspaceCommands }) {
         .getSocialConfig()
         .then((c) => {
           wechatDajialaConfigured.set(Boolean(c.wechatDajialaConfigured));
-          wechatMpConfigured.set(Boolean(c.wechatMpConfigured));
         })
         .catch(() => {
           socialConfigFetched = false;
@@ -204,17 +208,16 @@ export function CommandModal(props: { workspace: WorkspaceCommands }) {
   const qiaomuMatches = computed<QiaomuSource[]>(() => {
     const q = localCatalogQuery().trim().toLowerCase();
     if (!q || isCommandOnlyMode() || isLinkMode()) return [];
-    return qiaomuSources()
-      .filter((s) => `${s.name} ${s.originalName ?? ""} ${s.divider} ${s.category}`.toLowerCase().includes(q))
-      .slice(0, 24);
+    return matchQiaomuSources(qiaomuSources(), q, "command", 24);
   });
 
   const bookMatches = computed<HackerBookEntry[]>(() => {
     const q = localCatalogQuery().trim().toLowerCase();
     if (!q || isCommandOnlyMode() || isLinkMode()) return [];
     const matches: HackerBookEntry[] = [];
+    const match = bookMatcher(q);
     for (const book of hbCatalog()?.entries ?? []) {
-      if (!matchesBookName(book, q)) continue;
+      if (!matchesBookName(book, match)) continue;
       matches.push(book);
       if (matches.length === 24) break;
     }
@@ -232,6 +235,7 @@ export function CommandModal(props: { workspace: WorkspaceCommands }) {
       clearSearchResults();
       return;
     }
+    if (manual) rememberSearch(q);
     const refresh = manual && !searchPending();
     searchPending.set(false);
     if (!search.libraryOnly()) {
@@ -370,6 +374,7 @@ export function CommandModal(props: { workspace: WorkspaceCommands }) {
 
   function handleOpenLocalHit(h: BrainSearchHit) {
     const qSnap = query().trim();
+    rememberSearch(qSnap);
     closeModal();
     if (h.kind === "book") {
       void openBookReader(h.id);
@@ -619,7 +624,6 @@ export function CommandModal(props: { workspace: WorkspaceCommands }) {
                   subscribingKey={() => subscribingKey()}
                   linkSubscribing={() => linkSubscribing()}
                   wechatDajialaConfigured={() => wechatDajialaConfigured()}
-                  wechatMpConfigured={() => wechatMpConfigured()}
                   selectedKey={() => {
                     const idx = wideNavIdx();
                     return idx >= 0 ? (wideNavItems()[idx]?.key ?? null) : null;

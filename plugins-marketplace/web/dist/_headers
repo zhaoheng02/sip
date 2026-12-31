@@ -1,0 +1,8 @@
+/*
+  Cache-Control: public, max-age=120, s-maxage=600, stale-while-revalidate=3600
+/styles.css
+  Cache-Control: public, max-age=31536000, immutable
+/app.js
+  Cache-Control: public, max-age=31536000, immutable
+/sip-logo.png
+  Cache-Control: public, max-age=31536000, immutable

@@ -714,7 +714,7 @@ pub fn get_stats_overview(state: &SipState, range: &str) -> Result<Value> {
         }
 
         // Highlights across all modalities
-        if let Ok(hls) = rss_db.list_highlights(None, None) {
+        if let Ok(hls) = rss_db.list_all_highlights(None) {
             for h in hls {
                 if let Some((day, _)) = ts_ms_to_local_day_hour(h.created_at) {
                     let b = by_day.entry(day.clone()).or_default();

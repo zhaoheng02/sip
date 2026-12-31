@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 原文先通过阅读主题的字色校验，再加入译文；支持 html 与 markdown 两种源格式。depends on colorScheme/computed/effect/signal/Text/View from "nsh", TextView/TextViewBlock/TextViewDocument/TextViewInline/TextViewProps from "nsh/base", HighlightItem/BilingualDisplayMode/BilingualOrder/BilingualStyle from "../types", extractTranslatableBlocks/BilingualSourceFormat from "../utils/bilingual", applyHighlightsToDocument from "../utils/textHighlights", and prepareDocumentImages/openDocumentImageLightbox from "../utils/articleImages"
- * [OUTPUT]: exports BilingualArticleBody and buildUnifiedBilingualDocument rendering publication-grade line-by-line/paragraph-by-paragraph bilingual content inside a single selectable TextView (so both original text and Chinese translations are freely selectable and support continuous multi-paragraph drag selection across subtle/tint/paper/zh/orig modes, with selectable revealed TextView blocks in blur mode, zero left vertical bars, and unified image Lightbox support)
+ * [OUTPUT]: 传递当前短句区间与双语正文定位接口。 exports BilingualArticleBody and buildUnifiedBilingualDocument rendering publication-grade line-by-line/paragraph-by-paragraph bilingual content inside a single selectable TextView (so both original text and Chinese translations are freely selectable and support continuous multi-paragraph drag selection across subtle/tint/paper/zh/orig modes, with selectable revealed TextView blocks in blur mode, zero left vertical bars, and unified image Lightbox support)
  * [POS]: Replaces multi-TextView / non-selectable Text bilingual rendering inside ArticleReader and HnReaderPane while preserving full cross-paragraph selection, lookup, links, inline image Lightbox zoom, and persistent colored highlights
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,7 +10,7 @@ import {
   type TextViewBlock,
   type TextViewDocument,
   type TextViewInline,
-  type TextViewProps,
+  type TextViewProps, type TextViewRef,
 } from "nsh/base";
 import type {
   BilingualDisplayMode,
@@ -35,9 +35,13 @@ import { applyHighlightsToDocument, extractDocumentPlainText } from "../utils/te
 import { activeThemePalette } from "../utils/tokens";
 
 export interface BilingualArticleBodyProps {
+  speechMatch?: () => {start:number;end:number}[];
+  speechDocument?: (doc:TextViewDocument | undefined) => void;
+  onSpeechRef?: (ref:TextViewRef) => void;
   rawHtml: () => string;
   format?: () => BilingualSourceFormat;
   baseUrl?: () => string | null;
+  showImages?: () => boolean;
   origPlainText?: () => string;
   translations: () => Record<string, string>;
   mode: () => BilingualDisplayMode;
@@ -285,10 +289,11 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
   const preparedState = computed(() => {
     const colors = activeThemePalette();
     const base = props.baseUrl?.() ?? null;
+    const showImages = props.showImages?.() ?? true;
     const allImages: ArticleImageItem[] = [];
     const seen = new Set<string>();
     const items: PreparedBilingualItem[] = parsedBlocks().map(({ blk, parsed }) => {
-      const prepared = prepareDocumentImages(parsed, { baseUrl: base, colors });
+      const prepared = prepareDocumentImages(parsed, { baseUrl: base, colors, showImages });
       for (const img of prepared.images) {
         if (!seen.has(img.src)) {
           seen.add(img.src);
@@ -420,6 +425,8 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
     );
   }
 
+  effect(() => { props.speechDocument?.(useBlurSplitLayout() ? undefined : unifiedDocument()); });
+  const spoken = computed(() => props.speechMatch?.() ?? []);
   return (
     <View testID="bilingual-article-body" class="flex-col">
       <If
@@ -428,6 +435,9 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
           <TextView
             testID="bilingual-unified-textview"
             document={unifiedDocument()}
+            ref={ref => props.onSpeechRef?.(ref)}
+            searchMatches={spoken()}
+            currentSearchMatch={spoken().length ? 0 : null}
             selectable
             links="open"
             contextMenu={props.contextMenu()}

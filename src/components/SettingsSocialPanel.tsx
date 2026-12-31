@@ -37,14 +37,13 @@ import { refreshTedAuthStatus, tedAuth } from "./TedLoginDialog";
 import { refreshYouTubeAuthStatus, youtubeSignedIn } from "./YouTubeLoginDialog";
 
 export type SocialTabId = "pinterest" | "x" | "weibo" | "jike" | "zhihu" | "wechat" | "reddit" | "youtube" | "bilibili" | "ted" | "xiaohongshu" | "everyinfra" | "more";
-type LoginPlatformId = "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit";
+type LoginPlatformId = "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "reddit";
 type TestPlatformId =
   | "weibo"
   | "x"
   | "jike"
   | "zhihu"
   | "xiaohongshu"
-  | "wechat"
   | "wechat_dajiala"
   | "everyinfra"
   | "bluesky"
@@ -79,9 +78,6 @@ export function SettingsSocialPanel() {
   const saving = signal(false);
   const loggingOut = signal<"" | LoginPlatformId>("");
   const resettingCircuit = signal(false);
-  const wechatCooldownUntil = signal<number | null>(null);
-  const wechatClock = signal(Date.now());
-  let wechatStatusVersion = 0;
   const testingPlatform = signal<"" | TestPlatformId>("");
   const testResults = signal<Record<string, { ok: boolean; text: string }>>({});
 
@@ -89,9 +85,6 @@ export function SettingsSocialPanel() {
     try {
       const data = await sipApi.getSocialConfig();
       cfg.set(data);
-      if (wechatCooldownUntil() === null && data.wechatCircuitRemainingSecs !== undefined) {
-        setWechatCooldown(data.wechatCircuitRemainingSecs);
-      }
     } catch {
       // keep defaults
     }
@@ -125,46 +118,6 @@ export function SettingsSocialPanel() {
     return "x";
   };
 
-  const wechatRemaining = () => {
-    const until = wechatCooldownUntil();
-    if (until === null) return cfg()?.wechatCircuitRemainingSecs ?? 0;
-    return Math.max(0, Math.ceil((until - wechatClock()) / 1000));
-  };
-
-  function setWechatCooldown(remainingSecs: number) {
-    const now = Date.now();
-    wechatClock.set(now);
-    wechatCooldownUntil.set(now + remainingSecs * 1000);
-  }
-
-  effect(() => {
-    if (activeTab() !== "wechat") return;
-    let stopped = false;
-    let reading = false;
-    const poll = async () => {
-      if (reading) return;
-      reading = true;
-      const version = wechatStatusVersion;
-      try {
-        const status = await sipApi.getWechatCircuitStatus();
-        if (!stopped && version === wechatStatusVersion) setWechatCooldown(status.remainingSecs);
-      } catch {
-        // 本机状态暂不可读时，按上次确认的截止时间继续走秒。
-      } finally {
-        reading = false;
-      }
-    };
-    void poll();
-    const timer = setInterval(() => {
-      wechatClock.set(Date.now());
-      void poll();
-    }, 1000);
-    cleanup(() => {
-      stopped = true;
-      clearInterval(timer);
-    });
-  });
-
   function isPlatformConnected(id: SocialTabId): boolean {
     const c = cfg();
     if (!c) return false;
@@ -178,7 +131,7 @@ export function SettingsSocialPanel() {
       case "zhihu":
         return Boolean(c.zhihuCookieConfigured);
       case "wechat":
-        return Boolean(c.wechatMpConfigured || c.wechatDajialaConfigured);
+        return Boolean(c.wechatDajialaConfigured || c.wechatBridgeBaseUrl);
       case "pinterest":
         return pinterestSessionActive();
       case "reddit":
@@ -235,7 +188,6 @@ export function SettingsSocialPanel() {
         jike: "已退出即刻登录态",
         zhihu: "已退出知乎登录态",
         xiaohongshu: "已退出小红书登录态",
-        wechat: "已退出微信公众平台登录态",
         reddit: "已退出 Reddit 登录态",
       };
       notify(labelMap[platform]);
@@ -261,16 +213,10 @@ export function SettingsSocialPanel() {
   }
 
   async function runTest(platform: TestPlatformId) {
-    if (testingPlatform() || (platform === "wechat" && wechatRemaining() > 0)) return;
+    if (testingPlatform()) return;
     testingPlatform.set(platform);
     try {
       const res = await sipApi.testSocialConnection(platform);
-      if (platform === "wechat" && res.circuitOpen) {
-        wechatStatusVersion += 1;
-        setWechatCooldown(res.circuitRemainingSecs ?? 1);
-        testResults.update(({ wechat: _, ...other }) => other);
-        return;
-      }
       testResults.update((m) => ({
         ...m,
         [platform]: {
@@ -283,7 +229,7 @@ export function SettingsSocialPanel() {
     } catch (e) {
       testResults.update((m) => ({
         ...m,
-        [platform]: { ok: false, text: platform === "wechat" ? "无法检测微信公众平台登录态" : `✗ ${String(e)}` },
+        [platform]: { ok: false, text: `✗ ${String(e)}` },
       }));
     } finally {
       testingPlatform.set("");
@@ -439,13 +385,8 @@ export function SettingsSocialPanel() {
         <SocialWechatTab
           cfg={() => cfg()}
           saving={() => saving()}
-          loggingOut={() => loggingOut()}
-          cooldownRemaining={wechatRemaining}
           testingPlatform={() => testingPlatform()}
           testResults={() => testResults()}
-          onOpenLogin={() => loginPlatform.set("wechat")}
-          onLogout={() => handleLogout("wechat")}
-          onRunTest={() => runTest("wechat")}
           onRunDajialaTest={() => runTest("wechat_dajiala")}
           onSavePatch={savePatch}
         />

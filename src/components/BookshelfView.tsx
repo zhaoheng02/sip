@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 拖放传入完整事件。入库成功后定位本地书籍。desktopFiles 提供本机文件操作文案。ShelfFields 提供查找与切换。shelfSession 在窗口内保留筛选和位置。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。本地书库、微信读书状态与 WeReadSettings、LocalShelfPanel、WeReadShelfPanel、DiscoverBooksPanel 和全局 Esc 事件。
+ * [INPUT]: shelfHost 保留查书来源。ShelfDesk 在书架内展开。导入菜单挂载 ShelfFolders。拖放传入完整事件。入库成功后定位本地书籍。desktopFiles 提供本机文件操作文案。ShelfFields 提供查找与切换。shelfSession 在窗口内保留筛选和位置。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。本地书库、微信读书状态与 WeReadSettings、LocalShelfPanel、WeReadShelfPanel、DiscoverBooksPanel 和全局 Esc 事件。
  * [OUTPUT]: 同步窗口的可滚动内容填满标题和底栏之间的空间。BookshelfView 以书源标签标识双书架，保留书架状态，提供发现好书与返回、本地导入和文件菜单。
  * [POS]: Dedicated Studio View rendered inside SipShell when activeChannel().mode === "books"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -16,10 +16,12 @@ import { WeReadSettings } from "./WeReadSettings";
 import { Input } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { sipApi } from "../api/client";
+import { t } from "../utils/i18n";
 import {
   activeChannel,
   notify,
   escapeDismissTick,
+  selectChannel,
   sidebarVisible,
 } from "../store/appStore";
 import {
@@ -51,8 +53,10 @@ import {
   weReadStatus,
 } from "../store/bookStore";
 import type { BookItem } from "../types";
+import { openLocalCbzComic } from "../store/comicStore";
 import {
   ArrowLeft,
+  Blocks,
   BookMarked,
   Check,
   ChevronDown,
@@ -63,25 +67,35 @@ import {
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
+  Server,
   Upload,
 } from "./Icons";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
 import { SipTooltip } from "./SipTooltip";
+import { enabledCatalogPlugins, openPluginCatalog } from "../store/pluginStore";
 import { WebDavSettings } from "./WebDavSettings";
 import { WeReadShelfPanel } from "./WeReadShelfPanel";
 
 import { DiscoverBooksPanel } from "./DiscoverBooksPanel";
 import { LocalShelfPanel } from "./LocalShelfPanel";
 
+import {desk,word,intent,external} from "../shelfHost"
+import {chooseFolders,ShelfFolders} from "./ShelfFolders"
+import {ShelfDesk} from "../shelfDesk"
+import {localKey} from "../shelfPlan"
 export function BookshelfView(p: { register?: (finder: ShelfFinder | null) => void } = {}) {
   const discovering = shelfDiscoverOpen;
+  effect(()=>{books();weReadStatus();void desk.load().then(()=>desk.settle())})
+  cleanup(()=>intent.set(null))
+  effect(()=>{if(!discovering())void Promise.resolve().then(()=>{if(!discovering())intent.set(null)})})
   let finder: ShelfFinder | null = null;
   p.register?.({
     focus: () => { if (!discovering()) finder?.focus(); },
     cancel: () => {
       if (discovering()) { discovering.set(false); return true; }
+      if(desk.mode()!=="home"){desk.show('home');return true}
       return !!finder?.cancel();
     },
   });
@@ -110,11 +124,12 @@ export function BookshelfView(p: { register?: (finder: ShelfFinder | null) => vo
             <SipButton testID="shelf-discovery-back" icon={ArrowLeft} label="返回书架"
               size="sm" variant="ghost" onPress={() => discovering.set(false)} />
             <View class="h-4 w-px bg-border" />
-            <Text class="text-[14.5px] font-semibold text-foreground">发现好书</Text>
+            <Text class="text-[14.5px] font-semibold text-foreground">{intent()?word('lookup')+' · '+intent()!.title:'发现好书'}</Text>
+            <If when={intent()&&external(intent()!)}><SipButton label={word('go')} onPress={()=>external(intent()!)?.()} /></If>
           </View>
           <Scroll smoothWheel testID="shelf-discovery-scroll" class="flex-1" contentClass="px-6 pt-5 pb-16 items-center">
             <View class="w-full" style={{ maxWidth: 1060 }}>
-              <DiscoverBooksPanel />
+              <DiscoverBooksPanel origin={intent()||undefined} />
             </View>
           </Scroll>
         </View>
@@ -218,8 +233,21 @@ function ShelfContent(props: { onDiscover: () => void; register: (f: ShelfFinder
   }
 
   function openBookContextMenu(book: BookItem, pos: { x: number; y: number }) {
+    const key=localKey(book.id,book.fileHash)
     const items: MenuItem[] = [
-      { label: "打开阅读", onSelect: () => void openBookReader(book.id) },
+      {label:word('action'),onSelect:()=>{const b=desk.index().get(key);if(b)desk.select(b)}},
+      {label:word('assign'),onSelect:()=>desk.assign([key])},
+      {label:desk.v()['want:'+key]?word('skip'):word('next'),onSelect:()=>void desk.queue([key],!!desk.v()['want:'+key])},
+      {
+        label: "打开阅读",
+        onSelect: () => {
+          if ((book.format || "").toLowerCase() === "cbz") {
+            void openLocalCbzComic(book);
+          } else {
+            void openBookReader(book.id);
+          }
+        },
+      },
       { label: "查看本书划线", onSelect: () => selectedId.set(book.id) },
       { label: "复制 Markdown 阅读笔记", onSelect: () => void handleExportNote(book) },
       { type: "separator" },
@@ -414,18 +442,33 @@ function ShelfContent(props: { onDiscover: () => void; register: (f: ShelfFinder
               <Ico icon={FolderOpen} size={13.5} class="text-muted-foreground" />
               <Text class="text-[12.5px] text-foreground">导入文件夹…</Text>
             </View>
+            <SipButton testID="plan-import" size="sm" variant="ghost" label={word('folders')} icon={FolderOpen}
+              onPress={()=>{importMenuOpen.set(false);void chooseFolders()}}/>
             <View
-              testID="shelf-import-external-plugins"
+              testID="shelf-import-opds"
               onPress={() => {
                 importMenuOpen.set(false);
-                openPluginManager();
+                openPluginManager(null, "opds");
               }}
               role="button"
               style={{ cursor: "pointer" }}
               class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-black/[0.045] dark:hover:bg-white/[0.07] active:opacity-75"
             >
-              <Ico icon={Layers} size={13.5} class="text-muted-foreground" />
-              <Text class="text-[12.5px] text-foreground">外部书库与插件…</Text>
+              <Ico icon={Server} size={13.5} class="text-muted-foreground" />
+              <Text class="text-[12.5px] text-foreground">连接 OPDS 书库（Calibre / NAS）…</Text>
+            </View>
+            <View
+              testID="shelf-import-external-plugins"
+              onPress={() => {
+                importMenuOpen.set(false);
+                openPluginManager(null, "plugins");
+              }}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-black/[0.045] dark:hover:bg-white/[0.07] active:opacity-75"
+            >
+              <Ico icon={Blocks} size={13.5} class="text-muted-foreground" />
+              <Text class="text-[12.5px] text-foreground">外部书库插件…</Text>
             </View>
             <If when={isNetBookSourcesEnabled()}>
               <View
@@ -464,6 +507,38 @@ function ShelfContent(props: { onDiscover: () => void; register: (f: ShelfFinder
                 <Text class="text-[12.5px] text-foreground">从云端挑书…</Text>
               </View>
             </If>
+            <Each of={enabledCatalogPlugins()}>
+              {(plugin) => (
+                <View
+                  testID={`shelf-plugin-catalog-${plugin().manifest.id}`}
+                  onPress={() => {
+                    importMenuOpen.set(false);
+                    openPluginCatalog(plugin());
+                  }}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-black/[0.045] dark:hover:bg-white/[0.07] active:opacity-75"
+                >
+                  <Ico icon={FolderOpen} size={13.5} class={SIP_ACCENT.icon} />
+                  <Text class="text-[12.5px] text-foreground line-clamp-1">
+                    {plugin().manifest.name}
+                  </Text>
+                </View>
+              )}
+            </Each>
+            <View
+              testID="shelf-catalog-plugins-market"
+              onPress={() => {
+                importMenuOpen.set(false);
+                void selectChannel({ mode: "plugins", tab: "browse", category: "catalog", label: t("plugins.title") });
+              }}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-black/[0.045] dark:hover:bg-white/[0.07] active:opacity-75"
+            >
+              <Ico icon={Blocks} size={13.5} class="text-muted-foreground" />
+              <Text class="text-[12.5px] text-muted-foreground">{t("plugins.catalogPluginsEntry")}</Text>
+            </View>
             <View class="h-px bg-border my-1 mx-2" />
             <View
               testID="shelf-webdav-menu"
@@ -543,6 +618,7 @@ function ShelfContent(props: { onDiscover: () => void; register: (f: ShelfFinder
           </Scroll>
         </SipDialog>
       </If>
+      <If when={desk.mode()!=="home"} else={<View class="flex-1">
       {/* Dual-Shelf Body: Dedicated WeRead Cloud Shelf Tab OR Local Readable Bookshelf */}
       <If
         when={shelfTab() === "weread" && hasWeReadShelf()}
@@ -554,6 +630,8 @@ function ShelfContent(props: { onDiscover: () => void; register: (f: ShelfFinder
         <WeReadShelfPanel query={shelves.weread.query} settings={()=>options.set(true)} />
       </If>
 
+      </View>}><ShelfDesk/></If>
+      <ShelfFolders/>
       {/* Active Finder Drag Overlay (Zero Layout Shift) */}
       <If when={dragOver()}>
         <View

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 [INPUT]: 临时安装包、模拟 GitHub 发行记录、版本提交和云端复制回执。
-[OUTPUT]: 模拟修改目标提交时缺少标签导致的临时标签。验证预传清单隔离、同版刷新、冲突停止、续传及正式清单上传顺序。
+[OUTPUT]: 限定先发 Mac 可接手的草稿。模拟修改目标提交时缺少标签导致的临时标签。验证预传清单隔离、同版刷新、冲突停止、续传及正式清单上传顺序。
 [POS]: 在临时目录演练 ci_draft 与 release_transfer。所有外部调用都由替身接管。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -104,6 +104,57 @@ class DraftTests(unittest.TestCase):
     def copy(self, plan, job):
         self.assertEqual(job, "43")
         self.fill(plan, [self.out / name for name in plan["files"]])
+
+    def test_mac_first_only_reuses_registered_empty_draft(self):
+        draft.stage(DATA, self.proof)
+        path = draft.path_for(VERSION)
+        record = json.loads(path.read_bytes())
+        with self.assertRaises(ValueError):
+            draft.empty_candidate("90", VERSION, "33")
+        record["complete"] = False
+        path.write_text(json.dumps(record))
+        with self.assertRaises(ValueError):
+            draft.empty_candidate("90", VERSION, "33")
+        self.row["assets"] = []
+        with self.assertRaises(ValueError):
+            draft.empty_candidate("91", VERSION, "33")
+        for assets in ([], [{"state": "starter"}]):
+            with patch.object(draft, "github", side_effect=lambda p: assets if "/assets?" in p else self.github(p)):
+                if assets:
+                    with self.assertRaises(ValueError):
+                        draft.empty_candidate("90", VERSION, "33")
+                else:
+                    draft.empty_candidate("90", VERSION, "33")
+
+    def test_mac_first_rechecks_files_and_publishes_same_draft(self):
+        import ci_candidate
+        import ci_verify
+        self.base.joinpath("nsh.json").write_text(
+            ci_verify.desktop.versioned({}, VERSION, "33"))
+        self.head = STAMP
+        self.row = dict(id=90, draft=True, assets=[], prerelease=False, html_url="mock")
+        transfer.RECORDS.mkdir()
+        proof = transfer.RECORDS / "mac-first-90.json"
+        proof.write_text(json.dumps(dict(source=SOURCE, files=self.proof["files"])))
+
+        def mac_git(*args):
+            if args == ("show", SOURCE + ":nsh.json"):
+                return "{}"
+            return self.git(*args)
+
+        with patch.object(draft, "ROOT", self.base), patch.object(draft, "empty_candidate"), \
+                patch.object(transfer, "git", mac_git), patch.object(ci_candidate, "clean"):
+            asset = self.out / "app.nshpkg"
+            asset.write_text("changed")
+            with self.assertRaises(ValueError):
+                draft.mac_first("publish", "90", VERSION, "33", SOURCE)
+            self.assertFalse(self.writes)
+            asset.write_text(asset.name)
+            draft.mac_first("publish", "90", VERSION, "33", SOURCE)
+            self.assertEqual(self.row["target_commitish"], STAMP)
+            self.assertEqual(self.row["tag_name"], TAG)
+            self.assertFalse(self.row["draft"])
+            self.assertEqual(set(self.transfers[-2:]), transfer.MANIFESTS)
 
     def test_stage_is_idempotent_and_holds_both_manifests(self):
         for _ in range(2):

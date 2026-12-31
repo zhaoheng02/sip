@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (effect, signal, Text, View), nsh/base (Input), sipApi, appStore (sipSettings), SocialConfigStatus, SipButton, and Icons
- * [OUTPUT]: 呈现当前冷却秒数和登录态检测结果。保留极致了和自定义桥接设置。
+ * [OUTPUT]: 保留极致了数据 API 和自定义桥接设置；已移除桌面端微信公众平台扫码登录。
  * [POS]: Rendered inside SettingsSocialPanel when activeTab === "wechat"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,13 +21,8 @@ const BRIDGE_PRESETS = [
 export function SocialWechatTab(props: {
   cfg: () => SocialConfigStatus | null;
   saving: () => boolean;
-  loggingOut: () => string;
   testingPlatform: () => string;
   testResults: () => Record<string, { ok: boolean; text: string }>;
-  onOpenLogin: () => void;
-  onLogout: () => void;
-  cooldownRemaining: () => number;
-  onRunTest: () => void;
   onRunDajialaTest: () => void;
   onSavePatch: (
     patch: Parameters<typeof sipApi.saveSocialConfig>[0],
@@ -48,10 +43,7 @@ export function SocialWechatTab(props: {
     }
   });
 
-  const connected = () => Boolean(props.cfg()?.wechatMpConfigured);
   const dajialaConfigured = () => Boolean(props.cfg()?.wechatDajialaConfigured);
-  const circuitOpen = () => props.cooldownRemaining() > 0;
-  const testRes = () => props.testResults().wechat ?? null;
   const dajialaTestRes = () => props.testResults().wechat_dajiala ?? null;
 
   return (
@@ -190,121 +182,18 @@ export function SocialWechatTab(props: {
         </If>
       </View>
 
-      {/* Track 2: Native mp.weixin.qq.com Login Card */}
-      <View class="flex-col gap-3 rounded-xl border border-border bg-card p-4">
-        <View class="flex-row items-start justify-between gap-3">
-          <View class="flex-1 flex-col gap-1">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-[14px] font-semibold text-foreground">
-                微信公众平台直连（个人订阅号）
-              </Text>
-              <View
-                class={
-                  circuitOpen()
-                    ? "rounded-full bg-amber-500/12 px-2 py-0.5"
-                    : connected()
-                      ? "rounded-full bg-emerald-500/12 px-2 py-0.5"
-                      : "rounded-full bg-muted px-2 py-0.5"
-                }
-              >
-                <Text
-                  class={
-                    circuitOpen()
-                      ? "text-[11px] font-medium text-amber-700 dark:text-amber-300"
-                      : connected()
-                        ? "text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
-                        : "text-[11px] text-muted-foreground"
-                  }
-                >
-                  {circuitOpen() ? "频控冷却中" : connected() ? "已保存登录态" : "未登录"}
-                </Text>
-              </View>
-            </View>
-            <Text class="text-[12px] leading-[1.6] text-muted-foreground">
-              扫码登录微信公众平台。登录态保存在本机。检测仅确认后台会话，不保证订阅成功。
-            </Text>
-          </View>
-        </View>
-
-        <If when={circuitOpen()}>
-          <View
-            testID="wechat-circuit-banner"
-            class="flex-col gap-1 rounded-lg border border-amber-200/80 dark:border-amber-800/50 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2"
-          >
-            <Text class="text-[12px] font-medium text-amber-900 dark:text-amber-200">
-              {`微信公众平台频控，${props.cooldownRemaining()} 秒后可重试`}
-            </Text>
-            <Text class="text-[11.5px] leading-[1.5] text-amber-800/90 dark:text-amber-200/85">
-              直连已暂停，无需重新登录。
-            </Text>
-          </View>
-        </If>
-
-        <View class="flex-row flex-wrap items-center gap-2">
-          <SipButton
-            testID="wechat-mp-login-btn"
-            size="sm"
-            variant="primary"
-            label={connected() ? "重新扫码登录" : "一键扫码登录"}
-            disabled={circuitOpen}
-            onPress={props.onOpenLogin}
-          />
-          <SipButton
-            testID="wechat-mp-test-btn"
-            size="sm"
-            variant="secondary"
-            icon={RefreshCw}
-            label="检测登录态"
-            loadingLabel="检测中…"
-            disabled={() => circuitOpen()}
-            loading={() => props.testingPlatform() === "wechat"}
-            onPress={() => {
-              if (circuitOpen()) return;
-              props.onRunTest();
-            }}
-          />
-          <If when={connected()}>
-            <SipButton
-              testID="wechat-mp-logout-btn"
-              size="sm"
-              variant="secondary"
-              label="退出登录"
-              loadingLabel="清理中…"
-              loading={() => props.loggingOut() === "wechat"}
-              onPress={props.onLogout}
-            />
-          </If>
-        </View>
-
-        <If when={!circuitOpen() && Boolean(testRes())}>
-          <View
-            testID="wechat-mp-test-result"
-            class={
-              testRes()?.ok
-                ? "rounded-lg border border-emerald-200/80 dark:border-emerald-800/50 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2"
-                : "rounded-lg border border-rose-200/80 dark:border-rose-800/50 bg-rose-50/70 dark:bg-rose-950/30 px-3 py-2"
-            }
-          >
-            <Text class={testRes()?.ok ? "text-[12px] text-emerald-800 dark:text-emerald-200" : "text-[12px] text-rose-800 dark:text-rose-200"}>
-              {testRes()?.text}
-            </Text>
-          </View>
-        </If>
-      </View>
-
       {/* Track 1: Optional Bridge RSS URL Card */}
       <View class="flex-col gap-3 rounded-xl border border-border bg-card p-4">
         <View class="flex-col gap-1">
           <View class="flex-row items-center gap-1.5">
             <Ico icon={Link2} size={14} class="text-muted-foreground" />
             <Text class="text-[13.5px] font-semibold text-foreground">
-              自定义公众号 RSS 桥接地址（可选，免登录优先探测）
+              自定义公众号 RSS 桥接地址（可选）
             </Text>
           </View>
           <Text class="text-[12px] leading-[1.6] text-muted-foreground">
-            粘贴 mp.weixin.qq.com/s/... 文章链接订阅时，Sip 会先自动提取公众号 biz
-            并优先探测自建桥接服务（兼容 we-mp-rss / wewe-rss）与默认公共源；未收录时自动切到上方微信公众平台直连。支持
-            {" `{num}` / `{biz}` / `{id}` "}模板占位符。
+            粘贴 mp.weixin.qq.com/s/... 文章链接订阅时，优先匹配免费精选库与自建桥接服务（兼容 we-mp-rss / wewe-rss），支持
+            {" `{num}` / `{biz}` / `{id}` "}占位符。
           </Text>
         </View>
 

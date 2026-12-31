@@ -231,10 +231,15 @@ pub const ANCHOR_TOLERANCE: f64 = 4.0;
 /// and the change between two runs is placed halfway between their nearest points. A point that disagrees with
 /// both neighbours while they agree with each other is a phrase said twice, not a cut, and is dropped.
 pub fn map_anchors(anchors: &[(f64, f64)]) -> Vec<Piece> {
+    map_anchors_with_tol(anchors, ANCHOR_TOLERANCE)
+}
+
+/// Like `map_anchors`, with a caller-supplied offset tolerance (e.g. 1.5 s for VAD multi-window drift detection).
+pub fn map_anchors_with_tol(anchors: &[(f64, f64)], tol: f64) -> Vec<Piece> {
     let mut pts: Vec<(f64, f64)> = anchors.to_vec();
     pts.sort_by(|a, b| a.1.total_cmp(&b.1));
     let off = |p: (f64, f64)| p.1 - p.0;
-    let close = |a: (f64, f64), b: (f64, f64)| (off(a) - off(b)).abs() < ANCHOR_TOLERANCE;
+    let close = |a: (f64, f64), b: (f64, f64)| (off(a) - off(b)).abs() < tol;
     let pts: Vec<(f64, f64)> = (0..pts.len()).filter(|&i| {
         let (prev, next) = (i.checked_sub(1).map(|j| pts[j]), pts.get(i + 1).copied());
         match (prev, next) {
@@ -248,7 +253,7 @@ pub fn map_anchors(anchors: &[(f64, f64)]) -> Vec<Piece> {
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     for p in pts {
         match runs.last_mut() {
-            Some(run) if (run.iter().map(|&q| off(q)).sum::<f64>() / run.len() as f64 - off(p)).abs() < ANCHOR_TOLERANCE => run.push(p),
+            Some(run) if (run.iter().map(|&q| off(q)).sum::<f64>() / run.len() as f64 - off(p)).abs() < tol => run.push(p),
             _ => runs.push(vec![p]),
         }
     }
@@ -265,6 +270,10 @@ pub fn map_anchors(anchors: &[(f64, f64)]) -> Vec<Piece> {
         if let Some(prev) = out.last() {
             // Subtitle time only moves forward: a later run that starts "earlier" leaves a gap in the playing file.
             if ref_start < prev.ref_end { ref_start = prev.ref_end; play_start = ref_start + off; }
+        }
+        if play_start < 0.0 {
+            ref_start += -play_start;
+            play_start = 0.0;
         }
         out.push(Piece { ref_start, ref_end: (end_play - off).max(ref_start), play_start });
     }
@@ -566,6 +575,361 @@ pub fn refine_anchor_vad(subtitles: &[crate::model::Segment], pcm_16k: &[f32], p
     (anchor.0, anchor.1 + sub_lag / FPS)
 }
 
+// ---- Zero-model acoustic VAD envelope alignment ------------------------------------------------------------
+// Aligns ANY subtitle source (YouTube, RSS, Podscribe, shared, imported SRT/VTT, ASR) to any audio/video
+// without Chromaprint fingerprints or local ML models, using 50 ms VAD speech-envelope + onset-edge
+// coarse-to-fine cross-correlation with multi-window drift/mid-roll ad detection and strict gating.
+
+const VAD_BIN_SECS: f64 = 0.05; // 50 ms bins (20 Hz)
+const VAD_MAX_LAG_BINS: isize = 1800; // ±90 s
+const VAD_WIN_SECS: f64 = 180.0;
+const VAD_HOP_SECS: f64 = 90.0;
+
+/// Decodes at most `max_secs` of a local audio/video file to 16 kHz mono f32 PCM.
+pub fn decode_16k_mono_limited(path: &Path, max_secs: f64) -> Result<Vec<f32>> {
+    use symphonia::core::{
+        audio::SampleBuffer, codecs::DecoderOptions, errors::Error,
+        formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+    };
+    let limit = (max_secs.max(1.0) * 16_000.0).ceil() as usize;
+    let file = std::fs::File::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) { hint.with_extension(ext); }
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| anyhow!("无法识别音频格式：{e}"))?;
+    let mut format = probed.format;
+    let track = format.tracks().iter()
+        .find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL && t.codec_params.sample_rate.is_some())
+        .ok_or_else(|| anyhow!("没有音轨"))?;
+    let track_id = track.id;
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| anyhow!("不支持的音频编码：{e}"))?;
+    let mut buf: Option<SampleBuffer<f32>> = None;
+    let mut mono: Vec<f32> = Vec::new();
+    let mut resampler: Option<asr::Resampler> = None;
+    let mut in_frames = 0usize;
+    let mut in_rate = 0u32;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(Error::ResetRequired) => break,
+            Err(e) => return Err(anyhow!("读取音频失败：{e}")),
+        };
+        if packet.track_id() != track_id { continue; }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(Error::DecodeError(_)) => continue,
+            Err(e) => return Err(anyhow!("解码失败：{e}")),
+        };
+        let spec = *decoded.spec();
+        if in_rate == 0 { in_rate = spec.rate.max(1); }
+        let channels = spec.channels.count().max(1);
+        if buf.as_ref().is_none_or(|b| b.capacity() < decoded.capacity() * channels) {
+            buf = Some(SampleBuffer::new(decoded.capacity() as u64, spec));
+        }
+        let b = buf.as_mut().unwrap();
+        b.copy_interleaved_ref(decoded);
+        mono.clear();
+        mono.extend(b.samples().chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
+        let r = resampler.get_or_insert_with(|| asr::Resampler::new(spec.rate, 16_000));
+        for &x in &mono { r.push(x); }
+        in_frames += mono.len();
+        if (in_frames as f64 / in_rate as f64) >= max_secs + 1.0 {
+            break;
+        }
+    }
+    let finished = resampler.map(asr::Resampler::finish).unwrap_or_default();
+    if finished.len() > limit {
+        Ok(finished[..limit].to_vec())
+    } else {
+        Ok(finished)
+    }
+}
+
+fn smooth_onset_edges(env: &[f64]) -> Vec<f64> {
+    let n = env.len();
+    if n < 2 { return vec![0.0; n]; }
+    let mut raw = vec![0.0f64; n];
+    for i in 1..n {
+        raw[i] = (env[i] - env[i - 1]).max(0.0);
+    }
+    (0..n).map(|i| {
+        let l = if i > 0 { raw[i - 1] } else { 0.0 };
+        let r = if i + 1 < n { raw[i + 1] } else { 0.0 };
+        0.25 * l + 0.5 * raw[i] + 0.25 * r
+    }).collect()
+}
+
+fn build_sub_envelope(segments: &[crate::model::Segment], total_bins: usize) -> Vec<f64> {
+    let mut raw = vec![0.0f64; total_bins];
+    for seg in segments {
+        if let Some(words) = &seg.words {
+            if !words.is_empty() {
+                for w in words {
+                    let s = ((w.s / VAD_BIN_SECS).floor() as isize).max(0) as usize;
+                    let e = ((w.e / VAD_BIN_SECS).ceil() as isize).max(0) as usize;
+                    if s >= total_bins { continue; }
+                    for v in &mut raw[s..e.min(total_bins)] { *v = 1.0; }
+                }
+                continue;
+            }
+        }
+        // Leave a tiny boundary notch between contiguous cues > 1.2 s so speech cadence stays visible.
+        let (s_t, e_t) = if seg.end - seg.start > 1.2 {
+            (seg.start + 0.05, seg.end - 0.05)
+        } else {
+            (seg.start, seg.end)
+        };
+        let s = ((s_t / VAD_BIN_SECS).floor() as isize).max(0) as usize;
+        let e = ((e_t / VAD_BIN_SECS).ceil() as isize).max(0) as usize;
+        if s >= total_bins || e <= s { continue; }
+        for v in &mut raw[s..e.min(total_bins)] { *v = 1.0; }
+    }
+    raw
+}
+
+fn pearson_slice(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len();
+    if n < 10 { return 0.0; }
+    let inv = 1.0 / n as f64;
+    let ma = a.iter().sum::<f64>() * inv;
+    let mb = b.iter().sum::<f64>() * inv;
+    let mut cov = 0.0f64;
+    let mut va = 0.0f64;
+    let mut vb = 0.0f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let dx = x - ma;
+        let dy = y - mb;
+        cov += dx * dy;
+        va += dx * dx;
+        vb += dy * dy;
+    }
+    let denom = (va * vb).sqrt();
+    if denom > 1e-8 { cov / denom } else { 0.0 }
+}
+
+/// Evaluates blended envelope + onset-edge Pearson correlation for audio window `[a_lo, a_lo + a_len)`
+/// at `lag_bins` (convention: `play_t = ref_t + lag_bins * VAD_BIN_SECS`).
+fn score_vad_lag(
+    a_env: &[f64],
+    a_edge: &[f64],
+    s_env: &[f64],
+    s_edge: &[f64],
+    a_lo: usize,
+    a_len: usize,
+    lag_bins: isize,
+) -> Option<f64> {
+    let a_hi = (a_lo + a_len).min(a_env.len());
+    let i_lo = a_lo.max(lag_bins.max(0) as usize);
+    let s_max_play = (s_env.len() as isize + lag_bins).max(0) as usize;
+    let i_hi = a_hi.min(s_max_play);
+    if i_hi <= i_lo { return None; }
+    let overlap = i_hi - i_lo;
+    let min_req = ((a_hi - a_lo).min(s_env.len()) / 2).max(200);
+    if overlap < min_req { return None; }
+    let s_lo = (i_lo as isize - lag_bins) as usize;
+    let r_env = pearson_slice(&a_env[i_lo..i_hi], &s_env[s_lo..s_lo + overlap]);
+    let r_edge = pearson_slice(&a_edge[i_lo..i_hi], &s_edge[s_lo..s_lo + overlap]);
+    Some(0.6 * r_env + 0.4 * r_edge)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VadLagPeak {
+    lag_bins: isize,
+    score: f64,
+    second: f64,
+    at_zero: f64,
+    z: f64,
+}
+
+fn search_vad_lag(
+    a_env: &[f64],
+    a_edge: &[f64],
+    s_env: &[f64],
+    s_edge: &[f64],
+    a_lo: usize,
+    a_len: usize,
+    min_lag: isize,
+    max_lag: isize,
+    coarse_step: isize,
+) -> Option<VadLagPeak> {
+    let mut coarse: Vec<(isize, f64)> = Vec::new();
+    let mut lag = min_lag;
+    while lag <= max_lag {
+        if let Some(sc) = score_vad_lag(a_env, a_edge, s_env, s_edge, a_lo, a_len, lag) {
+            coarse.push((lag, sc));
+        }
+        lag += coarse_step.max(1);
+    }
+    if coarse.len() < 12 { return None; }
+    let mean = coarse.iter().map(|x| x.1).sum::<f64>() / coarse.len() as f64;
+    let var = coarse.iter().map(|x| (x.1 - mean) * (x.1 - mean)).sum::<f64>() / coarse.len() as f64;
+    let std = var.sqrt().max(1e-6);
+
+    // Refine top 5 separated coarse peaks at 1-bin (50 ms) resolution.
+    let mut ranked = coarse.clone();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut seeds: Vec<isize> = Vec::with_capacity(5);
+    for (l, _) in ranked {
+        if seeds.iter().all(|&s| (s - l).abs() > coarse_step * 2) {
+            seeds.push(l);
+            if seeds.len() >= 5 { break; }
+        }
+    }
+    let mut fine: Vec<(isize, f64)> = Vec::new();
+    let radius = coarse_step + 2;
+    for seed in seeds {
+        let lo = (seed - radius).max(min_lag);
+        let hi = (seed + radius).min(max_lag);
+        for l in lo..=hi {
+            if let Some(sc) = score_vad_lag(a_env, a_edge, s_env, s_edge, a_lo, a_len, l) {
+                fine.push((l, sc));
+            }
+        }
+    }
+    let &(best_lag, best_score) = fine.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    // Second-best score outside ±0.5 s (10 bins) from best_lag.
+    let second_coarse = coarse.iter().filter(|&&(l, _)| (l - best_lag).abs() > 10).map(|x| x.1).fold(f64::NEG_INFINITY, f64::max);
+    let second_fine = fine.iter().filter(|&&(l, _)| (l - best_lag).abs() > 10).map(|x| x.1).fold(f64::NEG_INFINITY, f64::max);
+    let second = second_coarse.max(second_fine);
+    let at_zero = score_vad_lag(a_env, a_edge, s_env, s_edge, a_lo, a_len, 0).unwrap_or(0.0);
+    let z = (best_score - mean) / std;
+    Some(VadLagPeak { lag_bins: best_lag, score: best_score, second: if second.is_finite() { second } else { 0.0 }, at_zero, z })
+}
+
+fn single_offset_piece(lag_secs: f64, total_ref: f64) -> Vec<Piece> {
+    if lag_secs >= 0.0 {
+        vec![Piece { ref_start: 0.0, ref_end: total_ref.max(1.0), play_start: lag_secs }]
+    } else {
+        let ref_start = -lag_secs;
+        vec![Piece { ref_start, ref_end: total_ref.max(ref_start + 1.0), play_start: 0.0 }]
+    }
+}
+
+/// Pure-Rust zero-model acoustic VAD envelope alignment.
+/// Returns:
+/// - `Some(vec![])`: confidently already in step (`|lag| < 0.30 s`)
+/// - `Some(pieces)`: confidently aligned (single offset or piecewise multi-window map)
+/// - `None`: insufficient signal or rejected by strict anti-hallucination gate
+pub fn align_by_vad(samples_16k: &[f32], segments: &[crate::model::Segment]) -> Option<Vec<Piece>> {
+    if segments.len() < 5 || samples_16k.len() < 16_000 * 20 { return None; }
+    let audio_secs = samples_16k.len() as f64 / 16_000.0;
+    let last_ref_end = segments.iter().map(|s| s.end).fold(0.0f64, f64::max);
+    if last_ref_end < 10.0 { return None; }
+
+    let vad = crate::vad::detect_speech_and_silences(samples_16k, 16_000);
+    if vad.frame_speech.is_empty() { return None; }
+    let a_bins = (audio_secs / VAD_BIN_SECS).floor() as usize;
+    if a_bins < 400 { return None; }
+    // 50 ms bin = 5 VAD hop frames (10 ms each).
+    let mut a_env = vec![0.0f64; a_bins];
+    for k in 0..a_bins {
+        let f0 = k * 5;
+        let f1 = (f0 + 5).min(vad.frame_speech.len());
+        if f1 > f0 {
+            let active = vad.frame_speech[f0..f1].iter().filter(|&&b| b).count();
+            a_env[k] = active as f64 / (f1 - f0) as f64;
+        }
+    }
+    let speech_ratio = a_env.iter().sum::<f64>() / a_bins as f64;
+    if !(0.08..=0.96).contains(&speech_ratio) { return None; }
+
+    let s_bins = ((last_ref_end / VAD_BIN_SECS).ceil() as usize + 1).max(400);
+    let s_env = build_sub_envelope(segments, s_bins);
+    let sub_ratio = s_env.iter().sum::<f64>() / s_bins as f64;
+    if !(0.06..=0.97).contains(&sub_ratio) { return None; }
+
+    let a_edge = smooth_onset_edges(&a_env);
+    let s_edge = smooth_onset_edges(&s_env);
+
+    // Cap global search span to first 600 s so runtime stays ~10-20 ms even on 3-hour shows.
+    let global_len = a_bins.min((600.0 / VAD_BIN_SECS) as usize);
+    let global_peak = search_vad_lag(
+        &a_env, &a_edge, &s_env, &s_edge,
+        0, global_len,
+        -VAD_MAX_LAG_BINS, VAD_MAX_LAG_BINS, 4,
+    );
+
+    let global_lag_secs = global_peak.map(|p| p.lag_bins as f64 * VAD_BIN_SECS);
+    let global_shifted_ok = global_peak.is_some_and(|p| {
+        let lag_s = p.lag_bins as f64 * VAD_BIN_SECS;
+        lag_s.abs() >= 0.30
+            && p.z >= 3.5
+            && p.score >= 0.22
+            && (p.score - p.second) >= 0.05
+            && (p.score - p.at_zero) >= 0.06
+    });
+    let global_same_ok = global_peak.is_some_and(|p| {
+        let lag_s = p.lag_bins as f64 * VAD_BIN_SECS;
+        lag_s.abs() < 0.30 && p.z >= 3.0 && p.score >= 0.22
+    });
+
+    // Multi-window drift / mid-roll ad detection when audio >= 270 s.
+    if audio_secs >= 270.0 {
+        let win_bins = (VAD_WIN_SECS / VAD_BIN_SECS) as usize;
+        let hop_bins = (VAD_HOP_SECS / VAD_BIN_SECS) as usize;
+        let mut anchors: Vec<(f64, f64)> = Vec::new();
+        let mut lo = 0usize;
+        while lo + (win_bins / 2) <= a_bins {
+            let len = win_bins.min(a_bins - lo);
+            if len >= (90.0 / VAD_BIN_SECS) as usize {
+                let center_lag = global_peak.filter(|p| p.z >= 2.5).map(|p| p.lag_bins).unwrap_or(0);
+                let min_l = (center_lag - VAD_MAX_LAG_BINS).max(-VAD_MAX_LAG_BINS * 2);
+                let max_l = (center_lag + VAD_MAX_LAG_BINS).min(VAD_MAX_LAG_BINS * 2);
+                if let Some(wp) = search_vad_lag(&a_env, &a_edge, &s_env, &s_edge, lo, len, min_l, max_l, 4) {
+                    if wp.z >= 3.2 && wp.score >= 0.26 && (wp.score - wp.second) >= 0.05 {
+                        let play_center = (lo as f64 + len as f64 * 0.5) * VAD_BIN_SECS;
+                        let lag_s = wp.lag_bins as f64 * VAD_BIN_SECS;
+                        let ref_center = play_center - lag_s;
+                        if ref_center >= 0.0 {
+                            anchors.push((ref_center, play_center));
+                        }
+                    }
+                }
+            }
+            if lo + win_bins >= a_bins { break; }
+            lo += hop_bins;
+        }
+        if anchors.len() >= 2 {
+            let offsets: Vec<f64> = anchors.iter().map(|&(r, p)| p - r).collect();
+            let min_o = offsets.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_o = offsets.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if max_o - min_o >= 1.5 {
+                let pieces = map_anchors_with_tol(&anchors, 1.5);
+                if !pieces.is_empty() {
+                    return Some(pieces);
+                }
+            } else if let Some(ref_off) = global_lag_secs.filter(|_| global_shifted_ok) {
+                return Some(single_offset_piece(ref_off, last_ref_end));
+            } else {
+                let mut sorted = offsets;
+                sorted.sort_by(f64::total_cmp);
+                let med = sorted[sorted.len() / 2];
+                if med.abs() < 0.30 { return Some(vec![]); }
+                return Some(single_offset_piece(med, last_ref_end));
+            }
+        }
+    }
+
+    if global_shifted_ok {
+        return Some(single_offset_piece(global_lag_secs?, last_ref_end));
+    }
+    if global_same_ok {
+        return Some(vec![]);
+    }
+    None
+}
+
+/// Decodes up to the first 1200 s of `path` and runs `align_by_vad`.
+pub fn align_file_by_vad(path: &Path, segments: &[crate::model::Segment]) -> Result<Option<Vec<Piece>>> {
+    let pcm = decode_16k_mono_limited(path, 1200.0)?;
+    Ok(align_by_vad(&pcm, segments))
+}
+
 /// Where to listen first: every `step` seconds through a file of `secs`.
 pub fn probe_starts(secs: f64, step: f64) -> Vec<f64> {
     let mut v = Vec::new();
@@ -759,6 +1123,98 @@ mod tests {
         let flat = vec![0.05f32; n_samples];
         let unchanged = refine_anchor_vad(&subs, &flat, play_start, (105.0, 117.34));
         assert_eq!(unchanged, (105.0, 117.34));
+    }
+
+    fn synth_vad_episode(segments: &[crate::model::Segment], duration_secs: f64, offset_at: impl Fn(f64) -> f64) -> Vec<f32> {
+        let n = (duration_secs * 16_000.0).ceil() as usize;
+        let mut pcm = vec![0.0f32; n];
+        let mut rng: u32 = 0x9E37_79B9;
+        let mut next_noise = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+        for (i, sample) in pcm.iter_mut().enumerate() {
+            let play_t = i as f64 / 16_000.0;
+            let off = offset_at(play_t);
+            let ref_t = play_t - off;
+            let active = segments.iter().any(|s| ref_t >= s.start && ref_t <= s.end);
+            let carrier = (2.0 * std::f64::consts::PI * 210.0 * play_t).sin() as f32 * 0.25
+                + next_noise() * 0.12;
+            *sample = if active { carrier } else { next_noise() * 0.002 };
+        }
+        pcm
+    }
+
+    fn asymmetric_speech_segments(total_secs: f64) -> Vec<crate::model::Segment> {
+        use crate::model::Segment;
+        let mut segs = Vec::new();
+        let mut t = 1.5;
+        let mut x: u32 = 42;
+        while t + 3.0 < total_secs {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let dur = 1.0 + ((x % 320) as f64) / 100.0; // 1.0 .. 4.2 s
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let gap = 0.6 + ((x % 350) as f64) / 100.0; // 0.6 .. 4.1 s
+            segs.push(Segment { speaker: None, start: t, end: (t + dur).min(total_secs), text: "speech".into(), words: None });
+            t += dur + gap;
+        }
+        segs
+    }
+
+    #[test]
+    fn align_by_vad_detects_positive_shift() {
+        let segs = asymmetric_speech_segments(140.0);
+        let pcm = synth_vad_episode(&segs, 150.0, |_| 4.35);
+        let pieces = align_by_vad(&pcm, &segs).expect("should align +4.35 s");
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        let off = pieces[0].play_start - pieces[0].ref_start;
+        assert!((off - 4.35).abs() <= 0.15, "expected +4.35 s, got {off:.3} s");
+    }
+
+    #[test]
+    fn align_by_vad_detects_negative_shift() {
+        let segs = asymmetric_speech_segments(140.0);
+        let pcm = synth_vad_episode(&segs, 145.0, |_| -2.80);
+        let pieces = align_by_vad(&pcm, &segs).expect("should align -2.80 s");
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        let off = pieces[0].play_start - pieces[0].ref_start;
+        assert!((off - (-2.80)).abs() <= 0.15, "expected -2.80 s, got {off:.3} s");
+        assert!(pieces[0].play_start >= 0.0, "play_start must be non-negative: {:?}", pieces[0]);
+    }
+
+    #[test]
+    fn align_by_vad_returns_empty_when_in_step() {
+        let segs = asymmetric_speech_segments(140.0);
+        let pcm = synth_vad_episode(&segs, 142.0, |_| 0.0);
+        let pieces = align_by_vad(&pcm, &segs).expect("should confidently detect in-step");
+        assert!(pieces.is_empty(), "expected empty pieces for 0.0s offset, got {pieces:?}");
+    }
+
+    #[test]
+    fn align_by_vad_detects_mid_roll_ad_split() {
+        let segs = asymmetric_speech_segments(600.0);
+        // 0..300 s plays at 0.0 offset; 300..330 s is a 30 s inserted ad; 330..630 s plays at +30.0 s offset.
+        let pcm = synth_vad_episode(&segs, 635.0, |play_t| if play_t < 300.0 { 0.0 } else if play_t < 330.0 { -9999.0 } else { 30.0 });
+        let pieces = align_by_vad(&pcm, &segs).expect("should detect mid-roll split");
+        assert!(pieces.len() >= 2, "expected >= 2 pieces for mid-roll ad split, got {pieces:?}");
+        let off_early = pieces.first().unwrap().play_start - pieces.first().unwrap().ref_start;
+        let off_late = pieces.last().unwrap().play_start - pieces.last().unwrap().ref_start;
+        assert!(off_early.abs() <= 0.25, "expected early offset ~0.0, got {off_early:.3}");
+        assert!((off_late - 30.0).abs() <= 0.25, "expected late offset ~30.0, got {off_late:.3}");
+    }
+
+    #[test]
+    fn align_by_vad_rejects_uncorrelated_noise() {
+        let segs = asymmetric_speech_segments(120.0);
+        let n = 120 * 16_000;
+        let mut rng: u32 = 1234567;
+        let pcm: Vec<f32> = (0..n).map(|_| {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            (rng as f32 / u32::MAX as f32) * 2.0 - 1.0 * 0.2
+        }).collect();
+        assert!(align_by_vad(&pcm, &segs).is_none(), "flat noise must be rejected");
     }
 }
 

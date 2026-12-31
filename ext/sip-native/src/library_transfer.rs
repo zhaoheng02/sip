@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on zip, dom_query, serde_json, chrono, dirs, rss_db::{PersonalFeed, RssArticle, HighlightItem, SyncedArticleMeta}, kindle_sync, web_archive, state::SipState
- * [OUTPUT]: exports ImportFormat, detect_import_format, preview_import_file, import_library_file, and export_full_library_zip
+ * [OUTPUT]: 完整备份逐篇写入正文，成功后才替换目标文件，并可导回。exports ImportFormat, detect_import_format, preview_import_file, import_library_file, and export_full_library_zip
  * [POS]: Universal read-it-later migration engine (16 formats auto-detected, incl. Pocket/Instapaper/Readwise/Omnivore/Matter/Raindrop/GoodLinks/Wallabag/Texthyper/Bookmarks/Kindle/URLs) and sovereign full-library ZIP exporter
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -545,10 +545,18 @@ fn parse_entries_for_format(format: ImportFormat, raw: &str) -> Result<Vec<Parse
             } else {
                 Vec::new()
             };
+            // Sip 备份把划线放在顶层，用 sourceId 关联文章。
+            let mut by_source: HashMap<&str, Vec<&Value>> = HashMap::new();
+            for h in val.get("highlights").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(id) = h.get("sourceId").and_then(Value::as_str) {
+                    by_source.entry(id).or_default().push(h);
+                }
+            }
             for item in list {
                 let url = item
                     .get("url")
                     .or_else(|| item.get("given_url"))
+                    .or_else(|| item.get("link"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim()
@@ -563,6 +571,7 @@ fn parse_entries_for_format(format: ImportFormat, raw: &str) -> Result<Vec<Parse
                     .to_string();
                 let author = item
                     .get("author")
+                    .or_else(|| item.get("sourceName"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim()
@@ -602,11 +611,13 @@ fn parse_entries_for_format(format: ImportFormat, raw: &str) -> Result<Vec<Parse
                     }
                 }
                 let is_read = item.get("is_archived").and_then(Value::as_bool).unwrap_or(false)
+                    || item.get("isRead").and_then(Value::as_bool).unwrap_or(false)
                     || item.get("isArchived").and_then(Value::as_bool).unwrap_or(false)
                     || item.get("archived_at").map(|v| !v.is_null()).unwrap_or(false)
                     || item.get("readAt").map(|v| !v.is_null() && v.as_i64().unwrap_or(0) > 0).unwrap_or(false)
                     || item.get("state").and_then(Value::as_str) == Some("ARCHIVED");
                 let is_bookmarked = item.get("is_starred").and_then(Value::as_bool).unwrap_or(false)
+                    || item.get("isBookmarked").and_then(Value::as_bool).unwrap_or(false)
                     || item.get("liked").and_then(Value::as_bool).unwrap_or(false)
                     || item.get("starred").and_then(Value::as_bool).unwrap_or(false);
                 let ts_str = item
@@ -614,6 +625,7 @@ fn parse_entries_for_format(format: ImportFormat, raw: &str) -> Result<Vec<Parse
                     .or_else(|| item.get("savedAt"))
                     .or_else(|| item.get("created_at"))
                     .or_else(|| item.get("addedAt"))
+                    .or_else(|| item.get("publishedTs"))
                     .map(|v| match v {
                         Value::String(s) => s.clone(),
                         Value::Number(n) => n.to_string(),
@@ -623,35 +635,52 @@ fn parse_entries_for_format(format: ImportFormat, raw: &str) -> Result<Vec<Parse
                 let ts = parse_ts_ms(&ts_str, now_ms);
 
                 let mut highlights = Vec::new();
-                for hk in ["highlights", "annotations"] {
-                    if let Some(harr) = item.get(hk).and_then(Value::as_array) {
-                        for h in harr {
-                            let q = h
-                                .get("quote")
-                                .and_then(|v| v.as_str().or_else(|| v.get("exact").and_then(Value::as_str)))
-                                .or_else(|| h.get("quoteOrig").and_then(Value::as_str))
-                                .or_else(|| h.get("text").and_then(Value::as_str))
-                                .unwrap_or("")
-                                .trim()
-                                .to_string();
-                            if q.is_empty() { continue; }
-                            let note = h
-                                .get("comment")
-                                .or_else(|| h.get("annotation"))
-                                .or_else(|| h.get("note"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim()
-                                .to_string();
-                            let color = h
-                                .get("color")
-                                .and_then(Value::as_str)
-                                .map(normalize_color)
-                                .unwrap_or("amber")
-                                .to_string();
-                            highlights.push(ParsedHighlight { quote: q, note, color, tags: Vec::new(), created_ts: ts });
-                        }
-                    }
+                let own = ["highlights", "annotations"]
+                    .into_iter()
+                    .filter_map(|hk| item.get(hk).and_then(Value::as_array))
+                    .flatten();
+                let linked = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| by_source.remove(id))
+                    .unwrap_or_default();
+                for h in own.chain(linked) {
+                    let q = h
+                        .get("quote")
+                        .and_then(|v| v.as_str().or_else(|| v.get("exact").and_then(Value::as_str)))
+                        .or_else(|| h.get("quoteOrig").and_then(Value::as_str))
+                        .or_else(|| h.get("text").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if q.is_empty() { continue; }
+                    let note = h
+                        .get("comment")
+                        .or_else(|| h.get("annotation"))
+                        .or_else(|| h.get("note"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let color = h
+                        .get("color")
+                        .and_then(Value::as_str)
+                        .map(normalize_color)
+                        .unwrap_or("amber")
+                        .to_string();
+                    highlights.push(ParsedHighlight {
+                        quote: q,
+                        note,
+                        color,
+                        tags: h
+                            .get("tags")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|t| t.as_str().map(str::to_string))
+                            .collect(),
+                        created_ts: h.get("createdAt").and_then(Value::as_i64).filter(|t| *t > 0).unwrap_or(ts),
+                    });
                 }
 
                 entries.push(ParsedEntry {
@@ -843,7 +872,7 @@ pub fn import_library_file(state: &SipState, path_str: &str) -> Result<Value> {
         {
             let db = state.rss_db.lock();
             for kind in ["book", "article", "obsidian"] {
-                if let Ok(hls) = db.list_highlights(Some(kind), None) {
+                if let Ok(hls) = db.list_all_highlights(Some(kind)) {
                     for h in hls {
                         let k: String = h.quote_orig.chars().filter(|c| c.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(c)).flat_map(|c| c.to_lowercase()).collect();
                         existing_keys.insert((h.source_id, k));
@@ -908,15 +937,13 @@ pub fn import_library_file(state: &SipState, path_str: &str) -> Result<Value> {
     let mut existing_hls: HashSet<(String, String)> = HashSet::new();
     {
         let db = state.rss_db.lock();
-        if let Ok(arts) = db.list_articles(None, None, None, None, false, false, None, 10_000) {
-            for a in arts {
-                let k = normalize_url_key(&a.link);
-                if !k.is_empty() {
-                    url_to_id.insert(k, a.id);
-                }
+        for (link, id) in db.list_all_article_links()? {
+            let k = normalize_url_key(&link);
+            if !k.is_empty() {
+                url_to_id.insert(k, id);
             }
         }
-        if let Ok(hls) = db.list_highlights(None, None) {
+        if let Ok(hls) = db.list_all_highlights(None) {
             for h in hls {
                 existing_hls.insert((h.source_id, h.quote_orig.trim().to_lowercase()));
             }
@@ -1015,6 +1042,7 @@ pub fn import_library_file(state: &SipState, path_str: &str) -> Result<Value> {
                 position_order: h_idx as f64,
                 external_id: String::new(),
                 color_updated_at: 0,
+                range_updated_at: 0,
             });
             highlights_added += 1;
         }
@@ -1119,31 +1147,72 @@ pub fn export_full_library_zip(state: &SipState, payload: &Value) -> Result<Valu
         .unwrap_or_else(|| state.data_dir.join("exports"));
     std::fs::create_dir_all(&output_dir)?;
 
-    let (feeds, articles, highlights, folders) = {
-        let db = state.rss_db.lock();
-        let feeds = db.list_personal_feeds().unwrap_or_default();
-        let articles = db
-            .list_articles(None, None, None, None, false, false, None, 20_000)
-            .unwrap_or_default();
-        let mut hls = db.list_highlights(None, None).unwrap_or_default();
-        let mut doc_notes = db
-            .list_article_doc_notes_as_highlights(None, None, 5000)
-            .unwrap_or_default();
-        hls.append(&mut doc_notes);
-        let folders = db.list_feed_folders();
-        (feeds, articles, hls, folders)
+    // 读取失败时直接报错，不能产出看似完整的空备份。
+    let (feeds, article_ids, highlights, folders) = {
+        let db = state.rss_read();
+        let mut hls = db.list_all_highlights(None)?;
+        hls.append(&mut db.list_article_doc_notes_as_highlights(None, None, i64::MAX)?);
+        (db.list_personal_feeds()?, db.list_all_article_ids()?, hls, db.list_feed_folders())
     };
-    let books = state.book_db.lock().list_books().unwrap_or_default();
+    let books = state.book_db.lock().list_books()?;
     let books_count = books.len();
 
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let file_name = format!("sip-library-export-{stamp}.zip");
     let dest = output_dir.join(&file_name);
-    let file = std::fs::File::create(&dest)?;
-    let mut zip = ZipWriter::new(file);
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    // 先写同目录的临时文件，全部成功后再改名。中途失败会自动清理。
+    let mut part = tempfile::Builder::new().prefix(".sip-export-").tempfile_in(&output_dir)?;
+    let mut zip = ZipWriter::new(part.as_file_mut());
+    // 正文较多时单个条目可能超过 4 GB。
+    let opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .large_file(true);
 
-    // 1. README.txt
+    // 1. articles.json。逐篇读取并写入，同时收集后续清单所需的字段。
+    let mut articles_count = 0usize;
+    let mut pocket_csv = String::from("title,url,time_added,tags,status\n");
+    let mut bookmarks = String::new();
+    zip.start_file("articles.json", opts)?;
+    write!(zip, "{{\"exportedAt\":{},\"app\":\"Sip\",\"folders\":", json!(chrono::Utc::now().to_rfc3339()))?;
+    serde_json::to_writer(&mut zip, &folders)?;
+    zip.write_all(b",\"feeds\":")?;
+    serde_json::to_writer(&mut zip, &feeds)?;
+    zip.write_all(b",\"articles\":[")?;
+    for id in &article_ids {
+        // 每篇单独取锁，导出期间仍可阅读。
+        let Some(a) = state.rss_read().get_article(id)? else {
+            continue;
+        };
+        zip.write_all(if articles_count == 0 { b"\n" } else { b",\n" })?;
+        serde_json::to_writer(&mut zip, &a)?;
+        articles_count += 1;
+
+        // articles.csv（兼容 Pocket）
+        let status = if a.is_read { "archive" } else { "unread" };
+        let ts_sec = a.published_ts / 1000;
+        pocket_csv.push_str(&format!(
+            "{},{},{},{},{}\n",
+            csv_escape(&a.title),
+            csv_escape(&a.link),
+            ts_sec,
+            csv_escape(&a.labels.join("|")),
+            status
+        ));
+        if a.link.starts_with("http") {
+            bookmarks.push_str(&format!(
+                "  <DT><A HREF=\"{}\" ADD_DATE=\"{}\" TAGS=\"{}\">{}</A>\n",
+                html_esc(&a.link),
+                ts_sec.max(0),
+                html_esc(&a.labels.join(",")),
+                html_esc(&a.title),
+            ));
+        }
+    }
+    zip.write_all(b"\n],\"highlights\":")?;
+    serde_json::to_writer(&mut zip, &highlights)?;
+    zip.write_all(b"}\n")?;
+
+    // 2. README.txt。数量取实际写入的结果。
     let readme = format!(
         "Sip · 细品 全库主权备份\n\
 导出时间：{}\n\
@@ -1158,40 +1227,14 @@ pub fn export_full_library_zip(state: &SipState, payload: &Value) -> Result<Valu
 - articles/*.html          独立离线文章 HTML 快照\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
         feeds.len(),
-        articles.len(),
+        articles_count,
         highlights.len(),
         books_count
     );
     zip.start_file("README.txt", opts)?;
     zip.write_all(readme.as_bytes())?;
 
-    // 2. articles.json
-    let full_json = json!({
-        "exportedAt": chrono::Utc::now().to_rfc3339(),
-        "app": "Sip",
-        "folders": folders,
-        "feeds": feeds,
-        "articles": articles,
-        "highlights": highlights,
-    });
-    zip.start_file("articles.json", opts)?;
-    zip.write_all(serde_json::to_string_pretty(&full_json)?.as_bytes())?;
-
     // 3. articles.csv (Pocket compatible)
-    let mut pocket_csv = String::from("title,url,time_added,tags,status\n");
-    for a in &articles {
-        let status = if a.is_read { "archive" } else { "unread" };
-        let ts_sec = a.published_ts / 1000;
-        let tags = a.labels.join("|");
-        pocket_csv.push_str(&format!(
-            "{},{},{},{},{}\n",
-            csv_escape(&a.title),
-            csv_escape(&a.link),
-            ts_sec,
-            csv_escape(&tags),
-            status
-        ));
-    }
     zip.start_file("articles.csv", opts)?;
     zip.write_all(pocket_csv.as_bytes())?;
 
@@ -1236,20 +1279,7 @@ pub fn export_full_library_zip(state: &SipState, payload: &Value) -> Result<Valu
 
     // 6. bookmarks.html (Netscape Bookmark HTML)
     let mut bm = String::from("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Sip Bookmarks</TITLE>\n<H1>Sip 书签与文章</H1>\n<DL><p>\n");
-    for a in &articles {
-        if !a.link.starts_with("http") {
-            continue;
-        }
-        let ts_sec = (a.published_ts / 1000).max(0);
-        let tags = a.labels.join(",");
-        bm.push_str(&format!(
-            "  <DT><A HREF=\"{}\" ADD_DATE=\"{}\" TAGS=\"{}\">{}</A>\n",
-            html_esc(&a.link),
-            ts_sec,
-            html_esc(&tags),
-            html_esc(&a.title),
-        ));
-    }
+    bm.push_str(&bookmarks);
     bm.push_str("</DL><p>\n");
     zip.start_file("bookmarks.html", opts)?;
     zip.write_all(bm.as_bytes())?;
@@ -1322,7 +1352,10 @@ pub fn export_full_library_zip(state: &SipState, payload: &Value) -> Result<Valu
     let mut html_count = 0usize;
     if include_offline_html {
         let mut used_names = HashSet::new();
-        for a in &articles {
+        for id in &article_ids {
+            let Some(a) = state.rss_read().get_article(id)? else {
+                continue;
+            };
             let short = crate::rss_api::sha256_short(&a.id);
             let mut fname = format!("articles/{}-{}.html", safe_slug(&a.title), &short[..short.len().min(8)]);
             if !used_names.insert(fname.clone()) {
@@ -1330,9 +1363,9 @@ pub fn export_full_library_zip(state: &SipState, payload: &Value) -> Result<Valu
             }
             let archived_path = archive_file_path(state, &a.id);
             let html_bytes = if archived_path.is_file() {
-                std::fs::read(&archived_path).unwrap_or_else(|_| build_standalone_article_html(a).into_bytes())
+                std::fs::read(&archived_path).unwrap_or_else(|_| build_standalone_article_html(&a).into_bytes())
             } else {
-                build_standalone_article_html(a).into_bytes()
+                build_standalone_article_html(&a).into_bytes()
             };
             zip.start_file(&fname, opts)?;
             zip.write_all(&html_bytes)?;
@@ -1341,13 +1374,15 @@ pub fn export_full_library_zip(state: &SipState, payload: &Value) -> Result<Valu
     }
 
     zip.finish()?;
+    part.as_file().sync_all()?;
+    part.persist(&dest).map_err(|e| e.error)?;
     let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     Ok(json!({
         "ok": true,
         "path": dest.to_string_lossy(),
         "fileName": file_name,
         "bytes": bytes,
-        "articlesCount": articles.len(),
+        "articlesCount": articles_count,
         "highlightsCount": highlights.len(),
         "booksCount": books_count,
         "htmlCount": html_count,
@@ -1435,5 +1470,86 @@ mod tests {
         assert!(names.contains(&"highlights.md".to_string()));
         assert!(names.contains(&"bookmarks.html".to_string()));
         assert!(names.contains(&"books-manifest.json".to_string()));
+    }
+
+    #[test]
+    fn full_backup_exceeds_list_limits_keeps_bodies_and_imports_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = crate::test_state::make_test_state(&tmp.path().join("data"));
+        let highlight = |i: usize, kind: &str| HighlightItem {
+            id: format!("h-{kind}-{i}"),
+            source_kind: kind.into(),
+            source_id: if kind == "book" { "book-1".into() } else { format!("a-{i}") },
+            source_title: "标题".into(),
+            source_author: String::new(),
+            source_url: String::new(),
+            quote_orig: format!("{kind} quote {i}"),
+            quote_zh: String::new(),
+            note: format!("note {i}"),
+            time_label: String::new(),
+            timestamp_sec: None,
+            created_at: 1_700_000_000_000 + i as i64,
+            color: "amber".into(),
+            tags: vec!["旧".into()],
+            anchor_json: "{}".into(),
+            position_order: 0.0,
+            external_id: String::new(),
+            color_updated_at: 0,
+            range_updated_at: 0,
+        };
+        let articles: Vec<RssArticle> = (0..620)
+            .map(|i| RssArticle {
+                id: format!("a-{i}"),
+                source_id: "feed".into(),
+                source_name: "来源".into(),
+                origin: "personal".into(),
+                title: format!("Post {i}"),
+                link: format!("https://example.com/{i}"),
+                published_ts: 1_700_000_000_000 + i as i64,
+                content_html: Some(format!("<p>完整正文 {i}</p>")),
+                ..Default::default()
+            })
+            .collect();
+        {
+            let mut db = state.rss_db.lock();
+            db.upsert_articles(&articles).unwrap();
+            // 书籍划线较新。旧逻辑会让它们占满名额，文章划线一条都不剩。
+            for i in 0..550 {
+                db.insert_highlight(&highlight(i, "article")).unwrap();
+                db.insert_highlight(&highlight(i + 1000, "book")).unwrap();
+            }
+            db.set_read("a-0", true).unwrap();
+            assert_eq!(db.list_highlights(None, None).unwrap().len(), 500);
+            assert_eq!(db.list_all_non_book_highlights().unwrap().len(), 550);
+            assert_eq!(db.list_book_highlights("book-1").unwrap().len(), 550);
+        }
+        let out_dir = tmp.path().join("out");
+        let res = export_full_library_zip(&state, &json!({ "outputDir": out_dir.to_string_lossy() })).unwrap();
+        assert_eq!(res["articlesCount"], 620);
+        assert_eq!(res["highlightsCount"], 1100);
+        assert_eq!(res["htmlCount"], 620);
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 1, "不应遗留临时文件");
+
+        let path = res["path"].as_str().unwrap();
+        let mut archive = ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut raw = String::new();
+        archive.by_name("articles.json").unwrap().read_to_string(&mut raw).unwrap();
+        let data: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(data["highlights"].as_array().unwrap().len(), 1100);
+        let oldest = data["articles"].as_array().unwrap().last().unwrap();
+        assert_eq!(oldest["id"], "a-0");
+        assert_eq!(oldest["contentHtml"], "<p>完整正文 0</p>");
+        let mut readme = String::new();
+        archive.by_name("README.txt").unwrap().read_to_string(&mut readme).unwrap();
+        assert!(readme.contains("文章：620") && readme.contains("划线笔记：1100"));
+
+        let other = crate::test_state::make_test_state(&tmp.path().join("other"));
+        let imported = import_library_file(&other, path).unwrap();
+        assert_eq!(imported["articlesAdded"], 620);
+        assert_eq!(imported["highlightsAdded"], 550);
+        // 再次导入须识别全部旧内容。
+        let again = import_library_file(&other, path).unwrap();
+        assert_eq!(again["articlesAdded"], 0);
+        assert_eq!(again["highlightsAdded"], 0);
     }
 }

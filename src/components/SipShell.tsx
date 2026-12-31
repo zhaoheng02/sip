@@ -1,24 +1,28 @@
 /**
- * [INPUT]: assistant 提供按划线编号练习的入口。mediaReading 提供节目专注状态。 CLI 更新状态留在设置页。VideoDownloadDialog 统一视频下载确认。BookshelfView 注册书架查找和逐层退出。SubscriptionRemoveDialog 统一确认侧栏和发现页的退订。DiscoverHeader 和 SettingsView 注册当前查找框。navigation 提供栏目历史方向。workspaceLayout 分配窗口宽度。SipDialog 提供跨弹窗的反馈层。FontPicker 提供全局本机字体选择器。自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。MediaLightbox 提供全局全屏图片灯箱。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
- * [OUTPUT]: 灯箱按当前图片传入原帖地址。节目专注期间收起导航与列表。Esc 逐层关闭小画面和专注。 设置内 Mod+F 查找设置，Esc 先清空查询。侧栏和键盘共用后退与前进。优先返回关联文章、设置、预览和漫步。专注和全屏期间推迟更新建议。专注阅读保留当前文章和伴读状态。窄窗按需显示订阅侧栏。Esc 先关弹层，再收起侧栏或伴读栏。Mod+F 重新聚焦列表搜索。输入结束后可用 J/K 浏览结果，在播放页查找字幕。窗口前后台切换同步触发阅读心跳刷盘（`handleAppLifecycleChange`）。裸单键快捷键严格按活跃视图作用域隔离（文章阅读 / 音视频 / 电子书 / 漫步 / 灯箱 / 动态卡片），知识本（含生词拼写）、书架、发现与设置页不响应文章/媒体单字母快捷键。L 仅在媒体页快进，灯箱激活时 ←/→/H/L/Home/End 切图、=/−/0 缩放、O 打开原图、Esc 优先退出灯箱。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。漫步页支持 ←/→、J/K 与空格切换并受弹层守卫拦截。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with scoped global keyboard shortcuts and zero redundant top TitleBar
+ * [INPUT]: 活动、图表、灯箱和登录只在首次使用时挂载。sipEnterMotion 根据系统动效偏好显示剪贴板提示。appIcons 监听挑战回执。orderedDownloads 判断右下角占用。mediaReading 提供节目专注状态。 CLI 更新状态留在设置页。VideoDownloadDialog 统一视频下载确认。BookshelfView 注册书架查找和逐层退出。SubscriptionRemoveDialog 统一确认侧栏和发现页的退订。DiscoverHeader 和 SettingsView 注册当前查找框。navigation 提供栏目历史方向。workspaceLayout 分配窗口宽度。SipDialog 提供跨弹窗的反馈层。FontPicker 提供全局本机字体选择器。自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。MediaLightbox 提供全局全屏图片灯箱。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
+ * [OUTPUT]: 按当前栏目分派翻屏键。小歪仅在空闲浏览期间提醒。专注、弹窗和后台期间推迟图标奖励。灯箱按当前图片传入原帖地址。节目专注期间收起导航与列表。Esc 逐层关闭小画面和专注。 设置内 Mod+F 查找设置，Esc 先清空查询。侧栏和键盘共用后退与前进。优先返回关联文章、设置、预览和漫步。专注和全屏期间推迟更新建议。专注阅读保留当前文章和伴读状态。窄窗按需显示订阅侧栏。Esc 先关弹层，再收起侧栏或伴读栏。Mod+F 重新聚焦列表搜索。输入结束后可用 J/K 浏览结果，在播放页查找字幕。窗口前后台切换同步触发阅读心跳刷盘（`handleAppLifecycleChange`）。裸单键快捷键严格按活跃视图作用域隔离（文章阅读 / 音视频 / 电子书 / 漫步 / 灯箱 / 动态卡片），知识本（含生词拼写）、书架、发现与设置页不响应文章/媒体单字母快捷键。L 仅在媒体页快进，灯箱激活时 ←/→/H/L/Home/End 切图、=/−/0 缩放、O 打开原图、Esc 优先退出灯箱。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。漫步页支持 ←/→、J/K 与空格切换并受弹层守卫拦截。启动直接进入工作区。选文快捷键与阅读快捷键共用按键时，有选区优先执行选文动作。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with scoped global keyboard shortcuts and zero redundant top TitleBar
  * [POS]: Top-level UI shell orchestrating full-height 3-pane layout, Knowledge Studio views, global keymap, and modals
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Clipboard, cleanup, colorScheme, computed, createMotion, effect, keymap, lifecycle, openUrl, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, cleanup, colorScheme, computed, effect, keymap, lifecycle, openUrl, signal, Text, View, windowSize } from "nsh";
+import { sipEnterMotion } from "../utils/motion";
 import { Window } from "nsh/desktop";
 import { activeThemePalette, SIP_LAYOUT } from "../utils/tokens";
 import { fitWorkspace } from "../utils/workspaceLayout";
 import { mediaFocus, mediaFocused, exitMediaFocus } from "../store/mediaReading";
+import { stopActiveVideo } from "../store/videoPlayback";
 import { classifyClipboardUrl, type ClassifiedClipboardUrl } from "../utils/format";
 import { configuringTools } from "../store/selection";
 import { finding,pane } from "../store/study";
 import { hasMediaPlayer, isMediaPlaying, playerAction, type PlayerAction } from "../store/playback";
 import { showGlobalFeedback } from "../store/globalHud";
 import type { BrowseDirection } from "../store/navigation";
-import { openBookReader, openBookshelf, triggerBookReaderNav } from "../store/bookStore";
+import { activeBookDetail, openBookReader, openBookshelf, triggerBookReaderNav } from "../store/bookStore";
 import {
   activeArticle,
   activeChannel,
+  activeForYouReadingTarget,
+  activeTasks,
   activeEpisodeDetail,
   aiArtifactModal,
   finishAndAdvance,
@@ -66,7 +70,6 @@ import {
   posterDraft,
   readerReturnStack,
   registerDialogEpochReader,
-  registerHighlightPractice,
   reloadFilteredStream,
   resumeToastTimer,
   previewSession,
@@ -100,7 +103,7 @@ import { bilingualToggleTick } from "../utils/bilingual";
 import { showCiteStamps } from "../store/study";
 import { walk } from "../store/walk";
 import { isFromWalk, WalkView } from "./WalkView";
-import { ArticleReader } from "./ArticleReader";
+import { ArticleReader, type ArticleKeys } from "./ArticleReader";
 import { BookMetaScraperModal } from "./BookMetaScraperModal";
 import { BookPluginManagerModal } from "./BookPluginManagerModal";
 import { BookSourceManagerModal } from "./BookSourceManagerModal";
@@ -119,8 +122,23 @@ import type { DiscoverFinder } from "./DiscoverHeader";
 import { DiscoverView } from "./DiscoverView";
 import { ForYouView } from "./ForYouView";
 import { LearningAssistantView } from "./LearningAssistantView";
-import { loadAssistantState, practiceSavedHighlight, startAssistantHeartbeatLoop } from "../store/assistant";
+import { watchXiaowai } from "../store/xiaowai";
+import { loadAssistantState, startAssistantHeartbeatLoop } from "../store/assistant";
 import { KnowledgeHub } from "./KnowledgeHub";
+import { PluginCatalogView, type CatalogFinder } from "./PluginCatalogView";
+import { PluginDeepLinkModal } from "./PluginDeepLinkModal";
+import { PluginMarketplaceView } from "./PluginMarketplaceView";
+import { ComicBrowserView } from "./ComicBrowserView";
+import { ComicReaderView } from "./ComicReaderView";
+import { PluginSettingsModal } from "./PluginSettingsModal";
+import {
+  refreshInstalledPluginsQuietly,
+  registerPluginSettingsPageOpener,
+} from "../store/pluginStore";
+import { openHistoryHub, selectedHistoryKey } from "../store/historyStore";
+import { ReadingHistoryPane } from "./ReadingHistoryPane";
+import { SipEmptyState } from "./SipEmptyState";
+import { t } from "../utils/i18n";
 import { MediaLightbox } from "./MediaLightbox";
 import { MediaWorkspace } from "./MediaWorkspace";
 import { OnboardingOverlay } from "./OnboardingOverlay";
@@ -130,13 +148,14 @@ import { GlobalShortcutHud } from "./GlobalShortcutHud";
 import { XBookmarkDeleteDialog } from "./XBookmarkDeleteDialog";
 import { useFolderScan } from "./WatchFolders";
 import { useWebDavSync } from "./WebDavSettings";
+import { useAutoBackup } from "./SettingsBackupCard";
 import { PosterModal, type PosterOptions } from "./PosterModal";
 import { ActivityCenterDialog } from "./ActivityCenterDialog";
 import { AiMemoryDialog } from "./AiMemoryDialog";
 import { AiArtifactModal } from "./AiArtifactModal";
 import { GlobalMiniPlayer } from "./GlobalMiniPlayer";
 import { BriefingPictorialDialog } from "./BriefingPictorialDialog";
-import { openActivityCenter } from "../store/activity";
+import { activityCenterOpen, openActivityCenter } from "../store/activity";
 import {
   initGlobalClipNotifications,
   triggerGlobalClipboardClip,
@@ -152,6 +171,7 @@ import {
   syncAllGlobalShortcuts,
   unregisterAllGlobalShortcuts,
 } from "../utils/globalShortcuts";
+import { isReadingShortcutCombo, isSelectionShortcutCombo, resolveAppShortcuts } from "../utils/appShortcuts";
 import { useNativeAppMenu } from "../utils/appMenu";
 import { sipApi } from "../api/client";
 import type { SettingsFinder } from "./SettingsJump";
@@ -176,19 +196,36 @@ import { BilibiliLoginDialog } from "./BilibiliLoginDialog";
 import { TedLoginDialog } from "./TedLoginDialog";
 import { YouTubeLoginDialog } from "./YouTubeLoginDialog";
 import { SocialStreamView } from "./SocialStreamView";
+import { listenForIconRewards, scheduleIconCheck } from "../store/appIcons";
+import { IconReward } from "./IconReward";
+import { orderedDownloads } from "../utils/downloadProgress";
 import { Splitter } from "./Splitter";
 import { StreamList } from "./StreamList";
 
 let booted = false;
 
+// 首次使用后保留宿主，让关闭时的清理和后续异步回执继续按原顺序执行。
+function afterFirstOpen(open: () => unknown) {
+  let mounted = false;
+  return computed(() => {
+    if (!mounted && open()) mounted = true;
+    return mounted;
+  });
+}
+
 export function SipShell(props: PosterOptions = {}) {
+  const showActivity = afterFirstOpen(activityCenterOpen);
+  const showArtifact = afterFirstOpen(aiArtifactModal);
+  const showGallery = afterFirstOpen(imageLightbox);
+  const showSignIn = afterFirstOpen(socialLoginPrompt);
+  cleanup(listenForIconRewards());
   useFolderScan();
   useWebDavSync();
+  useAutoBackup();
   useNativeAppMenu();
   if (!booted) {
     booted = true;
     registerDialogEpochReader(() => sipDialogEpoch());
-    registerHighlightPractice(practiceSavedHighlight);
     activeDialogToastSlot.set(() => (
       <SipToastLayer
         testID="sip-toast-modal"
@@ -205,7 +242,12 @@ export function SipShell(props: PosterOptions = {}) {
     void initSavedAppearance();
     void initSavedUiLanguage();
     void bootstrapApp();
+    void refreshInstalledPluginsQuietly();
   }
+  registerPluginSettingsPageOpener((plugin) => {
+    openSettingsPage("plugins", `plugin:${plugin.manifest.id}`);
+  });
+  cleanup(() => registerPluginSettingsPageOpener(null));
 
   const magicClip = signal<ClassifiedClipboardUrl | null>(null);
   let lastMagicClipUrl = "";
@@ -461,6 +503,7 @@ export function SipShell(props: PosterOptions = {}) {
     const becameActive = state === "active" && prevLifecycle !== "active";
     prevLifecycle = state;
     if (!becameActive) return;
+    scheduleIconCheck();
     void Clipboard.readText()
       .then((text) => {
         const clean = text.trim();
@@ -473,22 +516,68 @@ export function SipShell(props: PosterOptions = {}) {
       .catch(() => {});
   });
 
-  let prevChannelMode = activeChannel().mode;
+  let prevChannel = activeChannel();
+  let prevChannelMode = prevChannel.mode;
   let prevArticleId = activeArticle()?.id ?? null;
   void loadAssistantState();
   const stopAssistantHb = startAssistantHeartbeatLoop();
   cleanup(stopAssistantHb);
+
+  // Lightweight zero-PII UI heartbeat for the independent OS watchdog thread.
+  // Stops repeating while backgrounded (sends one foreground=false notice on transition).
+  let prevDiagForeground = lifecycle() === "active";
+  let lastDiagBeatAt = Date.now();
+  const sendDiagHeartbeat = (foreground: boolean, jsLagMs: number) => {
+    const ch = activeChannel();
+    const bookFmt = ch.mode === "book-reader" ? (activeBookDetail()?.book?.format ?? "") : "";
+    void sipApi
+      .sendDiagnosticHeartbeat({
+        route: ch.mode,
+        inspectorOpen: inspectorVisible(),
+        inspectorTab: ch.mode === "book-reader" ? "book" : inspectorTab(),
+        bookFormat: bookFmt,
+        jsLagMs: Math.max(0, Math.round(jsLagMs)),
+        foreground,
+      })
+      .catch(() => {});
+  };
+  sendDiagHeartbeat(prevDiagForeground, 0);
+  const diagTimer = setInterval(() => {
+    const now = Date.now();
+    const lag = Math.max(0, now - lastDiagBeatAt - 2000);
+    lastDiagBeatAt = now;
+    const fg = lifecycle() === "active";
+    if (!fg && !prevDiagForeground) return;
+    prevDiagForeground = fg;
+    sendDiagHeartbeat(fg, lag);
+  }, 2000);
+  cleanup(() => clearInterval(diagTimer));
   effect(() => {
-    const mode = activeChannel().mode;
+    const channel = activeChannel();
+    const mode = channel.mode;
     const artId = activeArticle()?.id ?? null;
+    if (channel !== prevChannel) {
+      stopActiveVideo("navigation", { allowHandoff: true });
+    }
     if ((mode !== prevChannelMode || artId !== prevArticleId) && imageLightbox()) {
       closeImageLightbox();
     }
+    prevChannel = channel;
     prevChannelMode = mode;
     prevArticleId = artId;
   });
 
   const fromWalk = isFromWalk;
+  let articleKeys: ArticleKeys | undefined;
+  function registerKeys(keys: ArticleKeys) {
+    articleKeys = keys;
+    return () => { if (articleKeys === keys) articleKeys = undefined; };
+  }
+  let forYouStep: ((delta: -1 | 1) => void) | undefined;
+  function registerForYouStep(step: (delta: -1 | 1) => void) {
+    forYouStep = step;
+    return () => { if (forYouStep === step) forYouStep = undefined; };
+  }
   const walking = () => activeChannel().mode === "walk";
   const readingBook = () => activeChannel().mode === "book-reader";
   const isSocialCards = () =>
@@ -503,23 +592,30 @@ export function SipShell(props: PosterOptions = {}) {
       m === "recommend" ||
       m === "assistant" ||
       m === "books" ||
+      m === "plugins" ||
+      m === "comics" ||
+      m === "comic-reader" ||
+      m === "plugin-catalog" ||
       m === "settings"
     );
   };
   const isStudioMode = () =>
     isKnowledgeOrUtilityMode() || walking() || fromWalk() || readingBook() || isSocialCards();
-  // True only when ArticleReader is mounted (standard article stream or single-article drill-down from Walk)
+  const isForYouReading = () =>
+    activeChannel().mode === "recommend" && Boolean(activeForYouReadingTarget());
+  // True only when ArticleReader is mounted (standard article stream, Walk drill-down, or ForYou inline reader)
   const isArticleReadingView = () =>
     (!isStudioMode() && !isEffectiveMediaView()) ||
-    (fromWalk() && activeChannel().mode !== "media");
+    (fromWalk() && activeChannel().mode !== "media") ||
+    isForYouReading();
   // 专注阅读仍可用 J/K 浏览同一列表。
   const isStreamNavigableView = () =>
-    !isStudioMode() && (!isEffectiveMediaView() || activeChannel().mode === "clips");
+    !isStudioMode() && activeChannel().mode !== "history" && (!isEffectiveMediaView() || activeChannel().mode === "clips");
   const focusChannel = signal<ReturnType<typeof activeChannel> | null>(null);
   let focusHidInspector = false;
-  const readingFocus = computed(() => focusChannel() === activeChannel() && isStreamNavigableView());
+  const readingFocus = computed(() => focusChannel() === activeChannel() && (isStreamNavigableView() || (activeChannel().mode === "history" && !isEffectiveMediaView())));
   const hideColumns = () => readingFocus() || mediaFocused();
-  const canFocus = () => isStreamNavigableView() && Boolean(activeArticle());
+  const canFocus = () => (isStreamNavigableView() || (activeChannel().mode === "history" && !isEffectiveMediaView())) && Boolean(activeArticle());
   const exitReadingFocus = () => {
     focusChannel.set(null);
     if (focusHidInspector) {
@@ -552,6 +648,8 @@ export function SipShell(props: PosterOptions = {}) {
   let settingsFinder: SettingsFinder | null = null;
   let shelfFinder: ShelfFinder | null = null;
   let discoverFinder: DiscoverFinder | null = null;
+  let catalogFinder: CatalogFinder | null = null;
+  let historyFinder: { focus: () => void } | null = null;
   const drawerOpen = signal(false);
   const columns = computed(() => fitWorkspace({
     width: windowSize().width || 1380,
@@ -614,7 +712,7 @@ export function SipShell(props: PosterOptions = {}) {
     if (drawerOpen() && channel !== drawerChannel) closeDrawer();
     drawerChannel = channel;
   });
-  const overlayBlocked = () =>
+  const overlayBlocked = (allowSettings = false) =>
     Boolean(
       drawerOpen() ||
       isRecordingShortcut() ||
@@ -628,16 +726,174 @@ export function SipShell(props: PosterOptions = {}) {
       commandOpen() ||
       posterDraft() ||
       aiArtifactModal() ||
-      settingsOpen() ||
+      (!allowSettings && settingsOpen()) ||
       groupDialogOpen() ||
       onboardingOpen() ||
       socialLoginPrompt()
     );
+  function page(direction: 1 | -1) {
+    if (overlayBlocked() || downloadRequest() || postUpdateNotice() || magicClip()) return;
+    if (readingBook()) triggerBookReaderNav(direction > 0 ? "next" : "prev");
+    else if (isArticleReadingView()) articleKeys?.page(direction);
+  }
+  function scrollArticle(direction: 1 | -1) {
+    if (overlayBlocked() || downloadRequest() || postUpdateNotice() || magicClip()) return;
+    if (isArticleReadingView()) articleKeys?.scroll(direction);
+  }
+  function stepArticle(delta: -1 | 1) {
+    if (isForYouReading()) {
+      forYouStep?.(delta);
+      return;
+    }
+    if (isStreamNavigableView()) navigateStream(delta);
+  }
+  cleanup(watchXiaowai(() => lifecycle() !== "active" || overlayBlocked() || hideColumns() || isMediaPlaying()));
   function media(action:PlayerAction){
     if(!isEffectiveMediaView())return false;
     if(!overlayBlocked())playerAction(action);
     return true;
   }
+  // Reactive customizable in-app reading, TOC & selection shortcuts
+  effect(() => {
+    const bindings = resolveAppShortcuts(sipSettings());
+    const handlers: Record<string, (e: { keystroke: any }) => void> = {};
+    const add = (combo: string, fn: () => void) => {
+      if (!combo) return;
+      const wrapped = ({ keystroke }: { keystroke: any }) => {
+        if (isRecordingShortcut()) {
+          feedRecordedKeystroke(keystroke);
+          return;
+        }
+        fn();
+      };
+      const prev = handlers[combo];
+      handlers[combo] = prev
+        ? (ev) => {
+            if (isRecordingShortcut()) {
+              feedRecordedKeystroke(ev.keystroke);
+              return;
+            }
+            prev(ev);
+            fn();
+          }
+        : wrapped;
+    };
+    const addReading = (combo: string, fn: () => void) => {
+      add(combo, () => {
+        // Selection-scoped shortcuts win while text is selected; reading actions
+        // with the same key still work once the selection is cleared.
+        if (
+          isArticleReadingView() &&
+          articleKeys?.hasActiveSelection() &&
+          isSelectionShortcutCombo(bindings, combo)
+        ) return;
+        fn();
+      });
+    };
+    const selHighlight = bindings.selectionHighlight;
+    const selNote = bindings.selectionNote;
+    const selAsk = bindings.selectionAskAi;
+    if (selHighlight) {
+      add(selHighlight, () => {
+        if (isRecordingShortcut()) return;
+        if (lightboxActive() && selHighlight === "h") {
+          lightboxNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
+          return;
+        }
+        if (overlayBlocked() || !isArticleReadingView()) return;
+        if (articleKeys?.hasActiveSelection()) {
+          articleKeys.selectionHighlight();
+        } else if (selHighlight === "h" && !isReadingShortcutCombo(bindings, selHighlight)) {
+          inspectorTab.set("notes");
+          inspectorVisible.set(true);
+        }
+      });
+    }
+    if (selNote && selNote !== "n") {
+      add(selNote, () => {
+        if (isRecordingShortcut() || overlayBlocked() || !isArticleReadingView()) return;
+        if (articleKeys?.hasActiveSelection()) articleKeys.selectionNote();
+      });
+    }
+    if (selAsk) {
+      add(selAsk, () => {
+        if (isRecordingShortcut() || overlayBlocked() || !isArticleReadingView()) return;
+        if (articleKeys?.hasActiveSelection()) articleKeys.selectionAskAi();
+      });
+    }
+    addReading(bindings.toggleToc, () => {
+      if (isRecordingShortcut() || overlayBlocked() || !isArticleReadingView()) return;
+      articleKeys?.toggleToc();
+    });
+    addReading(bindings.prevHeading, () => {
+      if (isRecordingShortcut() || overlayBlocked() || !isArticleReadingView()) return;
+      articleKeys?.stepHeading(-1);
+    });
+    addReading(bindings.nextHeading, () => {
+      if (isRecordingShortcut() || overlayBlocked() || !isArticleReadingView()) return;
+      articleKeys?.stepHeading(1);
+    });
+    addReading(bindings.scrollTop, () => {
+      if (isRecordingShortcut()) return;
+      if (lightboxActive()) {
+        lightboxActionTick.update((s) => ({ kind: "first", n: s.n + 1 }));
+        return;
+      }
+      if (!overlayBlocked() && isArticleReadingView()) articleKeys?.scrollTop();
+    });
+    addReading(bindings.scrollBottom, () => {
+      if (isRecordingShortcut()) return;
+      if (lightboxActive()) {
+        lightboxActionTick.update((s) => ({ kind: "last", n: s.n + 1 }));
+        return;
+      }
+      if (!overlayBlocked() && isArticleReadingView()) articleKeys?.scrollBottom();
+    });
+    addReading(bindings.toggleBilingual, () => {
+      if (isRecordingShortcut() || overlayBlocked() || walking()) return;
+      if (isEffectiveMediaView()) {
+        const next = !showCiteStamps();
+        showCiteStamps.set(next);
+        notify(next ? "已显示正文时间戳" : "已隐藏正文时间戳");
+        return;
+      }
+      if (activeChannel().mode === "social" || (isArticleReadingView() && activeArticle())) {
+        bilingualToggleTick.update((n) => n + 1);
+      }
+    });
+    addReading(bindings.toggleBookmark, () => {
+      if (isRecordingShortcut() || overlayBlocked() || !isArticleReadingView()) return;
+      const art = activeArticle();
+      if (art) void toggleArticleBookmark(art);
+    });
+    addReading(bindings.toggleRead, () => {
+      if (isRecordingShortcut() || overlayBlocked() || media("mute") || !isArticleReadingView()) return;
+      const art = activeArticle();
+      if (art) void toggleArticleRead(art);
+    });
+    addReading(bindings.readAloud, () => {
+      if (isRecordingShortcut() || overlayBlocked() || !isArticleReadingView()) return;
+      if (activeArticle()) articleReadAloudTick.update((n) => n + 1);
+    });
+    addReading(bindings.toggleSidebar, () => {
+      if (isRecordingShortcut()) return;
+      if (drawerOpen() && !commandOpen()) { closeDrawer(); return; }
+      if (overlayBlocked() || activeChannel().mode === "vocab") return;
+      toggleSidebarShortcut();
+    });
+    addReading(bindings.toggleCompanion, () => {
+      if (isRecordingShortcut() || overlayBlocked()) return;
+      toggleCompanion();
+    });
+    if (Object.keys(handlers).length === 0) return;
+    try {
+      const unbind = keymap.bind(handlers, { when: "notEditing", overFocused: "pointer" });
+      cleanup(() => unbind());
+    } catch {
+      // Ignore invalid or OS-reserved shortcut strings
+    }
+  });
+
   // Global Readwise-style keyboard shortcuts (safely ignored while editing inputs or recording shortcuts)
   effect(() => {
     const combo = resolveReadingFocusShortcut(sipSettings());
@@ -667,7 +923,9 @@ export function SipShell(props: PosterOptions = {}) {
     if (overlayBlocked()) return;
     if (activeChannel().mode === "settings") settingsFinder?.focus();
     else if (activeChannel().mode === "discover") discoverFinder?.focus();
+    else if (activeChannel().mode === "plugin-catalog") catalogFinder?.focusSearch();
     else if (activeChannel().mode === "books") shelfFinder?.focus();
+    else if (activeChannel().mode === "history") historyFinder?.focus();
     else if (isStreamNavigableView() || searchOpen()) revealSearch();
     else if (!pane()) media("find");
   }, { when: "notEditing" });
@@ -721,6 +979,13 @@ export function SipShell(props: PosterOptions = {}) {
     }
     commandOpen.update((v) => !v);
   }, { when: "always" });
+  keymap.bind("mod+y", ({ keystroke }) => {
+    if (isRecordingShortcut()) {
+      feedRecordedKeystroke(keystroke);
+      return;
+    }
+    if (!overlayBlocked()) void openHistoryHub();
+  }, { when: "notEditing" });
   keymap.bind("mod+shift+a", ({ keystroke }) => {
     if (isRecordingShortcut()) {
       feedRecordedKeystroke(keystroke);
@@ -792,7 +1057,10 @@ export function SipShell(props: PosterOptions = {}) {
       }
       if (sidebarEditMode() || drawerOpen()) { closeDrawer(); return; }
       if (activeChannel().mode === "discover" && discoverFinder?.cancel()) return;
+      if (activeChannel().mode === "plugin-catalog" && catalogFinder?.cancel()) return;
       if (activeChannel().mode === "books" && shelfFinder?.cancel()) return;
+      if (isArticleReadingView() && articleKeys?.cancelSelection()) return;
+      if (isArticleReadingView() && articleKeys?.closeToc()) return;
       if (readingFocus()) { toggleFocus(); return; }
       if (searchOpen()) {
         closeStreamSearch();
@@ -831,8 +1099,12 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("next");
           return;
         }
+        if (activeChannel().mode === "plugin-catalog") {
+          catalogFinder?.stepItem(1);
+          return;
+        }
         if (media("back")) return;
-        if (isStreamNavigableView()) navigateStream(1);
+        stepArticle(1);
       },
       down: () => {
         if (overlayBlocked()) return;
@@ -840,7 +1112,15 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("next");
           return;
         }
+        if (activeChannel().mode === "plugin-catalog") {
+          catalogFinder?.stepItem(1);
+          return;
+        }
         if (media("next")) return;
+        if (isArticleReadingView()) {
+          scrollArticle(1);
+          return;
+        }
         if (isStreamNavigableView()) navigateStream(1);
       },
       up: () => {
@@ -849,20 +1129,16 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("prev");
           return;
         }
+        if (activeChannel().mode === "plugin-catalog") {
+          catalogFinder?.stepItem(-1);
+          return;
+        }
         if (media("previous")) return;
+        if (isArticleReadingView()) {
+          scrollArticle(-1);
+          return;
+        }
         if (isStreamNavigableView()) navigateStream(-1);
-      },
-      pagedown: () => {
-        if (overlayBlocked()) return;
-        if (readingBook()) triggerBookReaderNav("next");
-      },
-      pageup: () => {
-        if (overlayBlocked()) return;
-        if (readingBook()) triggerBookReaderNav("prev");
-      },
-      "shift+space": () => {
-        if (overlayBlocked()) return;
-        if (readingBook()) triggerBookReaderNav("prev");
       },
       "shift+left": () => {
         if (!overlayBlocked()) media("shortBack");
@@ -915,10 +1191,17 @@ export function SipShell(props: PosterOptions = {}) {
         if (!overlayBlocked()) media("slower");
       },
       n: () => {
-        if (!overlayBlocked() && isStreamNavigableView()) navigateStream(1);
+        if (overlayBlocked()) return;
+        if (isArticleReadingView() && articleKeys?.hasActiveSelection()) {
+          if (resolveAppShortcuts(sipSettings()).selectionNote === "n") {
+            articleKeys.selectionNote();
+            return;
+          }
+        }
+        stepArticle(1);
       },
       p: () => {
-        if (!overlayBlocked() && isStreamNavigableView()) navigateStream(-1);
+        if (!overlayBlocked()) stepArticle(-1);
       },
       left: () => {
         if (lightboxActive()) {
@@ -963,26 +1246,12 @@ export function SipShell(props: PosterOptions = {}) {
   );
   keymap.bind(
     {
-      "[": () => {
-        if (drawerOpen() && !commandOpen()) { closeDrawer(); return; }
-        if (overlayBlocked() || activeChannel().mode === "vocab") return;
-        toggleSidebarShortcut();
-      },
-      "]": () => {
-        if (overlayBlocked()) return;
-        toggleCompanion();
-      },
       "/": () => {
         if (overlayBlocked()) return;
         if (!isStudioMode()) revealSearch();
       },
       e: () => {
         if (!overlayBlocked() && isStreamNavigableView()) void finishAndAdvance();
-      },
-      s: () => {
-        if (overlayBlocked() || !isArticleReadingView()) return;
-        const art = activeArticle();
-        if (art) void toggleArticleBookmark(art);
       },
       b: () => {
         if (overlayBlocked() || !isArticleReadingView()) return;
@@ -1001,11 +1270,6 @@ export function SipShell(props: PosterOptions = {}) {
           return;
         }
         if (!overlayBlocked()) media("forward");
-      },
-      m: () => {
-        if (overlayBlocked() || media("mute") || !isArticleReadingView()) return;
-        const art = activeArticle();
-        if (art) void toggleArticleRead(art);
       },
       o: () => {
         if (lightboxActive()) {
@@ -1030,34 +1294,6 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("zoomReset");
         }
       },
-      home: () => {
-        if (lightboxActive()) {
-          lightboxActionTick.update((s) => ({ kind: "first", n: s.n + 1 }));
-        }
-      },
-      end: () => {
-        if (lightboxActive()) {
-          lightboxActionTick.update((s) => ({ kind: "last", n: s.n + 1 }));
-        }
-      },
-      r: () => {
-        if (overlayBlocked() || !isArticleReadingView()) return;
-        if (activeArticle()) {
-          articleReadAloudTick.update((n) => n + 1);
-        }
-      },
-      t: () => {
-        if (overlayBlocked() || walking()) return;
-        if (isEffectiveMediaView()) {
-          const next = !showCiteStamps();
-          showCiteStamps.set(next);
-          notify(next ? "已显示正文时间戳" : "已隐藏正文时间戳");
-          return;
-        }
-        if (activeChannel().mode === "social" || (isArticleReadingView() && activeArticle())) {
-          bilingualToggleTick.update((n) => n + 1);
-        }
-      },
       "1": () => {
         if (overlayBlocked() || !isArticleReadingView()) return;
         if (activeArticle()?.rewriteBody) articleVersion.set("rewrite");
@@ -1070,15 +1306,6 @@ export function SipShell(props: PosterOptions = {}) {
         if (overlayBlocked() || !isArticleReadingView()) return;
         if (activeArticle()) articleVersion.set("original");
       },
-      h: () => {
-        if (lightboxActive()) {
-          lightboxNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
-          return;
-        }
-        if (overlayBlocked() || !isArticleReadingView()) return;
-        inspectorTab.set("notes");
-        inspectorVisible.set(true);
-      },
       k: () => {
         if (walking()) {
           if (!overlayBlocked()) walk.previous();
@@ -1089,22 +1316,27 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("prev");
           return;
         }
-        if (media("toggle")) return;
-        if (isStreamNavigableView()) navigateStream(-1);
-      },
-      space: () => {
-        if (overlayBlocked()) return;
-        if (readingBook()) {
-          triggerBookReaderNav("next");
+        if (activeChannel().mode === "plugin-catalog") {
+          catalogFinder?.stepItem(-1);
           return;
         }
+        if (media("toggle")) return;
+        stepArticle(-1);
+      },
+      pagedown: () => page(1),
+      pageup: () => page(-1),
+      "shift+space": () => page(-1),
+      space: () => {
+        if (overlayBlocked()) return;
         if (walking()) {
           void walk.next();
           return;
         }
         if (isEffectiveMediaView()) {
           media("toggle");
+          return;
         }
+        page(1);
       },
     },
     { when: "notEditing", overFocused: "pointer" }
@@ -1137,7 +1369,15 @@ export function SipShell(props: PosterOptions = {}) {
         else={
           <View class="flex-1 min-w-0 flex-row overflow-hidden">
             <If when={!mediaFullscreen()}>
-              <StreamList width={columns().stream} sidebarInline={columns().inline} hidden={hideColumns()} />
+              <If when={activeChannel().mode === "history" && !hideColumns()}>
+                <ReadingHistoryPane
+                  width={columns().stream}
+                  registerFinder={(f) => { historyFinder = f; }}
+                />
+              </If>
+              <If when={activeChannel().mode !== "history"}>
+                <StreamList width={columns().stream} sidebarInline={columns().inline} hidden={hideColumns()} />
+              </If>
               <If when={!hideColumns()}>
                 <Splitter
                   testID="splitter-stream"
@@ -1151,16 +1391,25 @@ export function SipShell(props: PosterOptions = {}) {
                 />
               </If>
             </If>
-            <If
-              when={isEffectiveMediaView()}
-              else={<ArticleReader
+            <If when={activeChannel().mode === "history" && !selectedHistoryKey()}>
+              <View class="flex-1 min-w-0 h-full items-center justify-center bg-background">
+                <SipEmptyState
+                  kind="read"
+                  title={t("history.pickPromptTitle")}
+                  hint={t("history.pickPromptHint")}
+                />
+              </View>
+            </If>
+            <If when={!(activeChannel().mode === "history" && !selectedHistoryKey()) && isEffectiveMediaView()}>
+              <MediaWorkspace onToggleNavigation={toggleNavigation} sidebarInline={columns().inline} />
+            </If>
+            <If when={!(activeChannel().mode === "history" && !selectedHistoryKey()) && !isEffectiveMediaView()}>
+              <ArticleReader registerKeys={registerKeys}
                 onToggleNavigation={toggleNavigation}
                 sidebarInline={columns().inline && !readingFocus()}
                 focused={readingFocus()}
                 onToggleFocus={toggleFocus}
-              />}
-            >
-              <MediaWorkspace onToggleNavigation={toggleNavigation} sidebarInline={columns().inline} />
+              />
             </If>
           </View>
         }
@@ -1170,12 +1419,12 @@ export function SipShell(props: PosterOptions = {}) {
         </If>
         <If when={walking()}><WalkView /></If>
         <If when={fromWalk()}>
-          <If when={activeChannel().mode === "media"} else={<ArticleReader />}>
+          <If when={activeChannel().mode === "media"} else={<ArticleReader registerKeys={registerKeys} />}>
             <MediaWorkspace />
           </If>
         </If>
         <If when={activeChannel().mode === "recommend"}>
-          <ForYouView />
+          <ForYouView registerKeys={registerKeys} registerStep={registerForYouStep} />
         </If>
         <If when={activeChannel().mode === "assistant"}>
           <LearningAssistantView />
@@ -1189,6 +1438,21 @@ export function SipShell(props: PosterOptions = {}) {
         </If>
         <If when={activeChannel().mode === "highlights" || activeChannel().mode === "vocab" || activeChannel().mode === "stats"}>
           <KnowledgeHub />
+        </If>
+        <If when={activeChannel().mode === "plugins"}>
+          <PluginMarketplaceView />
+        </If>
+        <If when={activeChannel().mode === "comics"}>
+          <ComicBrowserView />
+        </If>
+        <If when={activeChannel().mode === "comic-reader"}>
+          <ComicReaderView />
+        </If>
+        <If when={activeChannel().mode === "plugin-catalog"}>
+          <PluginCatalogView
+            onToggleNavigation={toggleNavigation}
+            register={(f) => { catalogFinder = f; }}
+          />
         </If>
         <If when={activeChannel().mode === "books"}>
           <BookshelfView register={finder => { shelfFinder = finder; }} />
@@ -1231,14 +1495,16 @@ export function SipShell(props: PosterOptions = {}) {
         focused: readingFocus(),
         media: isEffectiveMediaView(),
       }} />
-      <ActivityCenterDialog />
+      <If when={showActivity()}><ActivityCenterDialog /></If>
       <AiMemoryDialog />
       <PosterModal renderPoster={props.renderPoster} />
-      <AiArtifactModal />
+      <If when={showArtifact()}><AiArtifactModal /></If>
       <CalibreImportModal />
       <KindleSendModal />
       <WeReadSendModal />
       <BookPluginManagerModal />
+      <PluginSettingsModal />
+      <PluginDeepLinkModal />
       <WebDavBrowserModal />
       <BookSourceManagerModal />
       <BookMetaScraperModal />
@@ -1248,29 +1514,33 @@ export function SipShell(props: PosterOptions = {}) {
       <XBookmarkDeleteDialog />
       <GlobalShortcutHud />
       <OnboardingOverlay />
-      <MediaLightbox
-        open={() => Boolean(imageLightbox())}
-        images={() => imageLightbox()?.images ?? []}
-        captions={() => imageLightbox()?.captions ?? []}
-        index={() => imageLightbox()?.index ?? 0}
-        originUrl={() => {
-          const box = imageLightbox();
-          return box?.originUrls?.[box.index] || box?.originUrl || null;
-        }}
-        preferOrigin={() => Boolean(imageLightbox()?.originUrls)}
-        onIndexChange={(next) => setImageLightboxIndex(next)}
-        onClose={() => closeImageLightbox()}
-      />
-      <SocialLoginDialog
-        platform={() => socialLoginPrompt()?.platform ?? null}
-        reason={() => socialLoginPrompt()?.reason ?? null}
-        onClose={() => socialLoginPrompt.set(null)}
-        onSuccess={() => {
-          const cb = socialLoginPrompt()?.onSuccess;
-          socialLoginPrompt.set(null);
-          if (cb) void cb();
-        }}
-      />
+      <If when={showGallery()}>
+        <MediaLightbox
+          open={() => Boolean(imageLightbox())}
+          images={() => imageLightbox()?.images ?? []}
+          captions={() => imageLightbox()?.captions ?? []}
+          index={() => imageLightbox()?.index ?? 0}
+          originUrl={() => {
+            const box = imageLightbox();
+            return box?.originUrls?.[box.index] || box?.originUrl || null;
+          }}
+          preferOrigin={() => Boolean(imageLightbox()?.originUrls)}
+          onIndexChange={(next) => setImageLightboxIndex(next)}
+          onClose={() => closeImageLightbox()}
+        />
+      </If>
+      <If when={showSignIn()}>
+        <SocialLoginDialog
+          platform={() => socialLoginPrompt()?.platform ?? null}
+          reason={() => socialLoginPrompt()?.reason ?? null}
+          onClose={() => socialLoginPrompt.set(null)}
+          onSuccess={() => {
+            const cb = socialLoginPrompt()?.onSuccess;
+            socialLoginPrompt.set(null);
+            if (cb) void cb();
+          }}
+        />
+      </If>
       <YouTubeLoginDialog />
       <BilibiliLoginDialog />
       <TedLoginDialog />
@@ -1278,7 +1548,7 @@ export function SipShell(props: PosterOptions = {}) {
       {/* Magic Clipboard Smart Floating Capsule (appears silently when returning to Sip with a supported URL) */}
       <If when={magicClip()}>
         {(clip) => {
-          const motion = createMotion({ enter: "fadeInUp", duration: 220 });
+          const motion = sipEnterMotion({ y: 5, scale: 1, duration: 160 });
           const isPost = () => clip()?.kind === "single_post" || clip()?.kind === "article";
           return (
             <View
@@ -1361,6 +1631,12 @@ export function SipShell(props: PosterOptions = {}) {
       {/* Bottom-right floating media download progress dock (only mounted during active downloads) */}
       <VideoDownloadDialog />
       <MediaDownloadDock walking={walking} magicClipVisible={() => Boolean(magicClip())} />
+
+      <IconReward
+        blocked={() => lifecycle() !== "active" || overlayBlocked(true) ||
+          mediaFullscreen() || hideColumns() || !!postUpdateNotice() || !!magicClip()}
+        bottom={() => orderedDownloads(activeTasks()).length ? null : walking() ? 162 : 84}
+      />
 
       {/* Theme-Adaptive Floating Toast with Smooth Spring Entrance & Accessible Dark-Mode Contrast */}
       <SipToastLayer

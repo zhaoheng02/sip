@@ -1,0 +1,371 @@
+<!doctype html>
+<!--
+  [INPUT]: styles.css 定义两套主题。app.js 绑定注册表与操作。
+  [OUTPUT]: 市场、工坊、信任说明和详情对话框。
+  [POS]: Worker 静态入口。内联图形与页面共享颜色。
+  [PROTOCOL]: Update this header on change, then check AGENTS.md
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="探索 Sip 细品社区插件。查看每个插件的权限，接入你的笔记、网盘和书库，或让 AI Agent 帮你开发新插件。">
+  <title>社区插件市场 · Sip 细品</title>
+  <link rel="icon" href="sip-logo.png?v=20261230">
+  <script>(function(){try{var s=localStorage.getItem("sip-market-theme");var t=(s==="light"||s==="dark")?s:(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <link rel="stylesheet" href="styles.css?v=20261230">
+  <style>
+    .categories { flex-wrap: wrap }
+    .author-filter {
+      color: var(--muted);
+      font-size: 13px;
+      padding: 1px 6px;
+      margin-inline-start: -6px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+    }
+    .author-filter:hover {
+      color: var(--accent-text);
+      background: var(--wash);
+      border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    }
+    .author-filter:active {
+      background: color-mix(in srgb, var(--accent) 18%, var(--card));
+    }
+    .active-filters {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 10px 0 12px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+      background: var(--wash);
+      color: var(--accent-text);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .filter-chip:hover {
+      background: color-mix(in srgb, var(--accent) 16%, var(--card));
+      border-color: var(--accent);
+    }
+    .filter-chip .icon { width: 14px; height: 14px }
+    .badge.protocol {
+      color: var(--ink);
+      background: var(--quiet);
+      border: 1px solid var(--line);
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .source .funding-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+      background: var(--wash);
+      color: var(--accent-text);
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .source .funding-link:hover {
+      border-color: var(--accent);
+      text-decoration: none;
+    }
+    .source .funding-link .icon { width: 13px; height: 13px }
+  </style>
+  <link rel="preconnect" href="https://fontsapi.zeoseven.com" crossorigin>
+  <link rel="stylesheet" href="https://fontsapi.zeoseven.com/292/main/result.css" media="print" onload="this.media='all'">
+  <script src="app.js?v=20261230" defer></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <g id="i-moon"><path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/></g>
+      <g id="i-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></g>
+      <g id="i-git"><path d="M9 22v-3c-4.5 1.4-4.5-2-6-2.5M15 22v-4a3.5 3.5 0 0 0-1-2.6c3.5-.5 7-1.7 7-7A5 5 0 0 0 19.6 5c.3-1 .3-2.3-.1-3.4-1.6 0-3.3.8-4.3 1.6a15 15 0 0 0-6.4 0C7.8 2.4 6.1 1.6 4.5 1.6 4.1 2.7 4.1 4 4.4 5A5 5 0 0 0 3 8.4c0 5.3 3.5 6.5 7 7A3.5 3.5 0 0 0 9 18v2"/></g>
+      <g id="i-external"><path d="M6 18 18 6M7 6h11v11"/></g>
+      <g id="i-copy"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M4 16q-1-.4-1-2V5a2 2 0 0 1 2-2h9q1.6 0 2 1"/></g>
+      <g id="i-check"><path d="m4 12 5 5L20 6"/></g>
+      <g id="i-terminal"><path d="m4 5 7 7-7 7m9 0h7"/></g>
+      <g id="i-code"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></g>
+      <g id="i-book"><path d="M12 6c-3-2-7-2-10-1v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></g>
+      <g id="i-cloud"><path d="M6 19a5 5 0 0 1-.8-9.9A7 7 0 0 1 19 11a4 4 0 0 1-1 8Z"/></g>
+      <g id="i-db"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></g>
+      <path id="i-puzzle" d="M4 5h5a2.6 2.6 0 1 1 5 0h3q2 0 2 2v3a2.6 2.6 0 1 1 0 5v4q0 2-2 2h-4a2.6 2.6 0 1 0-5 0H4q-2 0-2-2v-4a2.6 2.6 0 1 0 0-5V7q0-2 2-2Z"/>
+      <g id="i-eye"><path d="M2 12Q12-4 22 12 12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></g>
+      <g id="i-download"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></g>
+      <g id="i-shield"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z"/><path d="m8.5 11.8 2.4 2.4 4.7-5"/></g>
+      <g id="i-search"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></g>
+      <g id="i-close"><path d="M6 6l12 12M6 18 18 6"/></g>
+      <g id="i-phone"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></g>
+      <g id="i-off"><path d="m2 2 20 20M8.5 5a16 16 0 0 1 13.5 3M2 8l2-1M6 12q3-2 5-2m5 .5 2 1.5M9 16q3-2 6 0M12 20h.01"/></g>
+      <g id="i-sort"><path d="M3 6h12M3 11h9M3 16h5m10-5v10m-4-4 4 4 4-4"/></g>
+      <g id="i-down"><path d="m6 9 6 6 6-6"/></g>
+      <g id="i-box"><path d="m12 2 9 5v10l-9 5-9-5V7ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></g>
+      <g id="i-globe"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 12h18"/></g>
+      <g id="i-folder"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z"/></g>
+      <g id="i-flag"><path d="M5 22V4c5-5 10 4 15-1v11c-5 5-10-4-15 1"/></g>
+      <g id="i-upload"><path d="M12 15V3m-5 5 5-5 5 5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></g>
+      <g id="i-grid"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></g>
+    </defs>
+  </svg>
+  <a class="skip" href="#market">跳到插件列表</a>
+  <header>
+    <div class="wrap mast">
+      <a class="brand" href="#top"><img src="sip-logo.png?v=20261230" alt="" width="36" height="36" fetchpriority="high">Sip <span>细品</span></a>
+      <nav aria-label="主导航">
+        <a href="#market" aria-current="location">插件市场</a>
+        <a href="#studio">Agent 工坊</a>
+      </nav>
+      <button id="open-submit" class="btn submit-trigger" aria-haspopup="dialog"><i data-icon="upload"></i><span>提交插件</span></button>
+      <a class="github" href="https://github.com/joeseesun/sip" target="_blank" rel="noopener" aria-label="GitHub 仓库（新窗口）"><i data-icon="git"></i><span>GitHub</span><i data-icon="external"></i></a>
+      <button id="theme" class="icon-btn" aria-label="切换主题"><i data-icon="moon"></i><i data-icon="sun"></i></button>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <div class="wrap intro">
+        <div class="lead">
+          <div class="eyebrow">SIP PLUGIN MARKETPLACE</div>
+          <h1 id="headline">社区插件市场<span>。</span></h1>
+          <p>连接笔记、书库与内容源，拓展你的细品阅读体验。</p>
+          <div class="actions">
+            <a class="btn primary" id="build" href="sip://open-plugins?tab=build"><i data-icon="code"></i>在 Sip 中创建插件</a>
+            <button class="btn command" data-copy="skill" aria-label="复制命令 sip plugin skill"><i data-icon="terminal"></i><code>sip plugin skill</code><i data-icon="copy"></i></button>
+          </div>
+        </div>
+        <!-- 等距装配图。各层共用轮廓，导线连接四类插件。 -->
+        <svg class="diagram" viewBox="0 0 600 340" aria-hidden="true" fill="none" stroke-linejoin="round" stroke-linecap="round">
+          <defs>
+            <linearGradient id="ceramic" x2=".4" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#eee9e0"/></linearGradient>
+            <linearGradient id="edge"><stop stop-color="#e5dfd5"/><stop offset=".48" stop-color="#f7f2e9"/><stop offset=".54" stop-color="#ccc6be"/><stop offset="1" stop-color="#e8e3db"/></linearGradient>
+            <linearGradient id="copper" x2=".65" y2="1"><stop stop-color="#ffb05c"/><stop offset=".55" stop-color="#ff7d30"/><stop offset="1" stop-color="#ef5416"/></linearGradient>
+            <linearGradient id="rim"><stop stop-color="#e45e20"/><stop offset=".48" stop-color="#ff7026"/><stop offset=".54" stop-color="#bc3808"/><stop offset="1" stop-color="#f36018"/></linearGradient>
+            <linearGradient id="carbon"><stop stop-color="#262626"/><stop offset=".48" stop-color="#494746"/><stop offset=".54" stop-color="#1b1b1c"/><stop offset="1" stop-color="#373536"/></linearGradient>
+            <filter id="shadow" x="-60%" y="-60%" width="220%" height="240%"><feGaussianBlur stdDeviation="9"/></filter>
+            <path id="face" d="M-116-11-20-64Q0-75 20-64L116-11Q136 0 116 11L20 64Q0 75-20 64L-116 11Q-136 0-116-11Z"/>
+            <path id="side" d="M-126 0v15q0 6 10 11l96 53q20 11 40 0l96-53q10-5 10-11V0Z"/>
+            <g id="chip">
+              <use href="#face" y="30" fill="#4e301d" opacity=".24" filter="url(#shadow)"/>
+              <use href="#side" fill="url(#edge)" stroke="#bbb3a7" stroke-width="1.6"/>
+              <use href="#face" fill="url(#ceramic)" stroke="#c6bdaf" stroke-width="1.6"/>
+              <use href="#face" transform="scale(.94)" stroke="white" stroke-width="3"/>
+            </g>
+            <g id="pin" fill="#ff7f33" stroke="var(--paper)" stroke-width="2"><circle r="4.5"/></g>
+            <path id="cross" d="M-4 0h8M0-4v8" stroke="currentColor" opacity=".42"/>
+          </defs>
+          <g stroke="currentColor" stroke-width=".8" opacity=".25">
+            <path d="M29 163 305 12l268 147-273 154Z" stroke-dasharray="3 5"/>
+            <path d="m78 51 430 237M92 288 522 51M300 5v325M34 170h532" stroke-dasharray="2 6"/>
+          </g>
+          <use href="#cross" x="30" y="164"/><use href="#cross" x="572" y="159"/><use href="#cross" x="300" y="314"/>
+          <use href="#cross" x="189" y="41"/><use href="#cross" x="414" y="41"/><use href="#cross" x="181" y="294"/><use href="#cross" x="421" y="294"/>
+          <g stroke="var(--wire)" stroke-width="1.5">
+            <path d="m112 91 58 32v27l80 44m238-103-58 32v27l-80 44M83 232l68-38h71m295 38-68-38h-71" stroke-dasharray="5 5"/>
+            <path d="M83 232v-33l45-25m389 58v-33l-45-25M112 91l38-21h27m311 21-38-21h-27" opacity=".55"/>
+          </g>
+          <use href="#pin" x="128" y="174"/><use href="#pin" x="472" y="174"/><use href="#pin" x="177" y="70"/><use href="#pin" x="423" y="70"/>
+          <use href="#pin" x="151" y="194"/><use href="#pin" x="449" y="194"/><use href="#pin" x="170" y="123"/><use href="#pin" x="430" y="123"/>
+          <g stroke="#403d39" stroke-width="1.9">
+            <g transform="translate(102 83)"><use href="#chip" transform="scale(.4 .45)"/><use href="#i-book" transform="matrix(1.16 .63 -1.16 .63 0 -15)"/></g>
+            <g transform="translate(498 83)"><use href="#chip" transform="scale(.4 .45)"/><use href="#i-cloud" transform="matrix(1.2 -.65 1.2 .65 -29 0)"/></g>
+            <g transform="translate(85 230)"><use href="#chip" transform="scale(.45 .5)"/><use href="#i-code" transform="matrix(1.35 .72 -1.35 .72 0 -17)"/></g>
+            <g transform="translate(515 230)"><use href="#chip" transform="scale(.45 .5)"/><use href="#i-db" transform="matrix(1.3 -.7 1.3 .7 -31 0)"/></g>
+          </g>
+          <g transform="translate(300 213)">
+            <use href="#face" y="25" fill="#452006" opacity=".3" filter="url(#shadow)"/>
+            <use href="#side" fill="url(#carbon)" stroke="#262525"/>
+            <use href="#face" fill="#57534e" stroke="#181818"/>
+            <use href="#face" transform="scale(.9)" stroke="#99938c"/>
+            <path d="m-96 29 18 10" stroke="#ff8745" stroke-width="4"/>
+            <path d="m-70 43 1 .5m6 3 1 .5" stroke="#c0b9b0" stroke-width="3"/>
+            <path d="M57 44v5m5-8v5m5-8v5m5-8v5m5-8v5m5-8v5m5-8v5m5-8v5m5-8v5" stroke="#111" stroke-width="2.5"/>
+            <path d="M-115-9v-96M115-9v-96M0 64V-48" stroke="var(--wire)" stroke-dasharray="3 5"/>
+            <use href="#face" y="-26" fill="#120e0b" opacity=".65" filter="url(#shadow)"/>
+            <g transform="translate(0 -50)">
+              <use href="#side" fill="url(#edge)" stroke="#bfb6a9"/>
+              <use href="#face" fill="url(#ceramic)" stroke="#d4cdc3"/>
+              <use href="#face" y="-23" transform="scale(.91)" fill="#9a471e" opacity=".44" filter="url(#shadow)"/>
+              <path d="m-95 30 4 2m4 2 4 2m4 2 4 2m4 2 4 2" stroke="#9f978b" stroke-width="3"/>
+              <path d="m60 44 23-13" stroke="#91887e" stroke-width="4"/>
+            </g>
+            <g class="cap" transform="translate(0 -105)">
+              <use href="#side" fill="url(#rim)" stroke="#cd490b"/>
+              <use href="#face" fill="url(#copper)" stroke="#f57529"/>
+              <use href="#face" transform="scale(.975)" stroke="#ffcf94" stroke-width="1.5"/>
+              <use href="#face" transform="scale(.88)" stroke="#c44c12" stroke-opacity=".55" stroke-dasharray="2 4"/>
+              <g transform="matrix(3.6 1.95 -3.6 1.95 0 -46)" stroke-width="1.4">
+                <use href="#i-puzzle" y="1" x="1" fill="#c7450c" stroke="#c7450c"/>
+                <use href="#i-puzzle" fill="#fffaf1" stroke="#fffaf1"/>
+              </g>
+            </g>
+          </g>
+        </svg>
+      </div>
+      <dl class="wrap kpis">
+        <div><dt><i data-icon="puzzle"></i>插件总数</dt><dd id="total">—</dd></div>
+        <div><dt><i data-icon="eye"></i>总浏览量</dt><dd id="views">—</dd></div>
+        <div><dt><i data-icon="download"></i>总安装量</dt><dd id="installs">—</dd></div>
+        <div><dt><i data-icon="shield"></i>沙箱安全率</dt><dd aria-describedby="scope">100%</dd></div>
+      </dl>
+    </section>
+    <section id="market" class="wrap" aria-label="插件市场">
+      <div class="filters">
+        <div class="query">
+          <div class="search">
+            <i data-icon="search"></i>
+            <input id="search" placeholder="搜索插件、作者或关键词" aria-label="搜索插件、作者或关键词" aria-keyshortcuts="/" autocomplete="off">
+            <kbd>/</kbd><button class="icon-btn" id="clear" aria-label="清空搜索" hidden><i data-icon="close"></i></button>
+          </div>
+          <div class="switches">
+            <button data-toggle="mobileCompatible" aria-pressed="false"><i data-icon="phone"></i>移动端可同步</button>
+            <button data-toggle="offline" aria-pressed="false"><i data-icon="off"></i>零网络权限</button>
+          </div>
+          <label class="sort"><i data-icon="sort"></i><select id="sort" aria-label="排序方式">
+            <option value="installs">最多安装</option><option value="views">最多浏览</option><option value="recent">最近更新</option>
+          </select><i data-icon="down"></i></label>
+        </div>
+        <div class="categories" role="group" aria-label="插件分类">
+          <button data-category="all" aria-pressed="true"><i data-icon="grid"></i>全部</button>
+          <button data-category="export" aria-pressed="false">导出与同步</button>
+          <button data-category="catalog" aria-pressed="false">网盘与书库</button>
+          <button data-category="feed" aria-pressed="false">内容源</button>
+          <button data-category="import" aria-pressed="false">导入</button>
+          <button data-category="sync" aria-pressed="false">双向同步</button>
+          <button data-category="comic" aria-pressed="false">漫画</button>
+          <button data-category="translate" aria-pressed="false">翻译词典</button>
+          <button data-category="assistant" aria-pressed="false">AI 工具</button>
+          <button data-category="automation" aria-pressed="false">自动化</button>
+          <span id="results" role="status"></span>
+        </div>
+        <div id="active-filters" class="active-filters" hidden></div>
+      </div>
+      <div id="notice" role="status"></div>
+      <div id="cards"><p class="empty" role="status">正在读取插件目录…</p></div>
+    </section>
+    <section id="studio" aria-labelledby="studio-title">
+      <div class="wrap">
+        <div class="eyebrow">AGENT WORKSHOP</div>
+        <h2 id="studio-title">AI Agent 插件工坊</h2>
+        <ol class="steps">
+          <li><b>01</b>复制指令发给 Agent</li>
+          <li><b>02</b>真实沙箱自测并试装</li>
+          <li><b>03</b>一键打包提 PR</li>
+        </ol>
+        <div class="workbench">
+          <div class="editor">
+            <h3>选择一个使用场景</h3>
+            <div id="presets"></div>
+            <label for="idea">或用一句话描述你的需求</label>
+            <textarea id="idea" rows="3" placeholder="例如，把我在细品的划线按书名整理到本地笔记…" maxlength="800"></textarea>
+          </div>
+          <div class="console">
+            <div class="console-head"><i data-icon="terminal"></i> Agent 指令预览 <small>MASTER PROMPT</small></div>
+            <pre id="prompt" tabindex="0" aria-label="生成的完整指令"></pre>
+            <div class="actions">
+              <button class="btn primary" data-copy="prompt"><i data-icon="copy"></i>复制发给我的 Agent</button>
+              <button class="btn" data-copy="skill"><i data-icon="terminal"></i>复制 Skill 读取命令</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <div class="foot-main">
+      <a class="brand" href="#top"><img src="sip-logo.png" alt="" width="32" height="32">Sip <span>细品</span></a>
+      <div class="links">
+        <a href="https://github.com/joeseesun/sip">GitHub</a>
+        <a href="https://github.com/joeseesun/sip/blob/main/plugins-marketplace/registry/CONTENT_POLICY.md">内容政策</a>
+        <a href="https://github.com/joeseesun/sip/blob/main/plugins-marketplace/registry/TERMS.md">使用条款</a>
+        <a href="https://github.com/joeseesun/sip/blob/main/plugins-marketplace/registry/PR_TEMPLATE.md">PR 模板</a>
+      </div>
+    </div>
+    <div class="endpoint">去中心化注册表<button class="btn" data-copy="registry"><code>https://sip-plugins.qiaomu.ai/registry.json</code><i data-icon="copy"></i></button></div>
+    <p id="scope">Sip 仅索引元数据与固定版本的 SHA-256，在本机执行沙箱限制。沙箱安全率指 JS 插件的沙箱覆盖率，不代表第三方代码无风险。本机 CLI 不在此统计范围内。安装量按发起安装统计。</p>
+    <p>第三方插件由作者独立提供。作者对内容和合规性负责，使用者自行评估权限并承担使用风险。</p>
+  </footer>
+  <dialog id="detail" aria-labelledby="plugin-name">
+    <div class="dialog-head">
+      <h2 id="plugin-name"></h2>
+      <button class="icon-btn" id="close" aria-label="关闭详情" autofocus><i data-icon="close"></i></button>
+    </div>
+    <div class="dialog-body">
+      <div id="audit"></div>
+      <details id="report">
+        <summary><i data-icon="flag"></i>举报 / 权利人下架申诉<i data-icon="down"></i></summary>
+        <form novalidate>
+          <label for="reason">原因与证据（必填）</label>
+          <textarea id="reason" name="reason" rows="3" maxlength="1000" required placeholder="请描述问题并提供证据链接，勿填写密码或密钥。"></textarea>
+          <label for="contact">联系方式（选填）</label>
+          <input id="contact" name="contact" maxlength="200" placeholder="邮箱或其他联系方式">
+          <div class="actions"><button class="btn primary" type="submit">提交举报</button><span role="status" id="feedback"></span></div>
+        </form>
+      </details>
+    </div>
+    <div class="dialog-foot actions">
+      <button class="btn" data-copy="reference"><i data-icon="code"></i>用 AI 魔改此插件</button>
+      <a class="btn primary install"><i data-icon="download"></i>在 Sip 中安装</a>
+    </div>
+  </dialog>
+  <dialog id="submit-dialog" aria-labelledby="submit-title">
+    <div class="dialog-head">
+      <h2 id="submit-title">提交社区插件</h2>
+      <button class="icon-btn" id="submit-close" aria-label="关闭提交窗口" autofocus><i data-icon="close"></i></button>
+    </div>
+    <div class="dialog-body">
+      <div class="submit-tabs" role="tablist" aria-label="提交方式">
+        <button role="tab" id="stab-agent" data-submit-tab="agent" aria-selected="true">让 Agent 一键提交</button>
+        <button role="tab" id="stab-human" data-submit-tab="human" aria-selected="false">人工网页提交</button>
+      </div>
+      <div id="spanel-agent" class="submit-panel" role="tabpanel" aria-labelledby="stab-agent">
+        <p class="submit-desc">不用懂 Git PR。把下面指令发给你的 Claude Code / Codex / Antigravity / Cursor，它会自动校验测试、推送固定版本 Tag，并直接提交到市场索引。</p>
+        <pre id="publish-prompt" class="submit-pre" tabindex="0"></pre>
+        <div class="actions">
+          <button class="btn primary" id="copy-publish-prompt"><i data-icon="copy"></i>复制提交指令发给 Agent</button>
+        </div>
+      </div>
+      <div id="spanel-human" class="submit-panel" role="tabpanel" aria-labelledby="stab-human" hidden>
+        <form id="submit-form" class="submit-form" novalidate>
+          <label for="sub-manifest">固定 Tag 的 manifest.json HTTPS 链接（必填）</label>
+          <input id="sub-manifest" name="manifestUrl" type="url" required placeholder="https://raw.githubusercontent.com/you/repo/v1.0.0/manifest.json">
+          <label for="sub-repo">开源仓库地址（选填）</label>
+          <input id="sub-repo" name="repository" type="url" placeholder="https://github.com/you/repo">
+          <label for="sub-contact">作者联系方式（选填，用于下架沟通）</label>
+          <input id="sub-contact" name="contact" maxlength="200" placeholder="邮箱或 X 账号">
+          <label class="checkbox-row">
+            <input id="sub-liability" type="checkbox" required>
+            <span>我确认该插件由我原创或已获合法授权，不含盗版源或恶意代码，且合规与法律责任由提交者本人承担。</span>
+          </label>
+          <div class="actions">
+            <button class="btn primary" id="sub-btn" type="submit">校验并上架</button>
+            <span id="sub-status" role="status"></span>
+          </div>
+          <div id="sub-result" class="sub-result" hidden></div>
+        </form>
+        <div class="local-check">
+          <h3>本地文件预检（不上传源代码）</h3>
+          <p class="submit-desc">选择你电脑上的 <code>manifest.json</code> 和入口脚本，纯浏览器本地计算 SHA-256 并做静态安全扫描，确认无误后再推到你的 GitHub 仓库固定 Tag。</p>
+          <div class="file-row">
+            <label class="btn file-btn">选择 manifest.json<input id="chk-manifest" type="file" accept=".json,application/json" hidden></label>
+            <label class="btn file-btn">选择入口 JS 脚本<input id="chk-script" type="file" accept=".js,text/javascript" hidden></label>
+            <button class="btn" id="chk-run" type="button">本地预检</button>
+          </div>
+          <div id="chk-out" class="sub-result" hidden></div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <div id="toast" role="status" aria-atomic="true"></div>
+  <script id="bootstrap-registry" type="application/json">{"plugins":[{"id":"notion-exporter","name":"Notion 导出器","tagline":"将文章、金句与读书笔记一键写入指定 Notion 数据库。","description":"官方参考插件：通过 Notion 官方 API 将 Sip 中的文章、单条/批量划线及书籍笔记转换为结构化 Notion 页面（支持标题、来源链接、标签与分段正文）。所有凭据仅加密保存在本机，网络请求严格限制在 api.notion.com。","version":"1.0.0","author":"Sip Community","repository":"https://github.com/joeseesun/sip","homepage":"https://github.com/joeseesun/sip","license":"MIT","category":"export","runtime":"js-sandbox","capabilities":["exporter"],"exportTargets":["article","highlight","highlights_batch","book_notes"],"mobileCompatible":true,"permissions":{"domains":["api.notion.com"],"localNetwork":false,"fs":"none","secrets":["notionToken"],"dataScopes":["article","highlight","book"]},"manifestUrl":"https://raw.githubusercontent.com/joeseesun/sip/231654445d5e5808f8d2adbb059f5d96535ffacd/plugins-marketplace/official-plugins/notion-exporter/manifest.json","scriptUrl":"https://raw.githubusercontent.com/joeseesun/sip/231654445d5e5808f8d2adbb059f5d96535ffacd/plugins-marketplace/official-plugins/notion-exporter/main.js","sha256":"3658b94ee828347ec42c7edf33c932fc92529b6d8ff1679bc593d41460abe56d","updatedAt":"2026-12-29","tags":["notion","export","highlights","notes"],"officialStarter":true},{"id":"obsidian-exporter","name":"Obsidian 导出器","tagline":"将文章、划线与读书笔记以干净的 Markdown + YAML 写入你亲选的 Vault 目录。","description":"官方参考插件：无需网络请求，仅在用户通过系统选择器授权的单一文件夹内写入带 YAML Frontmatter 的 Markdown 文件，支持追加、覆盖或自动避重命名。完美配合 Obsidian、Logseq 与任意本地 Markdown 知识库。","version":"1.0.0","author":"Sip Community","repository":"https://github.com/joeseesun/sip","homepage":"https://github.com/joeseesun/sip","license":"MIT","category":"export","runtime":"js-sandbox","capabilities":["exporter"],"exportTargets":["article","highlight","highlights_batch","book_notes"],"mobileCompatible":false,"permissions":{"domains":[],"localNetwork":false,"fs":"user-picked-dir","secrets":[],"dataScopes":["article","highlight","book"]},"manifestUrl":"https://raw.githubusercontent.com/joeseesun/sip/231654445d5e5808f8d2adbb059f5d96535ffacd/plugins-marketplace/official-plugins/obsidian-exporter/manifest.json","scriptUrl":"https://raw.githubusercontent.com/joeseesun/sip/231654445d5e5808f8d2adbb059f5d96535ffacd/plugins-marketplace/official-plugins/obsidian-exporter/main.js","sha256":"8f7af0177fc083318cee680aa58f0e96ac4e3b081a74f5f0d654ebea57589d1d","updatedAt":"2026-12-29","tags":["obsidian","markdown","local","notes","logseq"],"officialStarter":true},{"id":"openlist-opds-catalog","name":"OpenList / OPDS 书库浏览器","tagline":"浏览自建 OpenList/AList 网盘或任意 OPDS 1.2 书库并一键导入书架。","description":"官方参考插件：统一接入自建 OpenList/AList 多网盘聚合服务或标准 OPDS 1.2 电子书目录，支持目录浏览、关键词检索与直接导入 Sip 书架阅读。兼容局域网 NAS 地址。","version":"1.0.0","author":"Sip Community","repository":"https://github.com/joeseesun/sip","homepage":"https://github.com/joeseesun/sip","license":"MIT","category":"catalog","runtime":"js-sandbox","capabilities":["catalog"],"mobileCompatible":true,"permissions":{"domains":["*"],"localNetwork":true,"fs":"none","secrets":["token","password"],"dataScopes":[]},"manifestUrl":"https://raw.githubusercontent.com/joeseesun/sip/231654445d5e5808f8d2adbb059f5d96535ffacd/plugins-marketplace/official-plugins/openlist-opds-catalog/manifest.json","scriptUrl":"https://raw.githubusercontent.com/joeseesun/sip/231654445d5e5808f8d2adbb059f5d96535ffacd/plugins-marketplace/official-plugins/openlist-opds-catalog/main.js","sha256":"f92b01d34f5e83003f06d804e6203cc9eecba08ef185888d63aacae27b098014","updatedAt":"2026-12-29","tags":["openlist","alist","opds","nas","cloud-drive","books"],"officialStarter":true}]}</script>
+</body>
+</html>

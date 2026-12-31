@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 浏览器真实 Range，原文文字节点和前后文。
- * [OUTPUT]: 采集准确选区与相邻原文。译文选区回查同一整段原文。
+ * [OUTPUT]: 固定卡按整段定位。导出摘录长度上限。按入口限制采集选区与相邻原文。译文选区回查同一整段原文。
  * [POS]: 划词、悬停、右键与重访共用同一套原文坐标。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -57,14 +57,14 @@ function around(node: Node, offset: number, before: boolean, scope?: Element): s
   return value.replace(/\s+/g, " ");
 }
 
-export function readSelectionAnchor(range: Range) {
+export function readSelectionAnchor(range: Range, maxLength = 600) {
   if (range.collapsed || elementOf(range.startContainer)?.closest(ignore) ||
       elementOf(range.endContainer)?.closest(ignore)) return null;
   const fragment = range.cloneContents();
   fragment.querySelectorAll(ignore).forEach((el) => el.remove());
   const raw = (fragment.textContent ?? "").replace(/\s+/g, " ");
   const text = raw.trim();
-  if (!text || text.length > 600) return null;
+  if (!text || text.length > maxLength) return null;
   const left = (around(range.startContainer, range.startOffset, true) + (raw.startsWith(" ") ? " " : "")).replace(/\s+$/, " ");
   const right = ((raw.endsWith(" ") ? " " : "") + around(range.endContainer, range.endOffset, false)).replace(/^\s+/, " ");
   return {
@@ -73,7 +73,7 @@ export function readSelectionAnchor(range: Range) {
   };
 }
 
-const MAX_ANCHORED_QUOTE = 8192;
+export const MAX_ANCHORED_QUOTE = 8192;
 
 export type TranslatedSelection =
   | { kind: "unavailable"; selected: string; message: string }
@@ -107,6 +107,18 @@ function originalParagraph(paragraph: HTMLElement) {
   return { text: text.replace(/\s+/g, " ").trim(), first, last };
 }
 
+export function readParagraphAnchor(paragraph: HTMLElement) {
+  const source = originalParagraph(paragraph);
+  if (!source.first || !source.last || source.text.length > MAX_ANCHORED_QUOTE) return null;
+  const scope = paragraph.closest("article,main,[role='main']") ?? document.body;
+  return {
+    text: source.text,
+    sentence: source.text,
+    prefix: around(source.first, source.first.data.length - source.first.data.trimStart().length, true, scope).slice(-56),
+    suffix: around(source.last, source.last.data.trimEnd().length, false, scope).slice(0, 56),
+  };
+}
+
 export function readTranslatedSelection(range: Range): TranslatedSelection | null {
   if (range.collapsed) return null;
   const start = elementOf(range.startContainer)?.closest(".sip-ext-tr");
@@ -129,22 +141,17 @@ export function readTranslatedSelection(range: Range): TranslatedSelection | nul
       message: "这段过长，无法保存整段。可复制选中文字，或对照原文后选一小段保存。",
     };
   }
-  const source = originalParagraph(paragraph);
-  if (!source.first || !source.last || source.text !== original) {
+  const source = readParagraphAnchor(paragraph);
+  if (!source || source.text !== original) {
     return { kind: "unavailable", selected, message: "原文刚刚更新，请等译文更新后重新选择。" };
   }
-
-  // 整段边界之外也保留前后文，避免同一网页的两段相同原文合为一个位置。
-  const scope = paragraph.closest("article,main,[role='main']") ?? document.body;
-  const firstRaw = source.first.data;
-  const lastRaw = source.last.data;
   return {
     kind: "paragraph",
     selected,
     original,
     translation,
-    prefix: around(source.first, firstRaw.length - firstRaw.trimStart().length, true, scope).slice(-56),
-    suffix: around(source.last, lastRaw.trimEnd().length, false, scope).slice(0, 56),
+    prefix: source.prefix,
+    suffix: source.suffix,
     sourceLanguage: paragraph.closest("[lang]")?.getAttribute("lang")?.trim() || undefined,
     isCurrent: () => readRenderedTranslation(start) === snapshot && originalParagraph(paragraph).text === original,
     revealOriginal: () => revealTranslationOriginal(start),

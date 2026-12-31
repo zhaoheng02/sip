@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
 [INPUT]: GitHub 主干推送工作流的回执、仓库所有者身份、登录用户的独立编译目录。
-[OUTPUT]: 安装、停用和查询本机 CI。更新时等待旧服务退出并复查新服务。仅显式 publish 命令可以进入正式发布流程。
+[OUTPUT]: 安装、停用和查询本机 CI。监听主干推送并在主干静默防抖与前台空闲后才启动候选备包，前台重构建请求到达时自动让路并在空闲后恢复。更新时等待旧服务退出并复查新服务。仅显式 publish 命令可以进入正式发布流程。
 [POS]: 安装时复制到源码目录外。短暂网络故障只重试读取。核实主干推送与产物后才允许检出主干。没有入站端口。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 import argparse
 import contextlib
+from datetime import datetime
 import fcntl
 import hashlib
 import io
@@ -28,15 +29,106 @@ REPO_ID = 1492415851
 OWNER_ID = 3236682
 FLOW = "prepare-main.yml"
 BASE = Path.home() / ".local/share/sip-ci"
+WORK_QUEUE = Path.home() / ".local/state/sip-work"
 LABEL = "ai.qiaomu.sip.ci"
 PLIST = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 DOMAIN = f"gui/{os.getuid()}"
 CATALOG = Path("ext/sip-native/assets/hackerbooks.bin")
 INTERVAL = 45
+DEBOUNCE_SECONDS = 600
+IDLE_SECONDS = 180
+PREEMPT_POLL = 3
+REMOTE_CHECK_INTERVAL = 15
 SERVICE_DELAYS = (0.25, 0.5, 1, 2, 4, None)
 RUNS = f"actions/workflows/{FLOW}/runs?branch=main&event=push&per_page=5"
 FINAL = {"ready", "notes_required", "skipped", "failed", "published", "blocked"}
 PUBLISH_LOCK = {"publishing", "publish_interrupted"}
+
+
+class DeferredForForeground(RuntimeError):
+    pass
+
+
+def _pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _read_json(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _alive_markers(directory):
+    if not directory.is_dir():
+        return []
+    alive = []
+    for path in sorted(directory.glob("*.json")):
+        info = _read_json(path)
+        if not info or not _pid_alive(info.get("pid")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        alive.append(info)
+    return alive
+
+
+def foreground_heavy_wanted():
+    return bool(_alive_markers(WORK_QUEUE / "fg-want"))
+
+
+def ci_holds_build_lock(child_pid):
+    info = _read_json(WORK_QUEUE / "meta" / "build.lock.json")
+    if not info or info.get("background") is not True:
+        return False
+    holder_pid = info.get("pid")
+    holder_pgid = info.get("pgid")
+    return _pid_alive(holder_pid) and (holder_pgid == child_pid or holder_pid == child_pid)
+
+
+def _parse_iso_ts(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def defer_reason(row, now=None):
+    now = time.time() if now is None else now
+    debounce = max(0, int(os.environ.get("SIP_CI_DEBOUNCE_SECONDS", DEBOUNCE_SECONDS)))
+    idle = max(0, int(os.environ.get("SIP_CI_IDLE_SECONDS", IDLE_SECONDS)))
+    if _alive_markers(WORK_QUEUE / "fg") or _alive_markers(WORK_QUEUE / "fg-want"):
+        return "前台开发验证或构建进行中，延后后台备包", max(idle, 30)
+    last_fg = WORK_QUEUE / "last_fg.ts"
+    if idle > 0 and last_fg.exists():
+        try:
+            elapsed = now - last_fg.stat().st_mtime
+            if 0 <= elapsed < idle:
+                rem = int(idle - elapsed) + 1
+                return f"前台刚结束操作，冷却 {rem} 秒后再备包", rem
+        except OSError:
+            pass
+    updated = _parse_iso_ts(row.get("updated_at"))
+    if debounce > 0 and updated is not None:
+        elapsed = now - updated
+        if 0 <= elapsed < debounce:
+            rem = int(debounce - elapsed) + 1
+            return f"主干静默防抖中（还需 {rem} 秒无新提交）", rem
+    return None
 
 
 def require(ok, message):
@@ -195,7 +287,7 @@ def sync_sources(sha):
             write(path, raw)
 
 
-def pipeline(action, job):
+def pipeline(action, job, *, preemptable=False):
     # 只传递已验证的结构化参数。签名凭证由 release.sh 从本机查找。
     folder = BASE / "package"
     if action == "recover":
@@ -204,22 +296,29 @@ def pipeline(action, job):
     else:
         require(git(folder, "rev-parse", "HEAD") == job["source"], "待运行提交已变化")
     args = [sys.executable, "-B", "scripts/ci_candidate.py", action, job["source"]]
+    timeout = PREEMPT_POLL if action == "prepare" else INTERVAL
+    last_remote_check = time.monotonic()
     with open(job["log"], "ab", buffering=0) as log:
         child = subprocess.Popen(args, cwd=folder, stdin=subprocess.DEVNULL, stdout=log,
                                  stderr=subprocess.STDOUT, start_new_session=True)
         try:
             while True:
                 try:
-                    rc = child.wait(timeout=INTERVAL)
+                    rc = child.wait(timeout=timeout)
                     require(rc == 0, f"{action} 未通过，请查看 {job['log']}")
                     return
                 except subprocess.TimeoutExpired:
                     if action == "prepare" and state()["phase"] != "uploading":
-                        try:
-                            current = main_sha()
-                        except (subprocess.SubprocessError, OSError, RuntimeError):
-                            continue
-                        require(current == job["source"], "主干已更新，停止旧候选")
+                        if preemptable and foreground_heavy_wanted() and ci_holds_build_lock(child.pid):
+                            raise DeferredForForeground("前台构建请求优先，后台备包已让路，空闲后自动恢复")
+                        now_m = time.monotonic()
+                        if now_m - last_remote_check >= REMOTE_CHECK_INTERVAL:
+                            last_remote_check = now_m
+                            try:
+                                current = main_sha()
+                            except (subprocess.SubprocessError, OSError, RuntimeError):
+                                continue
+                            require(current == job["source"], "主干已更新，停止旧候选")
         finally:
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGTERM)
@@ -230,38 +329,59 @@ def pipeline(action, job):
                     child.wait()
 
 
-def run_job(row, sha, retry=False):
+def run_job(row, sha, retry=False, *, honor_idle=False):
     with lock():
         old = state()
         require(old["phase"] not in PUBLISH_LOCK, "上次公开尚未收尾，已保留输出目录与草稿记录")
         key = f"{row['id']}-{row['run_attempt']}"
         if not retry and old.get("key") == key and old["phase"] in FINAL:
-            return
+            return True
+        if honor_idle and not retry:
+            deferred = defer_reason(row)
+            if deferred is not None:
+                reason, wait_sec = deferred
+                retry_after = int(time.time()) + wait_sec
+                waiting = dict(source=sha, key=key, workflow=row["html_url"],
+                               reason=reason, retry_after=retry_after,
+                               phase="waiting_idle", updated=int(time.time()))
+                if old.get("phase") == "waiting_idle" and old.get("key") == key:
+                    write(BASE / "state.json", json.dumps(waiting, ensure_ascii=False, indent=2).encode())
+                else:
+                    update(dict(source=sha, key=key, workflow=row["html_url"]), "waiting_idle",
+                           reason=reason, retry_after=retry_after)
+                return False
         job = dict(source=sha, key=key, workflow=row["html_url"], started=int(time.time()),
                    log=str(BASE / "logs" / f"{sha}-{key}.log"))
         try:
             data = receipt(row, sha)
             if data.get("skip"):
                 update(job, "skipped")
-                return
+                return True
             job = update(dict(job, **data), "syncing")
             sync_sources(sha)
             require(main_sha() == sha, "同步期间主干已更新")
             write(BASE / "dispatch.json", json.dumps(data).encode())
             update(job, "testing_and_packaging")
-            pipeline("prepare", job)
+            if honor_idle:
+                pipeline("prepare", job, preemptable=True)
+            else:
+                pipeline("prepare", job)
             result = json.loads((BASE / "candidate.json").read_bytes())
             require(result["dispatch"] == data and main_sha() == sha, "结束验收时主干或派发回执已变化")
             draft_id = result.get("draft_id")
             require(type(draft_id) is int and draft_id > 0, "缺少已上传并验收的草稿")
             update(job, "ready" if result["notes_ready"] else "notes_required",
                    seconds=int(time.time()) - job["started"], tests=result["tests"], draft_id=draft_id)
+            return True
+        except DeferredForForeground as exc:
+            update(job, "deferred", reason=str(exc))
+            return False
         except Exception as exc:
             update(job, "failed", error=str(exc))
             raise
 
 
-def process(rows, retry=False):
+def process(rows, retry=False, *, honor_idle=False):
     sha = main_sha()
     row = next((item for item in rows if item["head_sha"] == sha), None)
     if not row or row["status"] != "completed":
@@ -273,8 +393,7 @@ def process(rows, retry=False):
             require(state()["phase"] not in PUBLISH_LOCK, "仍有未完成的正式发布")
             update({"source": sha, "workflow": row["html_url"]}, "blocked", error="主干派发未成功")
         return True
-    run_job(row, sha, retry)
-    return True
+    return bool(run_job(row, sha, retry, honor_idle=honor_idle))
 
 
 def watch():
@@ -285,7 +404,7 @@ def watch():
         try:
             marker, rows = pushes(etag)
             if rows is not None:
-                etag = marker if process(rows) else None
+                etag = marker if process(rows, honor_idle=True) else None
         except Exception as exc:
             etag = None
             print(time.strftime("%F %T"), str(exc), flush=True)
@@ -408,7 +527,7 @@ def install():
         "WorkingDirectory": str(BASE), "EnvironmentVariables": env,
         "ProgramArguments": [sys.executable, "-I", "-B", str(installed()), "watch"],
         "StandardOutPath": str(BASE / "logs/service.log"), "StandardErrorPath": str(BASE / "logs/service.log"),
-        "LimitLoadToSessionType": "Aqua", "Umask": 0o077, "Nice": 5,
+        "LimitLoadToSessionType": "Aqua", "Umask": 0o077, "Nice": 10,
     }
     link = Path.home() / ".local/bin/sip-ci"
     require(not os.path.lexists(link) or (link.is_symlink() and link.resolve() == installed()),
@@ -434,6 +553,8 @@ def status():
     head = main_sha()
     if current.get("source") != head:
         print("远端 main 已前移，当前记录不能发布", head)
+    elif current["phase"] in ("waiting_idle", "deferred"):
+        print("将在主干静默且前台空闲后自动执行（立即执行可运行 sip-ci retry）")
     elif current["phase"] == "ready":
         print(f"仅收到发布指令后运行 sip-ci publish {head}")
 

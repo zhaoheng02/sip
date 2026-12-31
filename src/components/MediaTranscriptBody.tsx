@@ -1,47 +1,43 @@
 /**
- * [INPUT]: List 回收字幕行。study 共享查找、校准、跟读与循环。restoreTranscript 交换两版字幕。TranscriptionControls 提供换引擎重转和任务操作。recognition 读取模型、语言和可用引擎。SelectionBar 显示整句与选段工具。WordCard 保存字幕原句、译文和起止时间。Popup/SipPopoverCard 提供顶栏「更多」自定义下拉菜单。SIP_ACCENT 提供品牌橙。使用 Overlay、signal、Text、View, appStore, types, utils/format, Icons, SipPixelFriend
- * [OUTPUT]: 字幕工具条去底线轻浮，未翻译提示收进圆角小卡，底部「回到当前句」升级为单层浅色玻璃胶囊（含循环分割线）。区分转写与翻译失败。长节目按小时显示时间。右侧字幕文稿跟随全局正文字号（较长文正文收敛 2px），不随视频画面字幕字号联动。exports MediaTranscriptBody reusable synced bilingual transcript view with compact overflow toolbar, progressive-disclosure transcription & quote actions
+ * [INPUT]: knowledge 按当前来源提供划线。List 回收字幕行。study 共享查找、校准、跟读与循环。restoreTranscript 交换两版字幕。TranscriptionControls 提供换引擎重转和任务操作。recognition 读取模型、语言和可用引擎。SelectionBar 显示整句与选段工具。WordCard 保存字幕原句、译文和起止时间。Popup/SipPopoverCard 提供顶栏「更多」自定义下拉菜单。SIP_ACCENT 提供品牌橙。使用 Overlay、signal、Text、View, appStore, types, utils/format, Icons, SipPixelFriend
+ * [OUTPUT]: 实时字幕按播放位置跟随。手动滚动后可回到当前句。复制和导出与音轨、校准分组显示。字幕工具条去底线轻浮，未翻译提示收进圆角小卡，底部「回到当前句」升级为单层浅色玻璃胶囊（含循环分割线）。区分转写与翻译失败。长节目按小时显示时间。右侧字幕文稿跟随全局正文字号（较长文正文收敛 2px），不随视频画面字幕字号联动。exports MediaTranscriptBody reusable synced bilingual transcript view with compact overflow toolbar, progressive-disclosure transcription & quote actions
  * [POS]: Shared transcript view mounted inside MediaCompanionPanel (side mode) or directly below player (below mode)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { t as tr } from "../utils/i18n";
+import { highlightsForSource } from "../store/knowledge";
 import { EngineDialog, TranscriptionCraftStage, TranscriptionProgress } from "./TranscriptionControls";
 import { recognition, supportsFastAlignToggle } from "../store/transcription";
 import { SelectionBar } from "./SelectionTools";
 import { mediaPassage,translateTool } from "../store/selection";
 import { parseHighlightColor } from "../utils/textHighlights";
-import { createProgrammaticScrollGuard, isVerticalWheelIntent } from "../utils/scrollFollowIntent";
+import { createProgrammaticScrollGuard, extractWheelDelta, isVerticalWheelIntent, resolveTranscriptFollowTarget } from "../utils/scrollFollowIntent";
 import { isUpcomingOrLiveError } from "../utils/subtitlePieces";
-import { isYoutubeBotCheckError } from "../utils/youtubePlayer";
-import { openYouTubeLogin } from "./YouTubeLoginDialog";
 import { ShadowingBar } from "./ShadowingBar";
-import { LookupSentence, wordCardsEnabled } from "./WordCard";
+import { LookupSentence, openWordCard, wordCardsEnabled } from "./WordCard";
+import { isAnalyzableEnglishSentence, openSentenceAnalysis } from "./SentenceAnalysisDialog";
+import { ENGLISH_LEVEL_OPTIONS, knownWordsTick } from "../utils/difficultWords";
+import {
+  buildScannedWordLookup,
+  buildTranscriptScanSample,
+  buildWordHighlightKindMap,
+  extractSentenceGlossWords,
+  isEnglishLearningTranscript,
+  isPrimarilyChineseTranscript,
+} from "../utils/mediaEnglishStudy";
 import { activeThemePalette, SIP_ACCENT, SIP_BACKDROP } from "../utils/tokens";
-import { Clipboard, colorScheme, Overlay,type Bounds, computed, List, signal, Text, View,effect,untracked,type ListRef } from "nsh";
+import { cleanup, Clipboard, colorScheme, Overlay,type Bounds, computed, List, signal, Text, View,effect,untracked,type ListRef } from "nsh";
 import {Input} from "nsh/base";
-import {
-  effectiveSubtitleTargetLang,
-  isChineseDominantTranscript,
-  playbackTime,
-  playhead,
-  finding,
-  findTick,
-  loopLine,
-  shadowMode,
-  matches,
-  pane,
-  editLine,
-  missing,
-  SUBTITLE_TARGET_LANGUAGES,
-  subtitleTargetOption,
-} from "../store/study";
-import {
-  MEDIA_VOICE_PRESETS,
-  type MediaVoicePreset,
-} from "../utils/ttsCatalog";
-import { dubPreparing, mediaAudioTrack } from "../store/mediaDubbing";
+import { sipApi } from "../api/client";
+import { alignBarOpen, anchorTimeMap, effectiveOffset, formatOffset, playbackTime, playhead, timedLines, finding, findTick, loopLine, shadowMode, matches, pane, editLine, missing, activeMediaWordHighlights } from "../store/study";
+import { MediaAlignBar } from "./MediaAlignBar";
+import { cancelCuePolish, polishEpisodeTranscript, polishState } from "../utils/cuePolish";
+import { needsSentencing } from "../utils/cueSentencing";
 import {Search,ChevronUp,ChevronDown,X} from "./Icons";
 import {
+  activeEpisodeDetail,
   activeTasks,
+  applyEpisodeStudyDetail,
   cancelTranslateEpisode,
   fetchOfficialTranscript,
   getMediaAiJob,
@@ -51,15 +47,16 @@ import {
   notify,
   openSettingsPage,
   proofreadActiveEpisode,
-  highlights,
   retranslateEpisodeLine,
+  selectedEpisodeId,
   sipSettings,
   startEpisodeTranscribe,
   transcriptFetchErrors,
   translateActiveEpisode,
   unifiedSettings,
+  updateSipTypography,
 } from "../store/appStore";
-import type { EpisodeDetail } from "../types";
+import type { EnglishLevel, EpisodeDetail, ScannedWordItem } from "../types";
 import { isNonChineseText } from "../utils/bilingual";
 import {
   resolveEnglishFontFamily,
@@ -68,6 +65,7 @@ import {
 } from "../utils/fonts";
 import { formatClock } from "../utils/format";
 import {
+  BookOpen,
   Check,
   Compass,
   Copy,
@@ -75,7 +73,7 @@ import {
   Download,
   Ellipsis,
   Feather,
-  Globe,
+  GitBranch,
   Highlighter,
   Ico,
   ImageIcon,
@@ -85,7 +83,6 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Subtitles,
-  Volume2,
 } from "./Icons";
 import { Popup, popupAnchor, SipPopoverCard } from "./Popup";
 import { SipPixelFriend } from "./SipPixelFriend";
@@ -95,11 +92,13 @@ import { SipButton } from "./SipButton";
 export interface MediaTranscriptBodyProps {
   detail: () => EpisodeDetail;
   activeSegmentIndex: () => number;
+  currentTime?: () => number;
+  isPlaying?: () => boolean;
+  onTogglePlay?: () => void;
   autoFetchingSub: () => boolean;
   enginePickerOpen: () => boolean;
   setEnginePickerOpen: (v: boolean) => void;
   onSeek: (sec: number) => void;
-  onSelectAudioTrack?: (preset: MediaVoicePreset | null) => void;
   embedded?: boolean;
   onRegisterSelectForTest?: (fn: (idx: number, text: string, bounds?: Bounds | null) => void) => void;
 }
@@ -111,7 +110,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   const savedColors=computed(()=>{
     const id=props.detail().episode.id;
     const result=new Map<number,string>();
-    for(const h of highlights()){
+    for(const h of highlightsForSource(id)){
       if(h.sourceKind==="media"&&h.sourceId===id&&h.timestampSec!=null){
         const start=h.anchorJson?.includes('"start"')?h.positionOrder:h.timestampSec;
         if(start!=null&&!result.has(start))result.set(start,parseHighlightColor(h.color,h.note).dot);
@@ -211,20 +210,89 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   const copiedAll = signal(false);
   const moreMenuOpen = signal(false);
   const moreMenuAnchor = popupAnchor();
-  const langMenuOpen = signal(false);
-  const langMenuAnchor = popupAnchor();
-  const voiceMenuOpen = signal(false);
-  const voiceMenuAnchor = popupAnchor();
+  const vocabMenuOpen = signal(false);
+  const vocabMenuAnchor = popupAnchor();
+  const scannedWords = signal<ScannedWordItem[]>([]);
 
-  const origIsZh = computed(() => isChineseDominantTranscript(props.detail()));
-  const targetLangCode = computed(() => effectiveSubtitleTargetLang(props.detail()));
-  const targetLangInfo = computed(() => subtitleTargetOption(targetLangCode()));
+  const isChineseOrigTranscript = computed(() =>
+    isPrimarilyChineseTranscript(props.detail().transcript?.segments ?? [])
+  );
+  const isEnglishOrigTranscript = computed(() =>
+    isEnglishLearningTranscript(props.detail().transcript?.segments ?? [])
+  );
+  const effectiveEnglishLevel = computed<EnglishLevel>(
+    () => (sipSettings().englishLevel as EnglishLevel) || "cet6"
+  );
+  const EMPTY_HIGHLIGHT_MAP = new Map<string, "vocab" | "difficult">();
+  const scannedWordLookup = computed(() => buildScannedWordLookup(scannedWords()));
+  const wordHighlightKinds = computed(() => buildWordHighlightKindMap(scannedWords()));
 
-  function closeToolbarMenus() {
-    moreMenuOpen.set(false);
-    langMenuOpen.set(false);
-    voiceMenuOpen.set(false);
-  }
+  let scanSeq = 0;
+  let lastScanScopeKey = "";
+  const scannedWindowKeys = new Set<string>();
+  const accumulatedWordsByKey = new Map<string, ScannedWordItem>();
+  let scanTimer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => {
+    if (scanTimer !== undefined) {
+      clearTimeout(scanTimer);
+      scanTimer = undefined;
+    }
+    if (untracked(() => activeMediaWordHighlights().size > 0)) {
+      activeMediaWordHighlights.set(EMPTY_HIGHLIGHT_MAP);
+    }
+  });
+
+  effect(() => {
+    const det = props.detail();
+    const segs = det.transcript?.segments ?? [];
+    const level = effectiveEnglishLevel();
+    const tick = knownWordsTick();
+    const isEn = isEnglishOrigTranscript();
+    const focusIdx = selectedLineIdx() ?? props.activeSegmentIndex();
+    if (!isEn || level === "off" || segs.length === 0) {
+      lastScanScopeKey = "";
+      scannedWindowKeys.clear();
+      accumulatedWordsByKey.clear();
+      if (untracked(() => scannedWords().length > 0)) scannedWords.set([]);
+      if (untracked(() => activeMediaWordHighlights().size > 0)) {
+        activeMediaWordHighlights.set(EMPTY_HIGHLIGHT_MAP);
+      }
+      return;
+    }
+    const scopeKey = `${det.episode.id}:${det.study?.revision ?? ""}:${level}:${tick}`;
+    if (scopeKey !== lastScanScopeKey) {
+      lastScanScopeKey = scopeKey;
+      scannedWindowKeys.clear();
+      accumulatedWordsByKey.clear();
+    }
+    const sample = buildTranscriptScanSample(segs, focusIdx);
+    if (scannedWindowKeys.has(sample.key)) return;
+    if (scanTimer !== undefined) clearTimeout(scanTimer);
+    const seq = ++scanSeq;
+    const targetScope = scopeKey;
+    const targetWinKey = sample.key;
+    scanTimer = setTimeout(() => {
+      if (typeof sipApi.scanDifficultWords !== "function") return;
+      void Promise.resolve(sipApi.scanDifficultWords(sample.text, level))
+        .then((res) => {
+          if (seq !== scanSeq || targetScope !== lastScanScopeKey) return;
+          scannedWindowKeys.add(targetWinKey);
+          const incoming = Array.isArray(res?.words) ? res.words : [];
+          for (const w of incoming) {
+            const k = `${w.kind}:${(w.lemma || w.surface).trim().toLowerCase()}`;
+            if (!accumulatedWordsByKey.has(k) && accumulatedWordsByKey.size < 480) {
+              accumulatedWordsByKey.set(k, w);
+            }
+          }
+          const nextList = Array.from(accumulatedWordsByKey.values());
+          scannedWords.set(nextList);
+          activeMediaWordHighlights.set(buildWordHighlightKindMap(nextList));
+        })
+        .catch(() => {
+          if (seq !== scanSeq) return;
+        });
+    }, 80);
+  });
 
   async function copyAllTranscript() {
     const segs = props.detail().transcript?.segments ?? [];
@@ -250,13 +318,14 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
 
   const zhEngineLabel = computed(() => {
     const eng = props.detail().zhEngine;
-    const tInfo = targetLangInfo();
-    if (eng === "shared") return `${tInfo.bilingualLabel} · 社区共享`;
-    if (eng === "llm") return `${tInfo.bilingualLabel} · AI 语境精翻`;
-    if (eng === "google") return `${tInfo.bilingualLabel} · 极速翻译`;
-    if (eng === "youtube") return `${tInfo.bilingualLabel} · 官方字幕`;
-    if (hasZhTranslation()) return tInfo.bilingualLabel;
-    return origIsZh() ? "一键转中英双语（点击单词可查词）" : "暂无双语对照译文";
+    if (eng === "ted") return "TED 官方中字";
+    if (eng === "bilibili") return "B 站官方字幕";
+    if (eng === "shared") return "社区共享双语";
+    if (eng === "llm") return "AI 语境精翻";
+    if (eng === "google") return "免费极速翻译";
+    if (eng === "youtube") return "YouTube 官方中字";
+    if (hasZhTranslation()) return "中英双语字幕";
+    return "暂无中文对照";
   });
 
   async function start(skipShared:boolean,choice?:string,languageOverride?:string,fastModeOverride?:boolean,autoProofreadOverride?:boolean) {
@@ -266,6 +335,20 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
     const language=languageOverride||selected.language;
     const fastMode = fastModeOverride ?? selected.fastMode;
     const autoProofread = autoProofreadOverride ?? selected.autoProofread;
+    if (!skipShared && !choice && (selected.unavailable || (engine === "local" && !selected.installed))) {
+      startingTranscribe.set(true);
+      try {
+        await fetchOfficialTranscript(props.detail().episode.id);
+        const cur = activeEpisodeDetail();
+        if (cur?.episode.id === props.detail().episode.id && (cur.transcript?.segments?.length ?? 0) > 0) {
+          return;
+        }
+      } finally {
+        startingTranscribe.set(false);
+      }
+      openSettingsPage("asr");
+      return;
+    }
     if(choice && selected.unavailable){openSettingsPage("asr");return;}
     if(engine==="local" && !selected.installed){ openSettingsPage("asr"); return; }
     startingTranscribe.set(true);
@@ -274,8 +357,24 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
     } finally {startingTranscribe.set(false);}
   }
 
-  let list:ListRef|undefined;
+  const isLiveTranscript = computed(() => props.detail().transcript?.source === "live");
+  const timedSegs = computed(() => timedLines(props.detail()));
+  const listRef = signal<ListRef | null>(null);
   let lastFollowedKey = "";
+  let lastFollowedIdx = -1;
+  let lastLayoutKey = "";
+  let viewableMin = -1;
+  let viewableMax = -1;
+  let settleTimer1: ReturnType<typeof setTimeout> | undefined;
+  let settleTimer2: ReturnType<typeof setTimeout> | undefined;
+  function clearSettleTimers() {
+    if (settleTimer1 !== undefined) { clearTimeout(settleTimer1); settleTimer1 = undefined; }
+    if (settleTimer2 !== undefined) { clearTimeout(settleTimer2); settleTimer2 = undefined; }
+  }
+  cleanup(() => {
+    clearSettleTimers();
+    listRef.set(null);
+  });
   const scrollGuard = createProgrammaticScrollGuard();
   const query=signal(""),hit=signal(0),follow=signal(true);
   const results=computed(()=>matches(props.detail().transcript?.segments??[],props.detail().zh,query()));
@@ -290,12 +389,36 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
     if (segs.length === 0) return false;
     return timeAt(segs[segs.length - 1].start) >= 3600;
   });
+  const followTargetIndex = computed(() =>
+    resolveTranscriptFollowTarget({
+      segments: timedSegs(),
+      activeIndex: props.activeSegmentIndex(),
+      currentTime: props.currentTime?.() ?? playhead(),
+      isTranscribing: Boolean(transcribeTask()),
+    })
+  );
   const target=()=>finding()&&query().trim()?results()[hit()]:-1;
-  function focusLine(i:number, animated = false){
-    if(i>=0 && i<(props.detail().transcript?.segments.length??0)){
-      scrollGuard.markProgrammatic();
-      list?.scrollToIndex({index:i,animated,viewPosition:0.38});
-    }
+  function focusLine(i:number, animated = false, forceSettle = false): boolean {
+    const l = listRef();
+    const count = props.detail().transcript?.segments.length ?? 0;
+    if (!l || i < 0 || i >= count) return false;
+    clearSettleTimers();
+    scrollGuard.markProgrammatic();
+    l.scrollToIndex({index:i,animated,viewPosition:0.38});
+    const scheduleSettle = (delayMs: number) => setTimeout(() => {
+      if (listRef() !== l || !follow() || finding()) return;
+      const curTarget = untracked(() => followTargetIndex());
+      const curSearch = untracked(() => target());
+      if (curTarget !== i && curSearch !== i) return;
+      const outside = viewableMin === -1 || i < viewableMin || i > viewableMax;
+      if (forceSettle || outside) {
+        scrollGuard.markProgrammatic();
+        l.scrollToIndex({index:i,animated:false,viewPosition:0.38});
+      }
+    }, delayMs);
+    settleTimer1 = scheduleSettle(110);
+    settleTimer2 = scheduleSettle(280);
+    return true;
   }
   function step(dir:number){
     const count=results().length;
@@ -303,33 +426,83 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   }
   effect(()=>{
     void findTick();
-    if(finding()){lastFollowedKey="";}
+    if(finding()){clearSettleTimers();lastFollowedKey="";lastFollowedIdx=-1;}
     if(!finding()){query.set("");hit.set(0);}
   });
   effect(()=>{
     const j=target();
-    if(j!==undefined&&j>=0){lastFollowedKey="";untracked(()=>focusLine(j, false));}
+    if(j!==undefined&&j>=0){lastFollowedKey="";lastFollowedIdx=-1;untracked(()=>focusLine(j, false));}
   });
   effect(()=>{
-    if(finding() || !follow()) return;
-    const i=props.activeSegmentIndex();
+    const l = listRef();
+    if(!l || finding() || !follow()) return;
+    const i=followTargetIndex();
     if(i>=0)untracked(()=>{
       const epId = props.detail().episode.id;
       const fk = epId + ":" + i;
       if (fk !== lastFollowedKey) {
-        const smooth = lastFollowedKey.startsWith(epId + ":");
-        lastFollowedKey = fk;
-        focusLine(i, smooth);
+        const smooth = lastFollowedKey.startsWith(epId + ":") && lastFollowedIdx >= 0 && Math.abs(i - lastFollowedIdx) <= 6;
+        if (focusLine(i, smooth)) {
+          lastFollowedKey = fk;
+          lastFollowedIdx = i;
+        }
       }
     });
   });
+  effect(() => {
+    const det = props.detail();
+    const segCount = det.transcript?.segments.length ?? 0;
+    const zh = det.zh;
+    let translatedCount = 0;
+    if (zh) {
+      for (let idx = 0; idx < zh.length; idx++) {
+        if (zh[idx]?.trim()) translatedCount++;
+      }
+    }
+    const layoutKey = `${det.episode.id}:${segCount}:${translatedCount}:${subMode()}:${transcriptFontSize()}:${isLiveTranscript() ? 1 : 0}`;
+    if (layoutKey === lastLayoutKey) return;
+    const hadPrevious = lastLayoutKey.startsWith(det.episode.id + ":");
+    lastLayoutKey = layoutKey;
+    if (!hadPrevious || !listRef() || !follow() || finding()) return;
+    untracked(() => {
+      const idx = followTargetIndex();
+      if (idx >= 0) focusLine(idx, false, true);
+    });
+  });
   let key="";
+  let lastEpId="";
   effect(()=>{
     const d=props.detail(),next=d.episode.id+":"+d.study?.revision;
+    if(d.episode.id!==lastEpId){lastEpId=d.episode.id;alignBarOpen.set(false);}
     if(next===key)return;
-    key=next;lastFollowedKey="";anchor.set(null);query.set("");hit.set(0);selectedLineIdx.set(null);toolsVisible.set(false);excerpt.set(null);loopLine.set(null);follow.set(true);
+    key=next;clearSettleTimers();lastFollowedKey="";lastFollowedIdx=-1;lastLayoutKey="";viewableMin=-1;viewableMax=-1;anchor.set(null);query.set("");hit.set(0);selectedLineIdx.set(null);toolsVisible.set(false);excerpt.set(null);loopLine.set(null);follow.set(true);
   });
+  const anchoring = signal(false);
+  async function anchorCueHere(refStart: number) {
+    if (anchoring()) return;
+    const det = props.detail();
+    const curId = det.episode.id;
+    const segs = det.transcript?.segments ?? [];
+    const totalDur = Math.max(det.episode.duration ?? 0, segs.length ? segs[segs.length - 1].end : 0, 60);
+    const playSec = props.currentTime?.() ?? playhead();
+    const nextMap = anchorTimeMap(det.study, refStart, playSec, totalDur);
+    anchoring.set(true);
+    try {
+      const updated = await sipApi.study<EpisodeDetail>(curId, "save_map", {
+        revision: det.study?.revision,
+        map: nextMap,
+      });
+      if (selectedEpisodeId() !== curId) return;
+      applyEpisodeStudyDetail(updated);
+      notify(`已对齐到此处（偏移 ${formatOffset(effectiveOffset(updated.study, refStart))}）`);
+    } catch (e) {
+      notify(String(e).replace(/^Error:\s*/, "") || "对齐失败");
+    } finally {
+      anchoring.set(false);
+    }
+  }
   function selectSegment(i: number, text: string, b?: Bounds | null) {
+    clearSettleTimers();
     follow.set(false);
     excerpt.set({ episode: props.detail().episode.id, index: i, text });
     selectedLineIdx.set(i);
@@ -339,16 +512,41 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   props.onRegisterSelectForTest?.(selectSegment);
   function renderSegments() {
     const det = props.detail;
+    const initialIdx = untracked(() => {
+      const t = followTargetIndex();
+      return t > 0 ? t : undefined;
+    });
     return (
-      <List class="flex-1" smoothWheel testID="subtitle-list" contentClass="px-2 py-2 gap-1" ref={r=>{list=r;}}
+      <List class="flex-1" smoothWheel testID="subtitle-list" contentClass="px-2 py-2 gap-1" ref={r=>{listRef.set(r);}}
         each={det().transcript?.segments??[]} estimatedItemSize={86} keyExtractor={(_,i)=>String(i)}
-        onScrollDragStart={()=>{scrollGuard.clear();follow.set(false);lastFollowedKey="";anchor.set(null);}}
+        initialScrollIndex={initialIdx}
+        onViewableItemsChange={info => {
+          const items = info.viewableItems;
+          if (!items || items.length === 0) return;
+          let min = Number.POSITIVE_INFINITY;
+          let max = -1;
+          for (const item of items) {
+            if (typeof item.index === "number") {
+              if (item.index < min) min = item.index;
+              if (item.index > max) max = item.index;
+            }
+          }
+          if (max >= 0) { viewableMin = min; viewableMax = max; }
+        }}
+        onScrollDragStart={()=>{clearSettleTimers();scrollGuard.clear();follow.set(false);lastFollowedKey="";lastFollowedIdx=-1;anchor.set(null);}}
         onWheel={(e: any)=>{
-          const dx = typeof e?.deltaX === "number" ? e.deltaX : 0;
-          const dy = typeof e?.deltaY === "number" ? e.deltaY : 1;
-          if(!isVerticalWheelIntent({deltaX: dx, deltaY: dy}))return;
-          scrollGuard.clear();follow.set(false);lastFollowedKey="";anchor.set(null);
-        }}>
+          const { deltaX, deltaY } = extractWheelDelta(e);
+          if(!isVerticalWheelIntent({deltaX, deltaY}))return;
+          clearSettleTimers();scrollGuard.clear();follow.set(false);lastFollowedKey="";lastFollowedIdx=-1;anchor.set(null);
+        }}
+        footer={
+          <If when={Boolean(transcribeTask()) && isLiveTranscript()}>
+            <View class="flex-row items-center justify-center gap-2 py-4 px-3">
+              <SipSpinner size={12} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
+              <Text class="text-[11.5px] text-muted-foreground">{tr("liveAsr.next")}</Text>
+            </View>
+          </If>
+        }>
           {(seg, idx) => {
             const zhLine = () => det().zh?.[idx()] ?? null;
             const isPlayingLine = () => props.activeSegmentIndex() === idx();
@@ -379,6 +577,10 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
             const showSpeaker = () => Boolean(seg().speaker) && seg().speaker !== prevSpeaker();
             const timeStr = () => formatClock(timeAt(seg().start));
             const toggleLineFocus = () => {
+              if (alignBarOpen()) {
+                void anchorCueHere(seg().start);
+                return;
+              }
               anchor.set(null);
               excerpt.set(null);
               if (selectedLineIdx() === idx() && !toolsVisible()) {
@@ -402,10 +604,18 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                 }
               >
                 <View class="flex-row gap-2.5 items-start">
-                  <View role="button" testID={`subtitle-line-${idx()}`} accessibilityLabel={"从 "+timeStr()+" 播放"}
+                  <View role="button" testID={`subtitle-line-${idx()}`} accessibilityLabel={alignBarOpen() ? "将这句对齐到当前播放位置" : "从 "+timeStr()+" 播放"}
                     style={{ cursor: "pointer", flexShrink: 0 }}
                     class="py-0.5 px-1 -ml-1 hover:bg-accent rounded active:opacity-70" onPress={()=>{
-                      anchor.set(null);excerpt.set(null);selectedLineIdx.set(idx());toolsVisible.set(true);props.onSeek(timeAt(seg().start));
+                      if (alignBarOpen()) {
+                        void anchorCueHere(seg().start);
+                        return;
+                      }
+                      anchor.set(null);excerpt.set(null);selectedLineIdx.set(idx());toolsVisible.set(true);
+                      lastFollowedKey = det().episode.id + ":" + idx();
+                      lastFollowedIdx = idx();
+                      follow.set(true);
+                      props.onSeek(timeAt(seg().start));
                     }}>
                   <Text
                     class={
@@ -428,70 +638,32 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       </Text>
                     </If>
 
-                    <If
-                      when={
-                        zhFirst() &&
-                        Boolean(zhLine()) &&
-                        (subMode() === "bilingual" ||
-                          (subMode() === "zh" && !origIsZh()) ||
-                          (subMode() === "en" && origIsZh()))
-                      }
-                    >
-                      <If
-                        when={wordCardsEnabled() && /[A-Za-z]/.test(zhLine() || "")}
-                        else={
-                          <View
-                            selectable
-                            style={{ cursor: "pointer" }}
-                            onPress={toggleLineFocus}
-                            onSelectionChange={(e) => {
-                              if (e.dragging) follow.set(false);
-                              else if (e.text.trim()) select(e.text.trim(), e.pageBounds);
-                            }}
-                          >
-                            <Text
-                              testID={`subtitle-zh-${idx()}`}
-                              class="text-foreground"
-                              style={{
-                                fontSize: origSizeForLine(zhLine() || "", false),
-                                lineHeight: Math.round(
-                                  origSizeForLine(zhLine() || "", false) *
-                                    companionPrefs().subtitleLineHeight
-                                ),
-                                fontFamily: origFontForLine(zhLine() || ""),
-                              }}
-                            >
-                              {zhLine()}
-                            </Text>
-                          </View>
-                        }
+                    <If when={zhFirst() && subMode() !== "en" && Boolean(zhLine())}><View selectable style={{ cursor: "pointer" }} onPress={toggleLineFocus} onSelectionChange={e=>{if(e.dragging)follow.set(false);else if(e.text.trim())select(e.text.trim(),e.pageBounds);}}>
+                      <Text
+                        testID={`subtitle-zh-${idx()}`}
+                        class="text-foreground"
+                        style={{
+                          fontSize: transcriptFontSize(),
+                          lineHeight: Math.round(
+                            transcriptFontSize() * companionPrefs().subtitleLineHeight
+                          ),
+                          fontFamily: activeFontFamily(),
+                        }}
                       >
-                        <LookupSentence
-                          testID={`subtitle-zh-${idx()}`}
-                          text={zhLine() || ""}
-                          source={{
-                            ...source(),
-                            sentence: zhLine() || seg().text,
-                            sentenceZh: seg().text,
-                          }}
-                          family={origFontForLine(zhLine() || "")}
-                          fontSize={origSizeForLine(zhLine() || "", false)}
-                          onSelecting={() => follow.set(false)}
-                          onSelected={select}
-                        />
-                      </If>
-                    </If>
+                        {zhLine()}
+                      </Text>
+                    </View></If>
 
-                    <If
-                      when={
-                        subMode() === "bilingual" ||
-                        !zhLine() ||
-                        (subMode() === "zh" && origIsZh()) ||
-                        (subMode() === "en" && !origIsZh())
-                      }
-                    >
-                      <If when={wordCardsEnabled() && /[A-Za-z]/.test(seg().text)}
-                        else={<View selectable onPress={()=>{follow.set(false);selectedLineIdx.set(idx());toolsVisible.set(true);}} onSelectionChange={e=>{
+                    <If when={subMode() !== "zh" || !zhLine()}>
+                      <If when={!alignBarOpen() && wordCardsEnabled() && /[A-Za-z]/.test(seg().text)}
+                        else={<View selectable={!alignBarOpen()} style={{ cursor: "pointer" }} onPress={()=>{
+                          if (alignBarOpen()) {
+                            void anchorCueHere(seg().start);
+                            return;
+                          }
+                          follow.set(false);selectedLineIdx.set(idx());toolsVisible.set(true);
+                        }} onSelectionChange={e=>{
+                        if (alignBarOpen()) return;
                         if(e.dragging){follow.set(false);return;}
                         const text=e.text.trim();
                         if(text)select(text,e.pageBounds);
@@ -499,15 +671,15 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       <Text
                         testID={`subtitle-orig-${idx()}`}
                         class={
-                          zhFirst() && Boolean(zhLine()) && subMode() === "bilingual"
+                          zhFirst() && Boolean(zhLine())
                             ? "text-muted-foreground"
                             : "text-foreground"
                         }
                         style={{
                           fontFamily: origFontForLine(seg().text),
-                          fontSize: origSizeForLine(seg().text, zhFirst() && Boolean(zhLine()) && subMode() === "bilingual"),
+                          fontSize: origSizeForLine(seg().text, zhFirst() && Boolean(zhLine())),
                           lineHeight: Math.round(
-                            origSizeForLine(seg().text, zhFirst() && Boolean(zhLine()) && subMode() === "bilingual") * 1.55
+                            origSizeForLine(seg().text, zhFirst() && Boolean(zhLine())) * 1.55
                           ),
                         }}
                       >
@@ -515,65 +687,74 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       </Text>
                       </View>}>
                         <LookupSentence testID={"subtitle-words-"+idx()} text={seg().text} source={source()}
-                          color={zhFirst() && Boolean(zhLine()) && subMode() === "bilingual" ? activeThemePalette(colorScheme()).muted : undefined}
-                          family={origFontForLine(seg().text)} fontSize={origSizeForLine(seg().text, zhFirst() && Boolean(zhLine()) && subMode() === "bilingual")}
+                          wordHighlights={isEnglishOrigTranscript() ? wordHighlightKinds() : undefined}
+                          color={zhFirst() && Boolean(zhLine()) ? activeThemePalette(colorScheme()).muted : undefined}
+                          family={origFontForLine(seg().text)} fontSize={origSizeForLine(seg().text, zhFirst() && Boolean(zhLine()))}
                           onSelecting={()=>follow.set(false)} onSelected={select}/>
                       </If>
                     </If>
 
-                    <If
-                      when={
-                        !zhFirst() &&
-                        Boolean(zhLine()) &&
-                        (subMode() === "bilingual" ||
-                          (subMode() === "zh" && !origIsZh()) ||
-                          (subMode() === "en" && origIsZh()))
-                      }
-                    >
-                      <If
-                        when={wordCardsEnabled() && /[A-Za-z]/.test(zhLine() || "")}
-                        else={
-                          <View
-                            selectable
-                            style={{ cursor: "pointer" }}
-                            onPress={toggleLineFocus}
-                            onSelectionChange={(e) => {
-                              if (e.dragging) follow.set(false);
-                              else if (e.text.trim()) select(e.text.trim(), e.pageBounds);
-                            }}
-                          >
-                            <Text
-                              testID={`subtitle-zh-${idx()}`}
-                              class={subMode() === "bilingual" ? "text-muted-foreground" : "text-foreground"}
-                              style={{
-                                fontSize: origSizeForLine(zhLine() || "", subMode() === "bilingual"),
-                                lineHeight: Math.round(
-                                  origSizeForLine(zhLine() || "", subMode() === "bilingual") *
-                                    companionPrefs().subtitleLineHeight
-                                ),
-                                fontFamily: origFontForLine(zhLine() || ""),
-                              }}
-                            >
-                              {zhLine()}
-                            </Text>
-                          </View>
-                        }
+                    <If when={!zhFirst() && subMode() !== "en" && Boolean(zhLine())}><View selectable style={{ cursor: "pointer" }} onPress={toggleLineFocus} onSelectionChange={e=>{if(e.dragging)follow.set(false);else if(e.text.trim())select(e.text.trim(),e.pageBounds);}}>
+                      <Text
+                        testID={`subtitle-zh-${idx()}`}
+                        class="text-muted-foreground"
+                        style={{
+                          fontSize: transcriptFontSize(),
+                          lineHeight: Math.round(
+                            transcriptFontSize() * companionPrefs().subtitleLineHeight
+                          ),
+                          fontFamily: activeFontFamily(),
+                        }}
                       >
-                        <LookupSentence
-                          testID={`subtitle-zh-${idx()}`}
-                          text={zhLine() || ""}
-                          source={{
-                            ...source(),
-                            sentence: zhLine() || seg().text,
-                            sentenceZh: seg().text,
-                          }}
-                          color={subMode() === "bilingual" ? activeThemePalette(colorScheme()).muted : undefined}
-                          family={origFontForLine(zhLine() || "")}
-                          fontSize={origSizeForLine(zhLine() || "", subMode() === "bilingual")}
-                          onSelecting={() => follow.set(false)}
-                          onSelected={select}
-                        />
-                      </If>
+                        {zhLine()}
+                      </Text>
+                    </View></If>
+
+                    <If when={(isPlayingLine() || isFocused()) && isEnglishOrigTranscript() && effectiveEnglishLevel() !== "off"}>
+                      {(() => {
+                        const glosses = () => extractSentenceGlossWords(seg().text, scannedWordLookup(), 4);
+                        return (
+                          <If when={glosses().length > 0}>
+                            <View testID={`subtitle-glosses-${idx()}`} class="flex-row flex-wrap items-center gap-1.5 pt-0.5">
+                              <Each of={glosses()}>
+                                {(item) => (
+                                  <View
+                                    role="button"
+                                    style={{ cursor: "pointer" }}
+                                    onPress={() => openWordCard(source(), item().surface)}
+                                    class={
+                                      item().kind === "vocab"
+                                        ? "flex-row items-center gap-1 rounded-md px-1.5 py-0.5 bg-[#FEF3C7] dark:bg-[#433114] hover:opacity-85 active:opacity-75"
+                                        : "flex-row items-center gap-1 rounded-md px-1.5 py-0.5 bg-secondary/75 border border-border/60 hover:bg-accent active:opacity-75"
+                                    }
+                                  >
+                                    <Text
+                                      class={
+                                        item().kind === "vocab"
+                                          ? "text-[11px] font-semibold text-[#92400E] dark:text-[#FCD34D]"
+                                          : "text-[11px] font-semibold text-[#1E40AF] dark:text-[#93C5FD]"
+                                      }
+                                    >
+                                      {item().surface}
+                                    </Text>
+                                    <If when={Boolean(item().meaning)}>
+                                      <Text
+                                        class={
+                                          item().kind === "vocab"
+                                            ? "text-[10.5px] text-[#78350F] dark:text-[#FDE68A] max-w-[144px] line-clamp-1"
+                                            : "text-[10.5px] text-muted-foreground max-w-[144px] line-clamp-1"
+                                        }
+                                      >
+                                        {item().meaning}
+                                      </Text>
+                                    </If>
+                                  </View>
+                                )}
+                              </Each>
+                            </View>
+                          </If>
+                        );
+                      })()}
                     </If>
                   </View>
                 </View>
@@ -591,9 +772,21 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   <View class="flex-row flex-wrap items-center gap-1 pt-0.5">
                     <SipButton size="xs" variant="ghost" testID={"loop-"+idx()} label={()=>loopLine()===idx()?"取消循环":"单句循环"}
                       onPress={()=>{if(loopLine()===idx()){loopLine.set(null);return;}shadowMode.set(false);loopLine.set(idx());props.onSeek(timeAt(seg().start));}}/>
-                    <SipButton size="xs" variant="ghost" label="校订" testID={"edit-"+idx()} onPress={()=>{editLine.set(idx());pane.set("校订");}}/>
-                    <SipButton size="xs" variant="ghost" label="校准" onPress={()=>{editLine.set(idx());pane.set("校准");}}/>
-                    <If when={translateTool.enabled() && !term() && !translateTask() && !transcribeTask()}>
+                    <If when={isAnalyzableEnglishSentence(seg().text)}>
+                      <SipButton
+                        size="xs"
+                        variant="ghost"
+                        icon={GitBranch}
+                        testID={"syntax-" + idx()}
+                        label="语法拆解"
+                        onPress={() => openSentenceAnalysis(mediaPassage(det(), idx(), seg().text))}
+                      />
+                    </If>
+                    <If when={!isLiveTranscript()}>
+                      <SipButton size="xs" variant="ghost" label="校订" testID={"edit-"+idx()} onPress={()=>{editLine.set(idx());pane.set("校订");}}/>
+                      <SipButton size="xs" variant="ghost" label="校准" onPress={()=>{editLine.set(idx());pane.set("校准");}}/>
+                    </If>
+                    <If when={translateTool.enabled() && !isChineseOrigTranscript() && !term() && !translateTask() && !transcribeTask()}>
                     <View
                       onPress={async () => {
                         if (retranslatingIdx() !== null) return;
@@ -664,7 +857,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                           {(() => {
                             const cur = current();
                             if (cur.engine === "local" && !cur.installed) return "下载本机模型，或配置云端识别服务";
-                            const base = cur.unavailable ? "云端未配置，使用" + cur.label : "优先使用共享字幕，找不到时使用" + cur.label;
+                            const base = cur.unavailable ? "云端未配置，使用" + cur.label : "优先使用平台已有字幕，找不到时使用" + cur.label;
                             const withAlign = supportsFastAlignToggle(cur.engine, cur.model)
                               ? `${base} · ${cur.fastMode ? "快速模式" : "精准模式"}`
                               : base;
@@ -681,31 +874,20 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                         </Text>
                       </View>
                     </If>
-                    <View class="flex-row items-center gap-2.5">
-                      <If when={isYoutubeBotCheckError(failedTranscribeError())}>
-                        <SipButton
-                          testID="transcript-youtube-login-btn"
-                          label="登录 YouTube 并重试"
-                          size="md"
-                          variant="primary"
-                          onPress={() => openYouTubeLogin(() => void start(false))}
-                        />
-                      </If>
-                      <SipButton
-                        testID="start-transcription"
-                        label={
-                          failedTranscribeError()
-                            ? "重试识别字幕"
-                            : current().engine==="local"&&!current().installed?"选择识别模型":"开始识别字幕"
-                        }
-                        loadingLabel="正在识别字幕…"
-                        icon={failedTranscribeError() ? RefreshCw : Cpu}
-                        size="md"
-                        variant={isYoutubeBotCheckError(failedTranscribeError()) ? "secondary" : "primary"}
-                        loading={() => startingTranscribe() || Boolean(transcribeTask())}
-                        onPress={()=>start(false)}
-                      />
-                    </View>
+                    <SipButton
+                      testID="start-transcription"
+                      label={
+                        failedTranscribeError()
+                          ? "重试识别字幕"
+                          : current().engine==="local"&&!current().installed?"选择识别模型":"开始识别字幕"
+                      }
+                      loadingLabel="正在识别字幕…"
+                      icon={failedTranscribeError() ? RefreshCw : Cpu}
+                      size="md"
+                      variant="primary"
+                      loading={() => startingTranscribe() || Boolean(transcribeTask())}
+                      onPress={()=>start(false)}
+                    />
                     <View
                       onPress={() => props.setEnginePickerOpen(!props.enginePickerOpen())}
                       role="button"
@@ -772,6 +954,11 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       ? formatClock(props.detail().episode.duration!)
                       : undefined
                   }
+                  episodeNotes={() => props.detail().episode.notes}
+                  durationSec={() => props.detail().episode.duration ?? 0}
+                  isPlaying={props.isPlaying}
+                  onTogglePlay={props.onTogglePlay}
+                  onSeek={props.onSeek}
                   compact={props.embedded}
                 />
               )}
@@ -780,7 +967,15 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
         }
       >
         <View class={"flex-1 flex-col overflow-hidden relative"}>
-          <If when={transcribeTask()}>{task=><View class="px-2.5 pt-2"><TranscriptionProgress task={task}/></View>}</If>
+          <If when={transcribeTask()}>{task=><View class="px-2.5 pt-2"><TranscriptionProgress task={task}
+            liveCount={() => isLiveTranscript() ? (props.detail().transcript?.segments.length ?? 0) : 0}
+            coveredSec={() => {
+              const segs = props.detail().transcript?.segments;
+              if (!isLiveTranscript() || !segs?.length) return 0;
+              return segs.reduce((m, s) => Math.max(m, s.end), 0);
+            }}
+            durationSec={() => props.detail().episode.duration ?? 0}
+          /></View>}</If>
           <If when={!transcribeTask()}>
             <If when={proofreadTask()}>
               {(task) => (
@@ -822,51 +1017,86 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   tooltip="搜索字幕"
                   tooltipShortcut="⌘F"
                   onPress={() => {
-                    closeToolbarMenus();
+                    moreMenuOpen.set(false);
+                    vocabMenuOpen.set(false);
                     finding.set(true);
                   }}
                 />
-                <View ref={langMenuAnchor.ref}>
+                <If when={!isChineseOrigTranscript() && hasZhTranslation()}>
                   <SipButton
                     size="xs"
-                    icon={Languages}
-                    label={() => targetLangInfo().bilingualLabel}
-                    variant={() => (langMenuOpen() ? "secondary" : "ghost")}
-                    testID="sub-target-lang"
-                    tooltip="切换双语字幕目标语言（支持中文转中英双语）"
+                    testID="sub-bilingual-mode"
+                    variant={() => (subMode() === "en" ? "accent" : "ghost")}
+                    label={() => (subMode() === "en" ? "仅英" : subMode() === "zh" ? "仅中" : "双语")}
+                    tooltip="切换双语 / 仅英文 / 仅中文对照"
                     onPress={() => {
-                      const next = !langMenuOpen();
-                      closeToolbarMenus();
-                      langMenuOpen.set(next);
+                      const next = subMode() === "bilingual" ? "en" : subMode() === "en" ? "zh" : "bilingual";
+                      void updateSipTypography({ subtitleMode: next });
                     }}
                   />
-                </View>
-                <If when={Boolean(props.onSelectAudioTrack)}>
-                  <View ref={voiceMenuAnchor.ref}>
+                </If>
+                <If when={isEnglishOrigTranscript()}>
+                  <View ref={vocabMenuAnchor.ref}>
                     <SipButton
                       size="xs"
-                      icon={Volume2}
-                      label={() => mediaAudioTrack()?.shortLabel || "原声音轨"}
-                      variant={() =>
-                        mediaAudioTrack()
-                          ? "accent"
-                          : voiceMenuOpen()
-                            ? "secondary"
-                            : "ghost"
-                      }
-                      loading={dubPreparing}
-                      loadingLabel="准备音轨"
-                      testID="sub-voice-dub"
-                      tooltip="切换播放器音轨（原声 / 英语 / 12 国语言同步配音）"
+                      icon={BookOpen}
+                      testID="sub-vocab-level"
+                      variant={() => (effectiveEnglishLevel() !== "off" ? "secondary" : "ghost")}
+                      label={() => {
+                        const cur = ENGLISH_LEVEL_OPTIONS.find((o) => o.id === effectiveEnglishLevel());
+                        return !cur || cur.id === "off" ? "生词" : cur.id === "vocab_only" ? "生词本" : cur.label;
+                      }}
+                      tooltip="离线生词提示与生词本回显等级"
                       onPress={() => {
-                        const next = !voiceMenuOpen();
-                        closeToolbarMenus();
-                        voiceMenuOpen.set(next);
+                        moreMenuOpen.set(false);
+                        vocabMenuOpen.set(!vocabMenuOpen());
                       }}
                     />
                   </View>
                 </If>
               </View>
+              <If when={vocabMenuOpen()}>
+                <Popup anchor={vocabMenuAnchor} align="start" close={() => vocabMenuOpen.set(false)}>
+                  <SipPopoverCard testID="sub-vocab-menu" style={{ width: 232 }} class="p-1.5 gap-0.5">
+                    <View class="px-2.5 py-1 border-b border-border/60 mb-0.5">
+                      <Text class="text-[11px] font-medium text-muted-foreground">
+                        英语精听生词提示（离线毫秒级）
+                      </Text>
+                    </View>
+                    <Each of={ENGLISH_LEVEL_OPTIONS}>
+                      {(opt) => {
+                        const active = () => effectiveEnglishLevel() === opt().id;
+                        return (
+                          <View
+                            role="button"
+                            testID={`sub-vocab-opt-${opt().id}`}
+                            style={{ cursor: "pointer" }}
+                            class={
+                              active()
+                                ? "flex-row items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 bg-sip-dot/12"
+                                : "flex-row items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
+                            }
+                            onPress={() => {
+                              vocabMenuOpen.set(false);
+                              void updateSipTypography({ englishLevel: opt().id });
+                            }}
+                          >
+                            <View class="flex-1 min-w-0">
+                              <Text class={active() ? "text-[12px] font-semibold text-sip-accent" : "text-[12px] font-medium text-foreground"}>
+                                {opt().label}
+                              </Text>
+                              <Text class="text-[10.5px] text-muted-foreground line-clamp-1">{opt().desc}</Text>
+                            </View>
+                            <If when={active()}>
+                              <Ico icon={Check} size={13} class="text-sip-accent" />
+                            </If>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </SipPopoverCard>
+                </Popup>
+              </If>
               <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
                 <SipButton
                   size="xs"
@@ -874,7 +1104,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   variant="ghost"
                   testID="sub-chapters"
                   onPress={() => {
-                    closeToolbarMenus();
+                    moreMenuOpen.set(false);
                     editLine.set(null);
                     pane.set("章节");
                   }}
@@ -885,7 +1115,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   variant={() => (shadowMode() ? "accent" : "ghost")}
                   testID="sub-shadow"
                   onPress={() => {
-                    closeToolbarMenus();
+                    moreMenuOpen.set(false);
                     loopLine.set(null);
                     shadowMode.set(!shadowMode());
                     if (shadowMode()) notify("每句结束后暂停，按空格继续");
@@ -899,7 +1129,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                     testID="sub-repair-badge"
                     tooltip="补译缺失句子"
                     onPress={() => {
-                      closeToolbarMenus();
+                      moreMenuOpen.set(false);
                       editLine.set(null);
                       pane.set("字幕");
                     }}
@@ -913,179 +1143,10 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                     variant={() => (moreMenuOpen() ? "secondary" : "ghost")}
                     testID="sub-more"
                     tooltip="更多字幕操作"
-                    onPress={() => {
-                      const next = !moreMenuOpen();
-                      closeToolbarMenus();
-                      moreMenuOpen.set(next);
-                    }}
+                    onPress={() => moreMenuOpen.set(!moreMenuOpen())}
                   />
                 </View>
               </View>
-              <If when={langMenuOpen()}>
-                <Popup anchor={langMenuAnchor} align="start" close={() => langMenuOpen.set(false)}>
-                  <SipPopoverCard testID="sub-lang-menu" style={{ width: 256, maxHeight: 380 }} class="p-1.5 gap-0.5">
-                    <View class="px-2.5 py-1.5 border-b border-border/60 mb-0.5">
-                      <Text class="text-[11.5px] font-semibold text-foreground">
-                        双语字幕目标语言
-                      </Text>
-                      <Text class="text-[10.5px] text-muted-foreground">
-                        中文原片可一键转中英双语，点击英文单词即查词
-                      </Text>
-                    </View>
-                    <Each of={SUBTITLE_TARGET_LANGUAGES}>
-                      {(opt) => {
-                        const selected = () =>
-                          targetLangCode().toLowerCase() === opt().code.toLowerCase() &&
-                          hasZhTranslation();
-                        return (
-                          <View
-                            role="button"
-                            testID={`sub-lang-${opt().code}`}
-                            style={{ cursor: "pointer" }}
-                            class="flex-row items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
-                            onPress={() => {
-                              langMenuOpen.set(false);
-                              void translateActiveEpisode(
-                                props.detail().episode.id,
-                                "auto",
-                                true,
-                                undefined,
-                                false,
-                                opt().code
-                              );
-                            }}
-                          >
-                            <Text
-                              class={
-                                selected()
-                                  ? "text-[12px] font-medium text-sip-accent flex-1"
-                                  : "text-[12px] text-foreground flex-1"
-                              }
-                            >
-                              {opt().label}
-                            </Text>
-                            <If when={selected()}>
-                              <Ico icon={Check} size={13} class="text-sip-accent" />
-                            </If>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                    <View class="h-px bg-border/60 my-1" />
-                    <View class="flex-row items-center gap-1 px-1.5 py-0.5">
-                      <SipButton
-                        size="xs"
-                        variant="secondary"
-                        icon={Globe}
-                        label="极速重译当前语种"
-                        onPress={() => {
-                          langMenuOpen.set(false);
-                          void translateActiveEpisode(
-                            props.detail().episode.id,
-                            "google",
-                            true,
-                            undefined,
-                            false,
-                            targetLangCode()
-                          );
-                        }}
-                      />
-                      <SipButton
-                        size="xs"
-                        variant="primary"
-                        icon={Feather}
-                        label="AI 精翻"
-                        onPress={() => {
-                          langMenuOpen.set(false);
-                          void translateActiveEpisode(
-                            props.detail().episode.id,
-                            "llm",
-                            true,
-                            "fast",
-                            false,
-                            targetLangCode()
-                          );
-                        }}
-                      />
-                    </View>
-                  </SipPopoverCard>
-                </Popup>
-              </If>
-              <If when={voiceMenuOpen() && Boolean(props.onSelectAudioTrack)}>
-                <Popup anchor={voiceMenuAnchor} align="start" close={() => voiceMenuOpen.set(false)}>
-                  <SipPopoverCard testID="sub-voice-menu" style={{ width: 264, maxHeight: 400 }} class="p-1.5 gap-0.5">
-                    <View class="px-2.5 py-1.5 border-b border-border/60 mb-0.5">
-                      <Text class="text-[11.5px] font-semibold text-foreground">
-                        视频播放音轨（深度同步）
-                      </Text>
-                      <Text class="text-[10.5px] text-muted-foreground">
-                        切换后视频正常连续播放，原音自动静音
-                      </Text>
-                    </View>
-                    <View
-                      role="button"
-                      testID="sub-voice-original"
-                      style={{ cursor: "pointer" }}
-                      class="flex-row items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
-                      onPress={() => {
-                        voiceMenuOpen.set(false);
-                        props.onSelectAudioTrack?.(null);
-                      }}
-                    >
-                      <Text
-                        class={
-                          !mediaAudioTrack()
-                            ? "text-[12px] font-medium text-sip-accent flex-1"
-                            : "text-[12px] text-foreground flex-1"
-                        }
-                      >
-                        原声（视频原音）
-                      </Text>
-                      <If when={!mediaAudioTrack()}>
-                        <Ico icon={Check} size={13} class="text-sip-accent" />
-                      </If>
-                    </View>
-                    <View class="h-px bg-border/60 my-0.5" />
-                    <Each of={MEDIA_VOICE_PRESETS}>
-                      {(preset) => {
-                        const isCur = () => mediaAudioTrack()?.id === preset().id;
-                        return (
-                          <View
-                            role="button"
-                            testID={`sub-voice-${preset().id}`}
-                            style={{ cursor: "pointer" }}
-                            class="flex-row items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
-                            onPress={() => {
-                              voiceMenuOpen.set(false);
-                              props.onSelectAudioTrack?.(preset());
-                            }}
-                          >
-                            <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                              <Ico
-                                icon={Volume2}
-                                size={12}
-                                class={isCur() ? "text-sip-accent" : "text-muted-foreground"}
-                              />
-                              <Text
-                                class={
-                                  isCur()
-                                    ? "text-[12px] font-medium text-sip-accent line-clamp-1"
-                                    : "text-[12px] text-foreground line-clamp-1"
-                                }
-                              >
-                                {preset().label}
-                              </Text>
-                            </View>
-                            <If when={isCur()}>
-                              <Ico icon={Check} size={13} class="text-sip-accent" />
-                            </If>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </SipPopoverCard>
-                </Popup>
-              </If>
               <If when={moreMenuOpen()}>
                 <Popup anchor={moreMenuAnchor} align="end" close={() => moreMenuOpen.set(false)}>
                   <SipPopoverCard testID="sub-more-menu" style={{ width: 216 }} class="p-1.5 gap-0.5">
@@ -1136,6 +1197,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       <Ico icon={Download} size={13} class="text-muted-foreground" />
                       <Text class="text-[12px] text-foreground flex-1">导出字幕</Text>
                     </View>
+                    <View class="h-px bg-border/60 my-1" />
                     <View
                       role="button"
                       testID="sub-source"
@@ -1159,12 +1221,37 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       class="flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
                       onPress={() => {
                         moreMenuOpen.set(false);
-                        editLine.set(null);
-                        pane.set("校准");
+                        alignBarOpen.set(true);
                       }}
                     >
                       <Ico icon={SlidersHorizontal} size={13} class="text-muted-foreground" />
-                      <Text class="text-[12px] text-foreground flex-1">时间校准</Text>
+                      <Text class="text-[12px] text-foreground flex-1">校准字幕时间</Text>
+                      <If when={Math.abs(effectiveOffset(props.detail().study)) >= 0.05}>
+                        <Text class="text-[10.5px] font-mono text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
+                          {formatOffset(effectiveOffset(props.detail().study))}
+                        </Text>
+                      </If>
+                    </View>
+                    <View
+                      role="button"
+                      testID="sub-polish"
+                      style={{ cursor: polishState()?.episodeId === props.detail().episode.id ? "default" : "pointer" }}
+                      class={
+                        polishState()?.episodeId === props.detail().episode.id
+                          ? "flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 opacity-50"
+                          : "flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
+                      }
+                      onPress={() => {
+                        if (polishState()?.episodeId === props.detail().episode.id) return;
+                        moreMenuOpen.set(false);
+                        void polishEpisodeTranscript(props.detail());
+                      }}
+                    >
+                      <Ico icon={Feather} size={13} class="text-muted-foreground" />
+                      <Text class="text-[12px] text-foreground flex-1">AI 优化标点与断句</Text>
+                      <If when={needsSentencing(props.detail().transcript?.segments ?? [])}>
+                        <Text class="text-[10.5px] font-medium text-sip-accent">推荐</Text>
+                      </If>
                     </View>
                     <If when={!transcribeTask()}>
                       <View class="h-px bg-border/60 my-1" />
@@ -1261,6 +1348,32 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
             </View>
           </If>
 
+          {/* Inline zero-jitter alignment bar */}
+          <If when={alignBarOpen()}>
+            <MediaAlignBar detail={props.detail} />
+          </If>
+
+          {/* Inline AI punctuation/sentencing polish strip */}
+          <If when={polishState()?.episodeId === props.detail().episode.id}>
+            <View class="mx-2.5 mt-1 mb-1 px-3 py-2 rounded-xl border border-border bg-secondary gap-1.5" style={{ flexShrink: 0 }}>
+              <View class="flex-row items-center justify-between gap-2">
+                <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                  <SipSpinner size={12} color={SIP_ACCENT.mark} />
+                  <Text class="text-[11.5px] text-foreground line-clamp-1">
+                    {polishState()?.label ?? "正在优化标点与断句…"}
+                  </Text>
+                </View>
+                <SipButton size="xs" variant="ghost" label="取消" onPress={cancelCuePolish} />
+              </View>
+              <View class="h-1 rounded-full bg-black/[0.07] dark:bg-white/[0.1] overflow-hidden">
+                <View
+                  class="h-full rounded-full bg-sip-dot"
+                  style={{ width: `${Math.max(4, Math.min(100, Math.round((polishState()?.progress ?? 0) * 100)))}%` }}
+                />
+              </View>
+            </View>
+          </If>
+
           {/* Compact status banner: only visible during active streaming translation or when untranslated */}
           <If when={translateTask()}>
             {(task) => (
@@ -1332,7 +1445,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
             </View>
           </If>
 
-          <If when={!translateTask() && !transcribeTask() && !hasZhTranslation()}>
+          <If when={!translateTask() && !transcribeTask() && !hasZhTranslation() && !isChineseOrigTranscript()}>
             <View class="mx-2.5 mb-1.5 px-3 py-1.5 rounded-xl border border-border bg-card flex-row items-center justify-between gap-2" style={{ flexShrink: 0 }}>
               <Text class="text-[11.5px] text-muted-foreground line-clamp-1">
                 {zhEngineLabel()}
@@ -1342,20 +1455,13 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   size="xs"
                   variant="secondary"
                   icon={Languages}
-                  label={origIsZh() ? "极速转英文" : "免费极速"}
+                  label="免费极速"
                   loading={() => startingTranslate() === "google"}
                   disabled={() => startingTranslate() !== null}
                   onPress={async () => {
                     startingTranslate.set("google");
                     try {
-                      await translateActiveEpisode(
-                        props.detail().episode.id,
-                        "google",
-                        false,
-                        undefined,
-                        false,
-                        targetLangCode()
-                      );
+                      await translateActiveEpisode(props.detail().episode.id, "google", false);
                     } finally {
                       startingTranslate.set(null);
                     }
@@ -1365,20 +1471,13 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   size="xs"
                   variant="primary"
                   icon={Feather}
-                  label={origIsZh() ? "AI 中英精翻" : "AI 语境精翻"}
+                  label="AI 语境精翻"
                   loading={() => startingTranslate() === "llm"}
                   disabled={() => startingTranslate() !== null}
                   onPress={async () => {
                     startingTranslate.set("llm");
                     try {
-                      await translateActiveEpisode(
-                        props.detail().episode.id,
-                        "llm",
-                        false,
-                        "fast",
-                        false,
-                        targetLangCode()
-                      );
+                      await translateActiveEpisode(props.detail().episode.id, "llm", false, "fast");
                     } finally {
                       startingTranslate.set(null);
                     }
@@ -1419,7 +1518,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
             >
               <View
                 macos={SIP_BACKDROP.popover}
-                class="flex-row items-center rounded-full border border-border bg-card/95 shadow-md overflow-hidden"
+                class="flex-row items-center rounded-full border border-border bg-card shadow-md overflow-hidden"
               >
                 <If when={!follow()&&!finding()}>
                   <View
@@ -1429,15 +1528,18 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                     style={{ cursor: "pointer" }}
                     class="flex-row items-center gap-1.5 px-3 py-1.5 hover:bg-accent active:opacity-75"
                     onPress={()=>{
+                      const targetIdx = resolveTranscriptFollowTarget({
+                        segments: timedSegs(),
+                        activeIndex: props.activeSegmentIndex(),
+                        currentTime: props.currentTime?.() ?? playhead(),
+                        isTranscribing: Boolean(transcribeTask()),
+                        forceNearest: true,
+                      });
+                      lastFollowedKey = "";
+                      lastFollowedIdx = -1;
                       follow.set(true);
-                      const segs = props.detail().transcript?.segments ?? [];
-                      const idx = props.activeSegmentIndex();
-                      if (idx >= 0) {
-                        focusLine(idx);
-                      } else if (segs.length > 0) {
-                        const pos = playhead();
-                        const near = Math.max(0, segs.findIndex((s) => timeAt(s.end) >= pos));
-                        focusLine(near);
+                      if (targetIdx >= 0 && followTargetIndex() < 0) {
+                        focusLine(targetIdx, false, true);
                       }
                     }}
                   >

@@ -1,10 +1,10 @@
 /**
- * [INPUT]: Sip 划线、原文节点和选区锚点。selectionSavedEdits 独立写回改译。
- * [OUTPUT]: 双语排版变化后重新定位划线。跳转提示、批注和译文编辑器跟随可见原文。按原编号请求练习。
+ * [INPUT]: cardControls 提供共享控件样式。Sip 划线、原文节点和选区锚点。selectionSavedEdits 独立写回改译。
+ * [OUTPUT]: 双语排版变化后重新定位划线。仅在本页有划线时观察页面变动。开关未变时不重绘。跳转提示、批注和译文编辑器跟随可见原文。
  * [POS]: 页面内的阅读标注层，复用划词定位。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { bindHighlightPractice, practiceButton } from "./highlightPractice.ts";
+import { CARD_CONTROLS_CSS } from "./cardControls.ts";
 import { findQuoteRangeInText } from "./selectionAnchor.ts";
 export { findQuoteRangeInText } from "./selectionAnchor.ts";
 import { computePopoverPosition } from "./selectionPopover.ts";
@@ -83,17 +83,33 @@ export class WebHighlighter {
   private paintFrame: number | null = null;
   private cancelPendingJump: (() => void) | null = null;
   private syncSeq = 0;
+  private mutations: MutationObserver | null = null;
 
   constructor() {
-    document.addEventListener("mousedown", (ev) => {
-      if (this.noteHost && !ev.composedPath().includes(this.noteHost)) {
-        this.closeNotePopover();
-      }
-    });
+    document.addEventListener(
+      "mousedown",
+      (ev) => {
+        if (this.noteHost && !ev.composedPath().includes(this.noteHost)) {
+          this.closeNotePopover();
+        }
+      },
+      true,
+    );
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") this.dismissJump();
+      if (ev.key === "Escape" && !ev.isComposing && !ev.defaultPrevented) this.dismissJump();
     });
-    const mutations = new MutationObserver((records) => {
+  }
+
+  // 只在有可绘制的划线时观察页面。多数网页没有划线，不必承担整页变动回调。
+  private syncObserver(): void {
+    const want = this.enabled && this.items.length > 0;
+    if (!want) {
+      this.mutations?.disconnect();
+      this.mutations = null;
+      return;
+    }
+    if (this.mutations) return;
+    this.mutations = new MutationObserver((records) => {
       if (!this.enabled || !this.items.length || this.paintFrame !== null) return;
       // 翻译会移动原文文本节点。浏览器的 Range 在节点移出旧父级时可能失效。
       if (this.painted.length === this.items.length && this.painted.every(isBound)) return;
@@ -106,10 +122,12 @@ export class WebHighlighter {
         this.paint();
       });
     });
-    mutations.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+    this.mutations.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
   }
 
   setEnabled(enabled: boolean): void {
+    // 每次偏好广播都会调用。状态未变时交给观察器按需重绘，不重扫整页。
+    if (enabled === this.enabled) return;
     this.enabled = enabled;
     if (!enabled) {
       this.clear();
@@ -141,6 +159,14 @@ export class WebHighlighter {
     if (!item.quoteOrig) return;
     this.items = [item, ...this.items.filter((x) => x.id !== item.id)];
     if (this.enabled) this.paint();
+  }
+
+  removeLocalItem(id: string): void {
+    if (!id) return;
+    this.items = this.items.filter((x) => x.id !== id);
+    if (this.noteAnchor?.id === id) this.closeNotePopover();
+    if (this.enabled) this.paint();
+    else this.clear();
   }
 
   getItems(): WebHighlightItem[] {
@@ -314,6 +340,7 @@ export class WebHighlighter {
     this.dismissJump();
     if (this.paintFrame !== null) window.cancelAnimationFrame(this.paintFrame);
     this.paintFrame = null;
+    this.syncObserver();
   }
 
   paint(): number {
@@ -321,6 +348,7 @@ export class WebHighlighter {
       this.clear();
       return 0;
     }
+    this.syncObserver();
     const reg = getRegistry();
     const Ctor = getHighlightCtor();
     if (!reg || !Ctor) return 0;
@@ -435,8 +463,8 @@ export class WebHighlighter {
     const style = document.createElement("style");
     style.textContent = `
       :host { all: initial; }
-      * { box-sizing: border-box; font-family: "LXGW WenKai", "Noto Serif SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
-      button:focus-visible, textarea:focus-visible { outline: 2px solid #e96f1a; outline-offset: 2px; }
+      * { box-sizing: border-box; font-family: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
+      ${CARD_CONTROLS_CSS}
       .pop {
         position: fixed; width: 312px; max-width: calc(100vw - 20px);
         background: #fffdf9; color: #241f1a; border-radius: 13px;
@@ -446,7 +474,6 @@ export class WebHighlighter {
       }
       @media (prefers-color-scheme: dark) {
         .pop { background: #1e1c19; color: #f5f2ed; border-color: rgba(255,255,255,0.14); }
-        textarea { background: rgba(255,255,255,0.06) !important; color: #f5f2ed !important; border-color: rgba(255,255,255,0.14) !important; }
         .btn-sec { background: rgba(255,255,255,0.08) !important; color: #f5f2ed !important; }
       }
       .quote { padding: 7px 9px; border-radius: 8px; background: rgba(251, 191, 36, 0.14); font-size: 11.5px; line-height: 1.45; max-height: 80px; overflow-y: auto; }
@@ -460,17 +487,16 @@ export class WebHighlighter {
       .pop button:disabled { opacity:0.55; }
       .row { flex-wrap:wrap; }
       .actions { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
-      [data-act="practice-highlight"][aria-disabled="true"] { cursor:wait; opacity:0.68; }
       .pop .translation-row { flex-wrap:nowrap; align-items:baseline; }
       .pop .status { color:inherit; }
       .zh:empty { display:none; }
-      textarea { width: 100%; min-height: 58px; border-radius: 8px; border: 1px solid rgba(36,31,26,0.14); padding: 6px 8px; font-size: 12px; resize: vertical; background: #fff; color: inherit; }
+      textarea.note-field { width: 100%; min-height: 68px; line-height: 1.6; padding: 9px 11px; font-size: 13px; }
       .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
       .btn-pri, .btn-sec { border-radius: 7px; padding: 4px 9px; font-size: 11.5px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
       .btn-pri { background: #e96f1a; color: #fff; }
       .btn-sec { background: #f2ede6; color: #2d2721; }
       .btn-del { background: transparent; color: #c2410c; border: none; font-size: 11px; cursor: pointer; font-weight: 600; }
-      .status { font-size: 11px; color: #15803d; font-weight: 600; }
+      .status { font-size: 11px; color: var(--action); font-weight: 600; }
     `;
     const pop = document.createElement("div");
     pop.className = "pop";
@@ -484,19 +510,18 @@ export class WebHighlighter {
           <div class="zh">${escapeHtml(item.quoteZh ?? "")}</div>
           <button type="button" class="edit-translation" data-act="edit-translation" hidden></button>
         </div>
-        <textarea aria-label="批注" placeholder="写下你的批注或想法…">${escapeHtml(item.note ?? "")}</textarea>
+        <textarea class="note-field" aria-label="批注" placeholder="写下你的批注或想法…">${escapeHtml(item.note ?? "")}</textarea>
         <div class="row">
           <button type="button" class="btn-del" data-act="del">删除划线</button>
           <div class="actions">
             <button type="button" class="btn-sec" data-act="copy">复制</button>
-            ${practiceButton(item, "btn-sec")}
             <button type="button" class="btn-pri" data-act="save">保存批注</button>
           </div>
         </div>
       </div>
       <div class="section" data-role="translation-editor" hidden>
         <label for="sip-hl-translation">用自己的话翻译，复习时可作提示</label>
-        <textarea id="sip-hl-translation" aria-label="划线译文"></textarea>
+        <textarea class="note-field" id="sip-hl-translation" aria-label="划线译文"></textarea>
         <div class="row">
           <button type="button" class="btn-sec" data-act="cancel-translation">取消</button>
           <button type="button" class="btn-pri" data-act="save-translation">保存译文</button>
@@ -517,10 +542,6 @@ export class WebHighlighter {
     const status = pop.querySelector(".status")!;
     pop.tabIndex = -1;
     pop.focus({ preventScroll: true });
-    bindHighlightPractice(pop, item.id,
-      () => this.noteAnchor?.panel === pop && this.noteAnchor.url === location.href,
-      (message) => { status.textContent = message; },
-    );
     pop.querySelector("[data-act='copy']")?.addEventListener("click", async () => {
       const copied = await navigator.clipboard?.writeText(item.quoteOrig).then(() => true, () => false);
       status.textContent = copied ? "已复制原文" : "未能复制，请选中文字复制";

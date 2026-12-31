@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on state::SipState, rss_api::{fetch_feed_text, parse_feed_xml, sha256_short}, rss_db::{PersonalFeed, RssArticle}, social::DESKTOP_UA, base64, chrono, once_cell, regex, serde_json, tokio
- * [OUTPUT]: 直连请求在响应分类后释放锁。频控后停止直连并等待自然恢复。登录检测返回会话状态。
- * [POS]: Dual-track WeChat Official Account subscription engine in ext/sip-native (Track 1: free bridge/RSS auto-probe; Track 2: native mp.weixin.qq.com Cookie+Token appmsg/appmsgpublish direct fetcher with rate-limit cooldown)
+ * [OUTPUT]: 提供精选公众号库、极致了/EveryInfra API 与自建桥接订阅，保留单篇公众号链接解析与规范化；已移除桌面端微信公众平台扫码登录与直连抓取。
+ * [POS]: WeChat Official Account subscription engine in ext/sip-native (BestBlogs free catalog, Dajiala/EveryInfra API, custom bridge URL, and single-article URL canonicalization)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::rss_api::{fetch_feed_text, parse_feed_xml, sha256_short};
@@ -25,7 +25,6 @@ pub const DEFAULT_WECHAT_BRIDGE_URL: &str = "https://rss.t5t6.com/weread";
 pub const WECHAT_FEED_URL_PREFIX: &str = "wechat-mp://";
 pub const WECHAT_NAME_URL_PREFIX: &str = "wechat-name://";
 
-const WECHAT_MP_BASE_URL: &str = "https://mp.weixin.qq.com";
 const DAJIALA_POST_HISTORY_URL: &str = "https://www.dajiala.com/fbmain/monitor/v3/post_history";
 const DAJIALA_REMAIN_MONEY_URL: &str = "https://www.dajiala.com/fbmain/monitor/v3/get_remain_money";
 const DAJIALA_ACCOUNT_SEARCH_URL: &str = "https://www.dajiala.com/fbmain/monitor/v3/wx_account/search";
@@ -448,111 +447,10 @@ impl WechatCircuit {
     }
 }
 
-pub fn get_wechat_mp_credentials(state: &SipState) -> Option<(String, String)> {
-    let cookie = get_secret(state, KEY_WECHAT_MP_COOKIE)?;
-    let token = get_secret(state, KEY_WECHAT_MP_TOKEN)?;
-    Some((cookie, token))
-}
-
 pub fn get_dajiala_credentials(state: &SipState) -> Option<(String, String)> {
     let key = get_secret(state, KEY_WECHAT_DAJIALA_KEY)?;
     let verifycode = get_secret(state, KEY_WECHAT_DAJIALA_VERIFYCODE).unwrap_or_default();
     Some((key, verifycode))
-}
-
-fn parse_wechat_mp_ret(v: &Value) -> (i64, String) {
-    let response = v.get("base_resp").unwrap_or(v);
-    let ret = response
-        .get("ret")
-        .and_then(|val| {
-            val.as_i64()
-                .or_else(|| val.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
-        })
-        .unwrap_or(-1);
-    let err_msg = response
-        .get("err_msg")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    (ret, err_msg)
-}
-
-fn is_wechat_freq_limited(ret: i64, err_msg: &str) -> bool {
-    let message = err_msg.to_ascii_lowercase();
-    ret == 200013
-        || ["freq", "rate limit", "频率限制", "频控", "频繁"]
-            .iter()
-            .any(|marker| message.contains(marker))
-}
-
-fn is_wechat_session_expired(ret: i64, err_msg: &str) -> bool {
-    let low = err_msg.to_ascii_lowercase();
-    matches!(ret, 200003 | 200040 | 200041)
-        || low.contains("invalid session")
-        || low.contains("invalid token")
-        || low.contains("not login")
-}
-
-struct WechatMpSession<'a> {
-    client: &'a reqwest::Client,
-    base: &'a str,
-    cookie: &'a str,
-    token: &'a str,
-    circuit: &'a WechatCircuit,
-}
-
-struct WechatMpResponse {
-    status: reqwest::StatusCode,
-    path: String,
-    body: String,
-    json: Option<Value>,
-}
-
-impl WechatMpSession<'_> {
-    async fn get(&self, path: &str, ajax: bool) -> Result<Option<WechatMpResponse>> {
-        let _permit = self.circuit.start_request().await?;
-        let base = self.base;
-        let mut request = self.client
-            .get(format!("{base}{path}"))
-            .header("User-Agent", DESKTOP_UA)
-            .header("Cookie", self.cookie)
-            .timeout(Duration::from_secs(if ajax { 15 } else { 12 }));
-        if ajax {
-            let referer = format!(
-                "{base}/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit&isNew=1&type=77&token={}&lang=zh_CN",
-                urlencoding::encode(self.token)
-            );
-            request = request
-                .header("Referer", referer)
-                .header("Origin", base)
-                .header("Accept", "application/json, text/javascript, */*; q=0.01")
-                .header("X-Requested-With", "XMLHttpRequest");
-        }
-        let Ok(response) = request.send().await else {
-            // 请求地址携带令牌。错误信息不包含 URL 或远端响应正文。
-            return Ok(None);
-        };
-        let status = response.status();
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(self.circuit.block("微信公众平台触发频控（HTTP 429）".into()));
-        }
-        let path = response.url().path().to_owned();
-        let body = response.text().await.unwrap_or_default();
-        let json = serde_json::from_str(&body).ok();
-        if let Some(value) = &json {
-            let (ret, message) = parse_wechat_mp_ret(value);
-            if is_wechat_freq_limited(ret, &message) {
-                return Err(self.circuit.block(format!("微信公众平台触发频控（ret={ret}）")));
-            }
-            if is_wechat_session_expired(ret, &message) {
-                return Err(anyhow!("微信公众平台登录已过期，请重新扫码"));
-            }
-            if status.is_success() && ret != 0 && ret != -1 {
-                return Err(anyhow!("微信公众平台返回错误（ret={ret}）"));
-            }
-        }
-        Ok(Some(WechatMpResponse { status, path, body, json }))
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -562,118 +460,6 @@ struct MpRawArticle {
     digest: String,
     cover: Option<String>,
     published_ts: i64,
-}
-
-fn parse_appmsgpublish_items(v: &Value) -> Vec<MpRawArticle> {
-    let mut out = Vec::new();
-    let Some(page_str) = v.get("publish_page").and_then(Value::as_str) else {
-        return out;
-    };
-    let Ok(page_val) = serde_json::from_str::<Value>(page_str) else {
-        return out;
-    };
-    let Some(list) = page_val.get("publish_list").and_then(Value::as_array) else {
-        return out;
-    };
-    for entry in list {
-        let Some(info_str) = entry.get("publish_info").and_then(Value::as_str) else {
-            continue;
-        };
-        let Ok(info_val) = serde_json::from_str::<Value>(info_str) else {
-            continue;
-        };
-        let sent_ts = info_val
-            .pointer("/sent_info/time")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let Some(appmsgs) = info_val.get("appmsgex").and_then(Value::as_array) else {
-            continue;
-        };
-        for item in appmsgs {
-            let title = item
-                .get("title")
-                .and_then(Value::as_str)
-                .map(html_unescape_basic)
-                .unwrap_or_default();
-            let link = item
-                .get("link")
-                .and_then(Value::as_str)
-                .map(html_unescape_basic)
-                .unwrap_or_default();
-            if title.is_empty() || link.is_empty() {
-                continue;
-            }
-            let digest = item
-                .get("digest")
-                .and_then(Value::as_str)
-                .map(html_unescape_basic)
-                .unwrap_or_default();
-            let cover = item
-                .get("cover")
-                .and_then(Value::as_str)
-                .map(upgrade_https)
-                .filter(|s| !s.is_empty());
-            let ts_sec = item
-                .get("update_time")
-                .and_then(Value::as_i64)
-                .or_else(|| item.get("create_time").and_then(Value::as_i64))
-                .filter(|&t| t > 0)
-                .unwrap_or(sent_ts);
-            out.push(MpRawArticle {
-                title,
-                link: canonicalize_wechat_article_url(&link),
-                digest,
-                cover,
-                published_ts: ts_sec.saturating_mul(1000),
-            });
-        }
-    }
-    out
-}
-
-fn parse_appmsg_list_ex_items(v: &Value) -> Vec<MpRawArticle> {
-    let mut out = Vec::new();
-    let Some(list) = v.get("app_msg_list").and_then(Value::as_array) else {
-        return out;
-    };
-    for item in list {
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .map(html_unescape_basic)
-            .unwrap_or_default();
-        let link = item
-            .get("link")
-            .and_then(Value::as_str)
-            .map(html_unescape_basic)
-            .unwrap_or_default();
-        if title.is_empty() || link.is_empty() {
-            continue;
-        }
-        let digest = item
-            .get("digest")
-            .and_then(Value::as_str)
-            .map(html_unescape_basic)
-            .unwrap_or_default();
-        let cover = item
-            .get("cover")
-            .and_then(Value::as_str)
-            .map(upgrade_https)
-            .filter(|s| !s.is_empty());
-        let ts_sec = item
-            .get("update_time")
-            .and_then(Value::as_i64)
-            .or_else(|| item.get("create_time").and_then(Value::as_i64))
-            .unwrap_or(0);
-        out.push(MpRawArticle {
-            title,
-            link: canonicalize_wechat_article_url(&link),
-            digest,
-            cover,
-            published_ts: ts_sec.saturating_mul(1000),
-        });
-    }
-    out
 }
 
 fn parse_dajiala_history_items(v: &Value) -> Vec<MpRawArticle> {
@@ -870,83 +656,6 @@ pub fn parse_dajiala_search_accounts(v: &Value) -> Vec<WechatSearchAccount> {
     out
 }
 
-pub fn parse_mp_search_accounts(v: &Value) -> Vec<WechatSearchAccount> {
-    let mut out = Vec::new();
-    let Some(list) = v.get("list").and_then(Value::as_array) else {
-        return out;
-    };
-    for item in list {
-        let name = item
-            .get("nickname")
-            .and_then(Value::as_str)
-            .map(html_unescape_basic)
-            .unwrap_or_default();
-        let biz = item
-            .get("fakeid")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        if name.is_empty() || biz.is_empty() {
-            continue;
-        }
-        let wxid = item
-            .get("alias")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        let intro = item
-            .get("signature")
-            .and_then(Value::as_str)
-            .map(html_unescape_basic)
-            .unwrap_or_default();
-        let avatar = item
-            .get("round_head_img")
-            .and_then(Value::as_str)
-            .map(upgrade_https)
-            .filter(|s| !s.is_empty());
-        let service_type = item.get("service_type").and_then(Value::as_i64).unwrap_or(0);
-        let owner_name = if service_type == 2 {
-            "服务号".to_string()
-        } else {
-            String::new()
-        };
-        out.push(WechatSearchAccount {
-            name,
-            biz,
-            ghid: String::new(),
-            wxid,
-            owner_name,
-            intro,
-            avatar,
-            week_articles: 0,
-            fans: 0,
-            source: "mp".to_string(),
-        });
-    }
-    out
-}
-
-async fn search_wechat_accounts_mp(
-    session: &WechatMpSession<'_>,
-    kw: &str,
-    limit: usize,
-) -> Result<Vec<WechatSearchAccount>> {
-    let path = format!(
-        "/cgi-bin/searchbiz?action=search_biz&begin=0&count={}&query={}&token={}&lang=zh_CN&f=json&ajax=1",
-        limit.clamp(1, 10), urlencoding::encode(kw), urlencoding::encode(session.token)
-    );
-    let response = session.get(&path, true).await?
-        .ok_or_else(|| anyhow!("无法连接微信公众平台，请检查网络"))?;
-    if !response.status.is_success() {
-        return Err(anyhow!("微信公众平台搜索返回 HTTP {}", response.status.as_u16()));
-    }
-    let value = response.json.ok_or_else(|| anyhow!("微信公众平台搜索响应无法解析"))?;
-    if parse_wechat_mp_ret(&value).0 != 0 {
-        return Err(anyhow!("微信公众平台搜索响应无法解析"));
-    }
-    Ok(parse_mp_search_accounts(&value))
-}
-
 pub async fn search_wechat_accounts(
     state: &SipState,
     keyword: &str,
@@ -971,26 +680,7 @@ pub async fn search_wechat_accounts(
         }
     }
 
-    // Track 1: Free official WeChat MP searchbiz (¥0, returns avatar + intro + fakeid)
-    let mut mp_err: Option<anyhow::Error> = None;
-    if let Some((cookie, token)) = get_wechat_mp_credentials(state) {
-        let session = WechatMpSession {
-            client: &state.http(), base: WECHAT_MP_BASE_URL,
-            cookie: &cookie, token: &token, circuit: &WECHAT_CIRCUIT,
-        };
-        match search_wechat_accounts_mp(&session, kw, safe_limit).await {
-            Ok(accounts) => {
-                let mut cache = WECHAT_SEARCH_CACHE.lock();
-                cache.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(SEARCH_CACHE_TTL_SECS));
-                cache.insert(cache_key, (Instant::now(), accounts.clone()));
-                return Ok((accounts, false, None, "mp".to_string()));
-            }
-            Err(e) if e.is::<WechatRateLimit>() => return Err(e),
-            Err(e) => mp_err = Some(e),
-        }
-    }
-
-    // Track 2: Dajiala wx_account/search capped to `size = safe_limit` (default 5 -> max ¥1.00 instead of ¥4.00)
+    // Track 1: Dajiala wx_account/search capped to `size = safe_limit` (default 5 -> max ¥1.00 instead of ¥4.00)
     let mut dajiala_err: Option<anyhow::Error> = None;
     let accounts_from_dajiala = if let Some((key, verifycode)) = get_dajiala_credentials(state) {
         let res: Result<(Vec<WechatSearchAccount>, Option<f64>)> = async {
@@ -1059,7 +749,7 @@ pub async fn search_wechat_accounts(
                 return Ok((accounts, false, None, "everyinfra".to_string()));
             }
             Err(e) => {
-                if let Some(prev) = dajiala_err.or(mp_err) {
+                if let Some(prev) = dajiala_err {
                     return Err(anyhow!("{prev}；EveryInfra：{e}"));
                 }
                 return Err(e);
@@ -1067,11 +757,11 @@ pub async fn search_wechat_accounts(
         }
     }
 
-    if let Some(e) = dajiala_err.or(mp_err) {
+    if let Some(e) = dajiala_err {
         return Err(e);
     }
     Err(anyhow!(
-        "尚未登录微信公众平台或配置极致了 / EveryInfra API Key，请前往「设置 › 社交平台」配置后再搜索"
+        "尚未配置极致了或 EveryInfra API Key，请前往「设置 › 社交平台」配置后再搜索"
     ))
 }
 
@@ -1231,6 +921,18 @@ pub async fn search_wechat_articles(
     ))
 }
 
+#[derive(Debug)]
+enum BestBlogsSubscribeOutcome {
+    NotInCatalog,
+    Subscribed(PersonalFeed, usize),
+    FetchFailed { name: String, error: String },
+}
+
+fn format_bestblogs_fetch_error(name: &str, error: &str) -> String {
+    format!("公众号「{name}」已收录在免费精选库，但暂时无法读取订阅源：{error}")
+}
+
+/// Attempts zero-cost subscription via the embedded BestBlogs WeChat RSS catalog.
 async fn try_subscribe_bestblogs_free(
     state: &SipState,
     nickname: &str,
@@ -1238,25 +940,36 @@ async fn try_subscribe_bestblogs_free(
     group_name: Option<&str>,
     handle_hint: Option<String>,
     avatar_hint: Option<String>,
-) -> Option<(PersonalFeed, usize)> {
-    let (matched_name, rss_url) = crate::discovery::lookup_bestblogs_wechat_by_name(nickname)?;
-    let resp = state
-        .http()
-        .get(&rss_url)
-        .header("User-Agent", DESKTOP_UA)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let body = resp.text().await.ok()?;
+) -> BestBlogsSubscribeOutcome {
+    let Some((matched_name, rss_url)) = crate::discovery::lookup_bestblogs_wechat_by_name(nickname)
+    else {
+        return BestBlogsSubscribeOutcome::NotInCatalog;
+    };
+    let body = match crate::rss_api::fetch_feed_text(state, &rss_url).await {
+        Ok(text) => text,
+        Err(e) => {
+            return BestBlogsSubscribeOutcome::FetchFailed {
+                name: matched_name,
+                error: e.to_string(),
+            };
+        }
+    };
     let feed_id = format!("feed:{}", sha256_short(&rss_url.to_lowercase()));
     let (parsed_title, site_url, articles) =
-        parse_feed_xml(&feed_id, &rss_url, &matched_name, &body).ok()?;
+        match parse_feed_xml(&feed_id, &rss_url, &matched_name, &body) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                return BestBlogsSubscribeOutcome::FetchFailed {
+                    name: matched_name,
+                    error: e.to_string(),
+                };
+            }
+        };
     if articles.is_empty() {
-        return None;
+        return BestBlogsSubscribeOutcome::FetchFailed {
+            name: matched_name,
+            error: "订阅源暂无文章内容".to_string(),
+        };
     }
     let final_title = custom_title
         .map(str::trim)
@@ -1264,7 +977,7 @@ async fn try_subscribe_bestblogs_free(
         .map(String::from)
         .unwrap_or_else(|| {
             if !matched_name.is_empty() {
-                matched_name
+                matched_name.clone()
             } else {
                 parsed_title
             }
@@ -1289,9 +1002,19 @@ async fn try_subscribe_bestblogs_free(
         latest_published_ts: articles.iter().map(|a| a.published_ts).max().unwrap_or(0),
     };
     let mut db = state.rss_db.lock();
-    db.upsert_personal_feed(&feed).ok()?;
-    db.upsert_articles(&articles).ok()?;
-    Some((feed, count))
+    if let Err(e) = db.upsert_personal_feed(&feed) {
+        return BestBlogsSubscribeOutcome::FetchFailed {
+            name: matched_name,
+            error: e.to_string(),
+        };
+    }
+    if let Err(e) = db.upsert_articles(&articles) {
+        return BestBlogsSubscribeOutcome::FetchFailed {
+            name: matched_name,
+            error: e.to_string(),
+        };
+    }
+    BestBlogsSubscribeOutcome::Subscribed(feed, count)
 }
 
 /// Direct one-step subscribe by exact WeChat Official Account name (or ghid/biz/avatar):
@@ -1309,8 +1032,9 @@ pub async fn subscribe_wechat_by_name(
         return Err(anyhow!("请输入微信公众号名称"));
     }
 
-    // Track 1: Free BestBlogs 375-feed lookup (0 cost, zero external probe when unmatched)
-    if let Some(res) = try_subscribe_bestblogs_free(
+    // Track 1: Free BestBlogs catalog lookup (0 cost, zero external probe when unmatched)
+    let mut bestblogs_err: Option<(String, String)> = None;
+    match try_subscribe_bestblogs_free(
         state,
         clean_name,
         Some(clean_name),
@@ -1323,39 +1047,34 @@ pub async fn subscribe_wechat_by_name(
     )
     .await
     {
-        return Ok(res);
+        BestBlogsSubscribeOutcome::Subscribed(feed, count) => return Ok((feed, count)),
+        BestBlogsSubscribeOutcome::FetchFailed { name, error } => {
+            bestblogs_err = Some((name, error));
+        }
+        BestBlogsSubscribeOutcome::NotInCatalog => {}
     }
 
     let provisional_id = format!("feed:wechat-tmp:{}", sha256_short(clean_name));
-    let clean_biz_hint = biz_hint.map(str::trim).filter(|s| !s.is_empty());
 
-    // Track 2: Free native mp.weixin.qq.com direct fetch when biz_hint + MP credentials exist
-    let mut articles: Option<Vec<RssArticle>> = None;
-    let mut native_err: Option<anyhow::Error> = None;
-    if let Some(biz) = clean_biz_hint {
-        if get_wechat_mp_credentials(state).is_some() {
-            match fetch_mp_articles_native(state, &provisional_id, clean_name, biz, 5).await {
-                Ok(list) if !list.is_empty() => articles = Some(list),
-                Ok(_) => {}
-                Err(e) if e.is::<WechatRateLimit>() => return Err(e),
-                Err(e) => native_err = Some(e),
-            }
+    // Track 2: Dajiala post_history (~¥0.14) using ghid or nickname
+    if get_dajiala_credentials(state).is_none() {
+        if let Some((matched_name, err)) = bestblogs_err {
+            return Err(anyhow!("{}", format_bestblogs_fetch_error(&matched_name, &err)));
         }
+        return Err(anyhow!(
+            "该公众号未收录在免费精选库中，请在「设置 › 社交平台 › 公众号」配置极致了 API Key，或使用自建桥接服务订阅"
+        ));
     }
-
-    // Track 3: Dajiala post_history (~¥0.14) using ghid or nickname
-    let mut articles = match articles {
-        Some(list) => list,
-        None => {
-            if get_dajiala_credentials(state).is_none() {
-                if let Some(e) = native_err {
-                    return Err(e);
-                }
+    let mut articles = match fetch_mp_articles_dajiala(state, &provisional_id, clean_name, None, ghid_hint).await {
+        Ok(list) => list,
+        Err(e) => {
+            if let Some((matched_name, bb_err)) = bestblogs_err {
                 return Err(anyhow!(
-                    "该公众号未收录在免费精选库中，请前往「设置 › 社交平台 › 公众号」扫码登录微信公众平台或配置极致了 API Key"
+                    "{}；备选渠道也失败：{e}",
+                    format_bestblogs_fetch_error(&matched_name, &bb_err)
                 ));
             }
-            fetch_mp_articles_dajiala(state, &provisional_id, clean_name, None, ghid_hint).await?
+            return Err(e);
         }
     };
 
@@ -1462,59 +1181,6 @@ fn html_escape_minimal(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-async fn fetch_mp_articles(
-    session: &WechatMpSession<'_>,
-    feed_id: &str,
-    source_name: &str,
-    biz: &str,
-    count: usize,
-) -> Result<Vec<RssArticle>> {
-    let count = count.clamp(1, 5);
-    let biz = urlencoding::encode(biz);
-    let token = urlencoding::encode(session.token);
-    let primary = format!(
-        "/cgi-bin/appmsg?action=list_ex&begin=0&count={count}&fakeid={biz}&type=9&query=&token={token}&lang=zh_CN&f=json&ajax=1"
-    );
-    let fallback = format!(
-        "/cgi-bin/appmsgpublish?sub=list&search_field=null&begin=0&count={count}&query=&fakeid={biz}&type=101_1&free_publish_type=1&sub_action=list_ex&token={token}&lang=zh_CN&f=json&ajax=1"
-    );
-    let endpoints: [(_, fn(&Value) -> Vec<MpRawArticle>); 2] = [
-        (primary, parse_appmsg_list_ex_items),
-        (fallback, parse_appmsgpublish_items),
-    ];
-    for (path, parse_items) in endpoints {
-        let response = session.get(&path, true).await?;
-        if let Some(json) = response.filter(|res| res.status.is_success()).and_then(|res| res.json) {
-            if parse_wechat_mp_ret(&json).0 == 0 {
-                let items = parse_items(&json);
-                if !items.is_empty() {
-                    return Ok(build_rss_articles_from_mp(feed_id, source_name, items));
-                }
-            }
-        }
-    }
-    Err(anyhow!("微信公众平台未返回该公众号的文章列表"))
-}
-
-async fn fetch_mp_articles_native(
-    state: &SipState,
-    feed_id: &str,
-    source_name: &str,
-    biz: &str,
-    count: usize,
-) -> Result<Vec<RssArticle>> {
-    let Some((cookie, token)) = get_wechat_mp_credentials(state) else {
-        return Err(anyhow!(
-            "未登录微信公众平台：该公众号暂未被免费桥接源收录，请先扫码登录个人订阅号后台（mp.weixin.qq.com），或在「设置 › 社交平台 › 公众号」配置自建桥接地址"
-        ));
-    };
-    let session = WechatMpSession {
-        client: &state.http(), base: WECHAT_MP_BASE_URL,
-        cookie: &cookie, token: &token, circuit: &WECHAT_CIRCUIT,
-    };
-    fetch_mp_articles(&session, feed_id, source_name, biz, count).await
-}
-
 #[allow(dead_code)]
 async fn try_probe_bridge_feed(
     state: &SipState,
@@ -1586,8 +1252,11 @@ pub async fn subscribe_wechat_url(
     } else {
         let _permit = WECHAT_CIRCUIT.start_request().await?;
         let html = fetch_feed_text(state, trimmed).await.map_err(|error| {
+            let msg = error.to_string();
             if error.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status)
                 == Some(reqwest::StatusCode::TOO_MANY_REQUESTS)
+                || msg.contains("（429）")
+                || msg.contains("HTTP 429")
             {
                 WECHAT_CIRCUIT.block("微信公众平台触发频控（HTTP 429）".into())
             } else {
@@ -1599,8 +1268,9 @@ pub async fn subscribe_wechat_url(
         })?
     };
 
-    // Track 1: Free BestBlogs 375-feed catalog lookup by nickname (0 cost, no rss.t5t6.com / bridge probe)
-    if let Some(res) = try_subscribe_bestblogs_free(
+    // Track 1: Free BestBlogs catalog lookup by nickname (0 cost, no rss.t5t6.com / bridge probe)
+    let mut bestblogs_err: Option<(String, String)> = None;
+    match try_subscribe_bestblogs_free(
         state,
         &meta.nickname,
         custom_title,
@@ -1610,7 +1280,11 @@ pub async fn subscribe_wechat_url(
     )
     .await
     {
-        return Ok(res);
+        BestBlogsSubscribeOutcome::Subscribed(feed, count) => return Ok((feed, count)),
+        BestBlogsSubscribeOutcome::FetchFailed { name, error } => {
+            bestblogs_err = Some((name, error));
+        }
+        BestBlogsSubscribeOutcome::NotInCatalog => {}
     }
 
     let has_dajiala = get_dajiala_credentials(state).is_some();
@@ -1629,18 +1303,23 @@ pub async fn subscribe_wechat_url(
         None
     };
 
-    let articles = if has_dajiala {
-        fetch_mp_articles_dajiala(
-            state,
-            &feed_id,
-            &final_title,
-            article_url_opt,
-            meta.user_name.as_deref(),
-        )
-        .await?
-    } else {
-        fetch_mp_articles_native(state, &feed_id, &final_title, &meta.biz, 5).await?
-    };
+    if !has_dajiala {
+        if let Some((matched_name, bb_err)) = bestblogs_err {
+            return Err(anyhow!("{}", format_bestblogs_fetch_error(&matched_name, &bb_err)));
+        }
+        return Err(anyhow!(
+            "该公众号未收录在免费精选库中，桌面端已取消微信公众平台扫码登录；请在「设置 › 社交平台 › 公众号」配置极致了 API Key 或使用自建桥接服务"
+        ));
+    }
+
+    let articles = fetch_mp_articles_dajiala(
+        state,
+        &feed_id,
+        &final_title,
+        article_url_opt,
+        meta.user_name.as_deref(),
+    )
+    .await?;
     let now = chrono::Utc::now().timestamp_millis();
     let count = articles.len();
     let feed = PersonalFeed {
@@ -1667,7 +1346,7 @@ pub async fn subscribe_wechat_url(
 }
 
 pub async fn refresh_wechat_feed(state: &SipState, feed: &PersonalFeed) -> Result<(usize, usize)> {
-    let biz = parse_wechat_feed_biz(&feed.url)
+    let _biz = parse_wechat_feed_biz(&feed.url)
         .ok_or_else(|| anyhow!("无效的微信直连订阅地址：{}", feed.url))?;
     let fetched = if get_dajiala_credentials(state).is_some() {
         let ghid_opt = if feed.handle.starts_with("gh_") {
@@ -1684,7 +1363,9 @@ pub async fn refresh_wechat_feed(state: &SipState, feed: &PersonalFeed) -> Resul
         )
         .await
     } else {
-        fetch_mp_articles_native(state, &feed.id, &feed.title, &biz, 5).await
+        Err(anyhow!(
+            "桌面端已取消微信公众平台扫码登录；请在「设置 › 社交平台 › 公众号」配置极致了 API Key 或使用自建桥接服务"
+        ))
     };
     match fetched {
         Ok(articles) => {
@@ -1775,49 +1456,14 @@ pub async fn test_dajiala_connection(state: &SipState) -> Result<Value> {
     }
 }
 
-async fn check_wechat_mp_login(session: &WechatMpSession<'_>) -> (bool, String) {
-    let path = format!(
-        "/cgi-bin/home?t=home/index&lang=zh_CN&token={}",
-        urlencoding::encode(session.token)
-    );
-    match session.get(&path, false).await {
-        Ok(Some(res)) if res.status.is_success()
-            && res.path == "/cgi-bin/home"
-            && (res.body.contains("weui-desktop") || res.body.contains("cgi-bin/appmsg")) =>
-        {
-            (true, "登录态有效。检测仅确认后台会话，不保证订阅成功。".into())
-        }
-        Ok(Some(res)) if res.path == "/cgi-bin/loginpage" => {
-            (false, "微信公众平台登录已过期，请重新扫码".into())
-        }
-        Ok(Some(res)) if !res.status.is_success() => {
-            (false, format!("微信公众平台检测返回 HTTP {}", res.status.as_u16()))
-        }
-        Ok(Some(_)) => (false, "无法确认微信公众平台登录态".into()),
-        Ok(None) => (false, "无法连接微信公众平台，请检查网络".into()),
-        Err(error) => (false, error.to_string()),
-    }
-}
-
-pub async fn test_wechat_mp_connection(state: &SipState) -> Result<Value> {
-    let started = Instant::now();
-    let (ok, message) = if let Some((cookie, token)) = get_wechat_mp_credentials(state) {
-        let session = WechatMpSession {
-            client: &state.http(), base: WECHAT_MP_BASE_URL,
-            cookie: &cookie, token: &token, circuit: &WECHAT_CIRCUIT,
-        };
-        check_wechat_mp_login(&session).await
-    } else {
-        (false, "尚未登录微信公众平台，请先扫码登录".into())
-    };
-    let (remaining_secs, _) = wechat_circuit_status();
+pub async fn test_wechat_mp_connection(_state: &SipState) -> Result<Value> {
     Ok(json!({
-        "ok": ok,
+        "ok": false,
         "platform": "wechat",
-        "ms": started.elapsed().as_millis() as u64,
-        "circuitOpen": remaining_secs > 0,
-        "circuitRemainingSecs": remaining_secs,
-        "message": message,
+        "ms": 0,
+        "circuitOpen": false,
+        "circuitRemainingSecs": 0,
+        "message": "桌面端已取消微信公众平台扫码登录，请使用精选公众号库、自建桥接或极致了 API",
     }))
 }
 
@@ -1877,35 +1523,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_appmsgpublish_payload() {
-        let inner = json!({
-            "sent_info": { "time": 1734400000 },
-            "appmsgex": [{
-                "title": "测试文章 &amp; 标题",
-                "link": "http://mp.weixin.qq.com/s?__biz=MjM5OTAzMjg0MA==&mid=1",
-                "digest": "摘要内容",
-                "cover": "http://mmbiz.qpic.cn/cover.jpg",
-                "update_time": 1734400100
-            }]
-        });
-        let page = json!({
-            "publish_list": [{ "publish_info": inner.to_string() }]
-        });
-        let resp = json!({
-            "base_resp": { "ret": 0, "err_msg": "ok" },
-            "publish_page": page.to_string()
-        });
-        let items = parse_appmsgpublish_items(&resp);
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].title, "测试文章 & 标题");
-        assert_eq!(
-            items[0].link,
-            "https://mp.weixin.qq.com/s?__biz=MjM5OTAzMjg0MA==&mid=1"
-        );
-        assert_eq!(items[0].published_ts, 1734400100_000);
-    }
-
-    #[test]
     fn parses_dajiala_history_payload() {
         let resp = json!({
             "code": 0,
@@ -1931,25 +1548,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_mp_and_dajiala_search_accounts_with_intro() {
-        let mp_resp = json!({
-            "base_resp": { "ret": 0, "err_msg": "ok" },
-            "list": [{
-                "nickname": "杨攀同学",
-                "fakeid": "MzA5OTAzMjg0MA==",
-                "alias": "yangpan_ai",
-                "round_head_img": "http://mmbiz.qpic.cn/head.jpg",
-                "signature": "记录 AI 产品与独立开发思考",
-                "service_type": 1
-            }]
-        });
-        let mp_list = parse_mp_search_accounts(&mp_resp);
-        assert_eq!(mp_list.len(), 1);
-        assert_eq!(mp_list[0].name, "杨攀同学");
-        assert_eq!(mp_list[0].intro, "记录 AI 产品与独立开发思考");
-        assert_eq!(mp_list[0].source, "mp");
-        assert_eq!(mp_list[0].avatar.as_deref(), Some("https://mmbiz.qpic.cn/head.jpg"));
-
+    fn parses_dajiala_search_accounts_with_intro() {
         let dj_resp = json!({
             "code": 0,
             "data": [{
@@ -2021,6 +1620,25 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].id, first[0].id);
         assert_eq!(second[0].link, first[0].link);
+    }
+
+    #[test]
+    fn bestblogs_missing_account_returns_not_in_catalog_and_formats_fetch_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_state::make_test_state(dir.path());
+        let outcome = state.rt.block_on(try_subscribe_bestblogs_free(
+            &state,
+            "肯定不存在的测试公众号-xyz-99999",
+            None,
+            None,
+            None,
+            None,
+        ));
+        assert!(matches!(outcome, BestBlogsSubscribeOutcome::NotInCatalog));
+        let msg = format_bestblogs_fetch_error("猫笔刀", "连接订阅源超时，请检查网络或代理后重试");
+        assert!(msg.contains("猫笔刀"));
+        assert!(msg.contains("已收录在免费精选库"));
+        assert!(msg.contains("连接订阅源超时"));
     }
 
 }

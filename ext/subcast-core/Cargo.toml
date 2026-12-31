@@ -1,3 +1,7 @@
+# [INPUT]: Rust 2024 与本机语音运行库。
+# [OUTPUT]: 固定 Pokka CPU 推理依赖。通过 libloading 绑定 NeuTTS，后台线程使用 reqwest 下载。
+# [POS]: 仅加载应用运行库。模型数据独立校验。
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
 [package]
 name = "subcast-core"
 version = "0.3.3"
@@ -7,12 +11,14 @@ authors = ["Qiaomu"]
 edition = "2024"
 
 [dependencies]
+pokka-core = { git = "https://github.com/bgub/pokka.git", rev = "8d1840109ff64c155fb13db591c2fbba710257be" }
+libloading = "0.8.9"
 oar = { path = "vendor/oar", default-features = false, features = ["local"] }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny_http = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "socks", "gzip", "brotli", "system-proxy", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "stream", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "socks", "gzip", "brotli", "system-proxy", "multipart"] }
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
@@ -46,6 +52,9 @@ cosmic-text = "0.12"
 tiny-skia = "0.11"
 qrcode = { version = "0.14", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+zh_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "a99a6c7405bf063d47b5ae8d4765e6f239dc392d", features = ["neural-yomi"] }
+chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "114bf3142e45d5c21ad97385ec8c7d8a7a0c151d" }
+chibi-tts = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "114bf3142e45d5c21ad97385ec8c7d8a7a0c151d" }
 
 [dev-dependencies]
 tempfile = "3"

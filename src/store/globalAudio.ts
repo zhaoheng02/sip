@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on AudioPlayer/computed/signal from "nsh", sipApi from "../api/client", toFileUrl from "../utils/desktopFiles", onBeforeTtsStart/sipTts from "../utils/ttsController", notify/openEpisodeFromCommand/translatedTitles/activeEpisodeDetail/episodes/sipSettings/unifiedSettings/updateSipTypography from "./appStore", and EpisodeDetail from "../types"
- * [OUTPUT]: exports GlobalAudioEpisode, globalEpisode, globalAudioPlaying, globalAudioBuffering, globalAudioResolving, globalAudioResolvingMeta, globalAudioTime, globalAudioDuration, globalAudioRate, MINI_PLAYER_RATES, isGlobalEpisodeActive, playEpisodeInMiniPlayer, handoffEpisodeToMiniPlayer, toggleGlobalEpisodePlay, pauseGlobalEpisode, seekGlobalEpisode, skipGlobalEpisode, setGlobalAudioRate, stopGlobalEpisode, openGlobalEpisodeDetail, consumeEpisodeHandoff
+ * [OUTPUT]: exports GlobalAudioEpisode, globalEpisode, globalEpisodeDetail, globalAudioPlaying, globalAudioBuffering, globalAudioResolving, globalAudioResolvingMeta, globalAudioTime, globalAudioDuration, globalAudioRate, MINI_PLAYER_RATES, isGlobalEpisodeActive, playEpisodeInMiniPlayer, handoffEpisodeToMiniPlayer, toggleGlobalEpisodePlay, pauseGlobalEpisode, seekGlobalEpisode, skipGlobalEpisode, setGlobalAudioRate, stopGlobalEpisode, openGlobalEpisodeDetail, consumeEpisodeHandoff
  * [POS]: Global persistent podcast audio session enabling one-click floating timestamp playback from Learning Assistant and Highlights, seamless background handoff when leaving MediaWorkspace, mutual exclusion with Daily Briefing and read-aloud TTS, and exact-timestamp jump back to the full episode detail view
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,6 +8,7 @@ import { AudioPlayer, computed, signal } from "nsh";
 import { sipApi } from "../api/client";
 import type { EpisodeDetail } from "../types";
 import { toFileUrl } from "../utils/desktopFiles";
+import { safeDisposeAudioPlayer } from "../utils/safeAudioDispose";
 import { onBeforeTtsStart, sipTts } from "../utils/ttsController";
 import {
   activeEpisodeDetail,
@@ -20,7 +21,7 @@ import {
   updateSipTypography,
 } from "./appStore";
 
-export const MINI_PLAYER_RATES = [1, 1.25, 1.5, 2] as const;
+export const MINI_PLAYER_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3] as const;
 
 export interface GlobalAudioResolvingMeta {
   id: string;
@@ -46,6 +47,7 @@ export interface EpisodeHandoff {
 }
 
 export const globalEpisode = signal<GlobalAudioEpisode | null>(null);
+export const globalEpisodeDetail = signal<EpisodeDetail | null>(null);
 export const globalAudioPlaying = signal(false);
 export const globalAudioBuffering = signal(false);
 export const globalAudioResolving = signal(false);
@@ -135,13 +137,9 @@ function persistProgress(force = false, completed = false) {
 function disposePlayer() {
   stopHeartbeatTimer();
   if (player) {
-    try {
-      player.pause();
-      player.dispose();
-    } catch {
-      // ignore
-    }
+    const old = player;
     player = null;
+    safeDisposeAudioPlayer(old);
   }
 }
 
@@ -197,8 +195,10 @@ function startAudioSession(
       ? startSec
       : 0;
 
+  const safeRate = Number.isFinite(rate) && rate >= 0.5 && rate <= 3 ? rate : 1;
+  const engineRate = Math.max(0.5, Math.min(2.0, safeRate));
   globalEpisode.set(meta);
-  globalAudioRate.set(rate > 0 ? rate : 1);
+  globalAudioRate.set(safeRate);
   globalAudioDuration.set(dur);
   globalAudioTime.set(clampedStart);
   globalAudioPlaying.set(autoPlay);
@@ -208,7 +208,7 @@ function startAudioSession(
   playAnchorSec = clampedStart;
 
   const owner = new AudioPlayer(meta.audioUrl, {
-    rate: rate > 0 ? rate : 1,
+    rate: engineRate,
     volume: 1,
   });
   player = owner;
@@ -313,18 +313,16 @@ function resolvePreferredRate(detail: EpisodeDetail): number {
     (pref?.showRates as Record<string, number> | undefined)?.[showKey] ??
     pref?.playbackRate;
   const num = Number(stored);
-  return Number.isFinite(num) && num >= 0.5 && num <= 2.5 ? num : 1;
+  return Number.isFinite(num) && num >= 0.5 && num <= 3.0 ? Number((Math.round(num * 20) / 20).toFixed(2)) : 1;
 }
 
 // Single-audio-source mutual exclusion when TTS or Daily Briefing starts.
 onBeforeTtsStart((ownerId) => {
-  if (ownerId === "daily-briefing-audio") {
-    if (isGlobalEpisodeActive()) stopGlobalEpisode();
+  if (ownerId === "__tts_preview__") {
+    if (globalAudioPlaying()) pauseGlobalEpisode();
     return;
   }
-  if (globalAudioPlaying()) {
-    pauseGlobalEpisode();
-  }
+  if (isGlobalEpisodeActive()) stopGlobalEpisode();
 });
 
 export async function playEpisodeInMiniPlayer(
@@ -417,6 +415,7 @@ export async function playEpisodeInMiniPlayer(
     return;
   }
 
+  globalEpisodeDetail.set(detail);
   const meta = toGlobalEpisode(detail, playableUrl);
   const explicitStart = typeof opts?.startSec === "number";
   const startSec = explicitStart
@@ -436,6 +435,7 @@ export function handoffEpisodeToMiniPlayer(
   if (!detail?.episode || detail.episode.videoId) return;
   const playableUrl = resolvePlayableAudioUrl(detail);
   if (!playableUrl) return;
+  globalEpisodeDetail.set(detail);
   const meta = toGlobalEpisode(detail, playableUrl);
   if (durSec > 0 && Number.isFinite(durSec)) {
     meta.durationSec = durSec;
@@ -545,11 +545,14 @@ export function skipGlobalEpisode(deltaSec: number) {
 }
 
 export function setGlobalAudioRate(nextRate: number) {
-  const clamped = Number.isFinite(nextRate) ? Math.max(0.5, Math.min(2.5, nextRate)) : 1;
+  const clamped = Number.isFinite(nextRate)
+    ? Number((Math.round(Math.max(0.5, Math.min(3.0, nextRate)) * 20) / 20).toFixed(2))
+    : 1;
+  const engineRate = Math.max(0.5, Math.min(2.0, clamped));
   globalAudioRate.set(clamped);
   if (player) {
     try {
-      player.rate = clamped;
+      player.rate = engineRate;
     } catch {
       // ignore
     }
@@ -580,6 +583,7 @@ export function stopGlobalEpisode(opts?: { silent?: boolean }) {
   globalAudioTime.set(0);
   globalAudioDuration.set(0);
   globalEpisode.set(null);
+  globalEpisodeDetail.set(null);
 }
 
 export function consumeEpisodeHandoff(episodeId: string): EpisodeHandoff | null {

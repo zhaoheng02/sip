@@ -752,6 +752,89 @@ pub fn mark_show_watched(conn: &Connection, show_id: &str) -> Result<usize> {
     Ok(changed)
 }
 
+/// Marks every watched or in-progress episode of a show as unseen, resetting progress to 0; returns how many changed.
+pub fn mark_show_unwatched(conn: &Connection, show_id: &str) -> Result<usize> {
+    let select_sql = format!(
+        "SELECT e.id FROM episodes e WHERE e.show_id = ?1 AND (COALESCE(e.watched_override, '') = 'done' OR COALESCE(e.progress, 0.0) > 0.0 OR {IS_WATCHED_SQL})"
+    );
+    let affected: Vec<String> = {
+        let mut st = conn.prepare(&select_sql)?;
+        let rows = st.query_map([show_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let sql = format!(
+        "UPDATE episodes SET watched_override = 'unseen', progress = 0 WHERE show_id = ?1 AND (COALESCE(watched_override, '') = 'done' OR COALESCE(progress, 0.0) > 0.0 OR {IS_WATCHED_SQL})"
+    );
+    let sql = sql.replace("e.", "");
+    let changed = conn.execute(&sql, [show_id])?;
+    if !affected.is_empty() {
+        let now = now_ms();
+        let mut st = conn.prepare(
+            "INSERT OR REPLACE INTO sync_episodes(episode_id, progress, watched_override, updated_at) VALUES(?1, 0.0, 'unseen', ?2)",
+        )?;
+        for id in affected {
+            st.execute(params![id, now])?;
+        }
+    }
+    Ok(changed)
+}
+
+/// Marks a batch of episodes as "done" or "unseen" (resetting progress to 0 when "unseen").
+pub fn batch_set_watched(conn: &Connection, ids: &[String], watched: &str) -> Result<usize> {
+    if !matches!(watched, "done" | "unseen") {
+        anyhow::bail!("invalid watched state: {watched}");
+    }
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<&str> = ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && seen.insert(*s))
+        .collect();
+    if unique.is_empty() {
+        return Ok(0);
+    }
+    let now = now_ms();
+    conn.execute_batch("SAVEPOINT sip_batch_set_watched")?;
+    let res = (|| -> Result<usize> {
+        let mut changed = 0usize;
+        let mut sync_st = conn.prepare(
+            "INSERT OR REPLACE INTO sync_episodes(episode_id, progress, watched_override, updated_at) VALUES(?1, ?2, ?3, ?4)",
+        )?;
+        if watched == "done" {
+            let mut upd_st = conn.prepare("UPDATE episodes SET watched_override = 'done' WHERE id = ?1")?;
+            let mut prog_st = conn.prepare("SELECT COALESCE(progress, 0.0) FROM episodes WHERE id = ?1")?;
+            for id in unique {
+                let updated = upd_st.execute([id])?;
+                if updated > 0 {
+                    changed += updated;
+                    let progress: f64 = prog_st.query_row([id], |r| r.get(0)).unwrap_or(0.0);
+                    sync_st.execute(params![id, progress, "done", now])?;
+                }
+            }
+        } else {
+            let mut upd_st = conn.prepare("UPDATE episodes SET watched_override = 'unseen', progress = 0 WHERE id = ?1")?;
+            for id in unique {
+                let updated = upd_st.execute([id])?;
+                if updated > 0 {
+                    changed += updated;
+                    sync_st.execute(params![id, 0.0, "unseen", now])?;
+                }
+            }
+        }
+        Ok(changed)
+    })();
+    match res {
+        Ok(n) => {
+            conn.execute_batch("RELEASE SAVEPOINT sip_batch_set_watched")?;
+            Ok(n)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT sip_batch_set_watched; RELEASE SAVEPOINT sip_batch_set_watched");
+            Err(e)
+        }
+    }
+}
+
 pub fn save_transcript(conn: &Connection, t: &Transcript) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO transcripts(episode_id,source,language,segments,created_at) VALUES(?1,?2,?3,?4,?5)",
@@ -1175,6 +1258,42 @@ mod tests {
         // Mark entire show watched -> 3 episodes updated, unplayed becomes 0.
         assert_eq!(mark_show_watched(&conn, "s1").unwrap(), 3);
         assert_eq!(list_shows(&conn).unwrap()[0].unplayed, 0);
+
+        // Mark entire show unwatched -> all 5 episodes reset to unseen & progress 0, unplayed becomes 5.
+        assert_eq!(mark_show_unwatched(&conn, "s1").unwrap(), 5);
+        assert_eq!(list_shows(&conn).unwrap()[0].unplayed, 5);
+        for id in ["e1", "e2", "e3", "e4", "e5"] {
+            let ep = get_episode(&conn, id).unwrap().unwrap();
+            assert_eq!(ep.watched_override.as_deref(), Some("unseen"));
+            assert_eq!(ep.progress, 0.0);
+        }
+        let sync_unseen: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_episodes WHERE watched_override = 'unseen' AND progress = 0.0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sync_unseen, 5);
+
+        // Batch mark subset done (deduplicating IDs and ignoring missing ones).
+        let batch_ids = vec!["e1".into(), "e1".into(), "e3".into(), "missing".into()];
+        assert_eq!(batch_set_watched(&conn, &batch_ids, "done").unwrap(), 2);
+        assert_eq!(list_shows(&conn).unwrap()[0].unplayed, 3);
+        assert_eq!(get_episode(&conn, "e1").unwrap().unwrap().watched_override.as_deref(), Some("done"));
+        assert_eq!(get_episode(&conn, "e3").unwrap().unwrap().watched_override.as_deref(), Some("done"));
+
+        // Set progress on e1 and batch mark unseen -> resets progress to 0.
+        set_progress(&conn, "e1", 120.0).unwrap();
+        assert_eq!(batch_set_watched(&conn, &["e1".into(), "e3".into()], "unseen").unwrap(), 2);
+        let e1 = get_episode(&conn, "e1").unwrap().unwrap();
+        assert_eq!(e1.progress, 0.0);
+        assert_eq!(e1.watched_override.as_deref(), Some("unseen"));
+        assert_eq!(list_shows(&conn).unwrap()[0].unplayed, 5);
+
+        // Reject invalid watched state and handle empty lists cleanly.
+        assert!(batch_set_watched(&conn, &["e1".into()], "invalid").is_err());
+        assert_eq!(batch_set_watched(&conn, &[], "done").unwrap(), 0);
 
         drop(conn);
         let _ = std::fs::remove_file(&path);

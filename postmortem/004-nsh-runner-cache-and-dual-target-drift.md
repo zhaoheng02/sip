@@ -9,7 +9,7 @@
 
 ## 修复与红线
 
-- 每次改动完成并通过 `nsh check` 与隔离环境 `nsh test` 后，统一执行 `./scripts/install-local.sh`。
+- 分支只做局部验证。集成回归通过并合并到 main 后，由集成会话统一执行 `./scripts/install-local.sh`。
 - 凡涉及 `ext/` Rust 改动，必须附带 `--verify-symbol <新增路由或字段名>`，由脚本自动清理陈旧 runner 缓存、校验 `.app/Contents/MacOS/Sip` 与最新 runner 的 SHA-256 完全一致，再安装到 `/Applications/Sip.app` 并启动。
 
 ## 教训

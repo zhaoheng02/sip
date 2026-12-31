@@ -30,7 +30,6 @@ const LOGIN_URL: Record<LoginPlatform, string> = {
   jike: "https://web.okjike.com",
   zhihu: "https://www.zhihu.com/signin",
   xiaohongshu: "https://www.xiaohongshu.com/explore",
-  wechat: "https://mp.weixin.qq.com/",
   reddit: "https://www.reddit.com/login/",
 };
 
@@ -62,8 +61,7 @@ function buildManualPatch(
     };
   }
   if (p === "xiaohongshu") return { xhsCookie: cookie };
-  if (p === "reddit") return { redditCookie: cookie };
-  return { wechatMpCookie: cookie, wechatMpToken: extra };
+  return { redditCookie: cookie };
 }
 
 function usesPopupNativeWindow(p: LoginPlatform, isMac: boolean, isWindows: boolean): boolean {
@@ -88,8 +86,6 @@ function nativeWindowTitle(p: LoginPlatform): string {
       return "登录知乎账号";
     case "xiaohongshu":
       return "登录小红书账号";
-    case "wechat":
-      return "登录微信公众平台（个人订阅号）";
     default:
       return "登录账号";
   }
@@ -371,35 +367,8 @@ export function SocialLoginDialog(props: {
           return;
         }
       }
-      let extraToken: string | undefined;
-      if (p === "wechat" && webViewRef && !nativeWindowActive()) {
-        try {
-          const loc = await webViewRef.evaluate(
-            `(() => ({ href: location.href || "" }))()`,
-            { timeout: 2500 },
-          );
-          const v = loc?.value;
-          const href =
-            v && typeof v === "object" && !Array.isArray(v) && typeof (v as Record<string, unknown>).href === "string"
-              ? String((v as Record<string, unknown>).href)
-              : "";
-          const m = href.match(/[?&]token=(\d{5,20})/);
-          if (!m) {
-            if (manual && isCurrent(p, expected)) {
-              statusText.set("尚未进入微信公众平台后台，请先用微信扫码确认登录");
-            }
-            return;
-          }
-          extraToken = m[1];
-        } catch {
-          if (manual && isCurrent(p, expected)) {
-            statusText.set("正在等待微信公众平台跳转完成，请稍后重试");
-          }
-          return;
-        }
-      }
       if (!isCurrent(p, expected)) return;
-      const res = await sipApi.captureSocialCookie(p, extraToken, manual, session);
+      const res = await sipApi.captureSocialCookie(p, undefined, manual, session);
       if (!isCurrent(p, expected)) return;
       if (res.captured) {
         capturedOnce = true;
@@ -414,11 +383,9 @@ export function SocialLoginDialog(props: {
                 ? "已登录知乎，答主与专栏直连已就绪"
                 : p === "xiaohongshu"
                   ? "已登录小红书，笔记直连已就绪"
-                  : p === "wechat"
-                    ? "已登录微信公众平台，全网公众号直连已就绪"
-                    : p === "reddit"
-                      ? "已登录 Reddit，社区与用户动态直连已就绪"
-                      : "已登录微博，实时直连已就绪"
+                  : p === "reddit"
+                    ? "已登录 Reddit，社区与用户动态直连已就绪"
+                    : "已登录微博，实时直连已就绪"
         );
         return;
       }
@@ -495,11 +462,9 @@ export function SocialLoginDialog(props: {
                   ? "登录知乎账号"
                   : plat() === "xiaohongshu"
                     ? "登录小红书账号"
-                    : plat() === "wechat"
-                      ? "登录微信公众平台（个人订阅号）"
-                      : plat() === "reddit"
-                        ? "登录 Reddit 账号"
-                        : "登录微博"
+                    : plat() === "reddit"
+                      ? "登录 Reddit 账号"
+                      : "登录微博"
           }
           subtitle={() => {
             const custom = props.reason?.();
@@ -517,11 +482,9 @@ export function SocialLoginDialog(props: {
                   ? "使用知乎 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
                   : plat() === "xiaohongshu"
                     ? "使用小红书 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
-                    : plat() === "wechat"
-                      ? "使用微信扫码登录你的免费个人订阅号，凭证仅保存在本机，成功后自动读取关闭。"
-                      : plat() === "reddit"
-                        ? "支持账号密码或 Google/Apple 登录 Reddit，凭证仅保存在本机，成功后自动读取关闭。"
-                        : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
+                    : plat() === "reddit"
+                      ? "支持账号密码或 Google/Apple 登录 Reddit，凭证仅保存在本机，成功后自动读取关闭。"
+                      : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
           }}
           bodyClass={
             manualMode()

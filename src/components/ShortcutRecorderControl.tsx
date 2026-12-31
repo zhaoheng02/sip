@@ -14,6 +14,7 @@ import {
   startShortcutRecording,
   stopShortcutRecording,
 } from "../utils/globalShortcuts";
+import { keyEventToAppShortcut } from "../utils/appShortcuts";
 import { AlertCircle, Ico, RotateCcw, X } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SipSwitch } from "./SipMotion";
@@ -93,6 +94,7 @@ export interface ShortcutRecorderControlProps {
   onChange: (nextCanonical: string) => void;
   onInvalid?: (reason: string) => void;
   onClear?: () => void;
+  allowSingleKey?: boolean;
 }
 
 export function ShortcutRecorderControl(props: ShortcutRecorderControlProps) {
@@ -144,7 +146,7 @@ export function ShortcutRecorderControl(props: ShortcutRecorderControlProps) {
 
   function handleKeyDown(e: KeyEvent) {
     if (!recording()) return;
-    const res = keyEventToShortcut(e);
+    const res = props.allowSingleKey ? keyEventToAppShortcut(e) : keyEventToShortcut(e);
     if (res.kind === "ignore") return;
     if (res.kind === "cancel") {
       localError.set(null);

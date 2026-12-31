@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """
 [INPUT]: 合成 GitHub 工作流、压缩回执、临时状态文件和替代的子进程。
-[OUTPUT]: 验证登录服务切换、短暂故障重读、主干身份、过时任务、互斥、发布隔离与中断恢复。
+[OUTPUT]: 验证登录服务切换、短暂故障重读、主干身份、静默防抖与前台空闲门控、前台抢占让路与自动恢复、过时任务、互斥、发布隔离与中断恢复。
 [POS]: 离线测试 ci_runner。禁止派发、登录服务、访问签名密钥或公开版本。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
+import os
 import plistlib
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 import zipfile
@@ -307,6 +311,91 @@ class WorkerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.checkout_original("package", SHA)
                 self.assertEqual(git.call_count, 5)
+
+    def test_honor_idle_defers_for_debounce_active_fg_and_cooldown(self):
+        work_q = self.base / "sip-work"
+        (work_q / "fg").mkdir(parents=True)
+        old_ts = datetime.fromtimestamp(time.time() - 900, timezone.utc).isoformat().replace("+00:00", "Z")
+        fresh_ts = datetime.fromtimestamp(time.time() - 10, timezone.utc).isoformat().replace("+00:00", "Z")
+        with patch.object(runner, "WORK_QUEUE", work_q):
+            # 1) 主干刚推送，处于静默防抖窗口
+            self.assertFalse(runner.process([dict(RUN, updated_at=fresh_ts)], honor_idle=True))
+            self.assertEqual(runner.state()["phase"], "waiting_idle")
+            runner.pipeline.assert_not_called()
+
+            # 2) 前台开发验证进行中
+            fg_marker = work_q / "fg" / f"{os.getpid()}.json"
+            fg_marker.write_text(json.dumps({"pid": os.getpid(), "mode": "quick"}))
+            self.assertFalse(runner.process([dict(RUN, updated_at=old_ts)], honor_idle=True))
+            self.assertEqual(runner.state()["phase"], "waiting_idle")
+            runner.pipeline.assert_not_called()
+            fg_marker.unlink()
+
+            # 3) 前台刚结束，处于冷却期
+            last_fg = work_q / "last_fg.ts"
+            last_fg.write_text(str(time.time()))
+            self.assertFalse(runner.process([dict(RUN, updated_at=old_ts)], honor_idle=True))
+            self.assertEqual(runner.state()["phase"], "waiting_idle")
+            runner.pipeline.assert_not_called()
+
+            # 4) 主干静默且前台冷却结束 -> 自动执行备包
+            stale = time.time() - 600
+            os.utime(last_fg, (stale, stale))
+            self.api()
+            (self.base / "candidate.json").write_text(json.dumps(dict(dispatch=DATA, tests={}, notes_ready=True, draft_id=235)))
+            self.assertTrue(runner.process([dict(RUN, updated_at=old_ts)], honor_idle=True))
+            self.assertEqual(runner.state()["phase"], "ready")
+            runner.pipeline.assert_called_once()
+            self.assertTrue(runner.pipeline.call_args.kwargs.get("preemptable"))
+
+    def test_retry_bypasses_idle_and_deferred_is_not_failed(self):
+        work_q = self.base / "sip-work"
+        work_q.mkdir(parents=True)
+        fresh_ts = datetime.fromtimestamp(time.time() - 5, timezone.utc).isoformat().replace("+00:00", "Z")
+        with patch.object(runner, "WORK_QUEUE", work_q):
+            self.api()
+            (self.base / "candidate.json").write_text(json.dumps(dict(dispatch=DATA, tests={}, notes_ready=True, draft_id=236)))
+            self.assertTrue(runner.process([dict(RUN, updated_at=fresh_ts)], retry=True, honor_idle=True))
+            self.assertEqual(runner.state()["phase"], "ready")
+
+            # DeferredForForeground 记录为 deferred 而非 failed，后续可自动恢复
+            runner.update(dict(source=SHA), "new")
+            runner.pipeline.reset_mock()
+            runner.pipeline.side_effect = runner.DeferredForForeground("前台构建请求优先")
+            old_ts = datetime.fromtimestamp(time.time() - 900, timezone.utc).isoformat().replace("+00:00", "Z")
+            self.api()
+            self.assertFalse(runner.process([dict(RUN, updated_at=old_ts)], honor_idle=True))
+            self.assertEqual(runner.state()["phase"], "deferred")
+
+    pipeline_original = staticmethod(runner.pipeline)
+
+    def test_pipeline_preempts_background_child_when_fg_wants_lock(self):
+        pkg = self.base / "package"
+        scripts = pkg / "scripts"
+        scripts.mkdir(parents=True)
+        work_q = self.base / "sip-work"
+        (work_q / "meta").mkdir(parents=True)
+        (work_q / "fg-want").mkdir(parents=True)
+        (work_q / "fg-want" / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "mode": "install-local.sh"}))
+        # 子进程把自身标记为持有后台 build.lock 并等待被抢占终止
+        (scripts / "ci_candidate.py").write_text(f"""import json, os, pathlib, time
+meta = pathlib.Path({str(work_q / 'meta' / 'build.lock.json')!r})
+meta.write_text(json.dumps({{"pid": os.getpid(), "pgid": os.getpgrp(), "background": True}}))
+time.sleep(30)
+""")
+        log_file = self.base / "logs" / "preempt.log"
+        job = {"source": SHA, "log": str(log_file)}
+        runner.update(job, "testing_and_packaging")
+        with patch.object(runner, "WORK_QUEUE", work_q), \
+                patch.object(runner, "PREEMPT_POLL", 0.2), \
+                patch.object(runner, "git", return_value=SHA):
+            started = time.monotonic()
+            with self.assertRaises(runner.DeferredForForeground):
+                self.pipeline_original("prepare", job, preemptable=True)
+            self.assertLess(time.monotonic() - started, 5.0)
+        holder = json.loads((work_q / "meta" / "build.lock.json").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(holder["pid"], 0)
 
     checkout_original = staticmethod(runner.checkout)
 

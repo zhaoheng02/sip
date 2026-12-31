@@ -2458,6 +2458,7 @@ mod tests {
             position_order: 0.0,
             external_id: String::new(),
             color_updated_at: 0,
+            range_updated_at: 0,
         }
     }
 

@@ -182,6 +182,8 @@ pub struct BookAppearance {
     pub columns: String,
     #[serde(default = "default_read_mode")]
     pub read_mode: String,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub book_read_modes: std::collections::HashMap<String, String>,
     #[serde(default = "default_true")]
     pub compact_epub_spacers: bool,
     #[serde(default)]
@@ -208,6 +210,16 @@ pub struct BookAppearance {
     pub watch_auto_scrape: bool,
     #[serde(default)]
     pub show_reading_timer: bool,
+    #[serde(default = "default_true")]
+    pub click_turn_page: bool,
+    #[serde(default = "default_true")]
+    pub wheel_turn_page: bool,
+    #[serde(default = "default_page_width")]
+    pub page_width: String,
+    #[serde(default)]
+    pub tts_spotlight: bool,
+    #[serde(default = "default_highlight_style")]
+    pub highlight_style: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -229,6 +241,16 @@ fn default_true() -> bool { true }
 fn default_translate_to() -> String { "zh-CN".to_string() }
 fn default_translate_engine() -> String { "google".to_string() }
 fn default_import_mode() -> String { "copy".to_string() }
+fn default_page_width() -> String { "standard".to_string() }
+fn default_highlight_style() -> String { "marker".to_string() }
+
+pub fn normalize_highlight_style(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "underline" => "underline".to_string(),
+        "wavy" => "wavy".to_string(),
+        _ => "marker".to_string(),
+    }
+}
 
 impl Default for BookAppearance {
     fn default() -> Self {
@@ -242,6 +264,7 @@ impl Default for BookAppearance {
             text_align: default_align(),
             columns: default_columns(),
             read_mode: default_read_mode(),
+            book_read_modes: std::collections::HashMap::new(),
             compact_epub_spacers: true,
             eink: false,
             show_images: true,
@@ -263,6 +286,11 @@ impl Default for BookAppearance {
             watch_folders: Vec::new(),
             watch_auto_scrape: true,
             show_reading_timer: false,
+            click_turn_page: true,
+            wheel_turn_page: true,
+            page_width: default_page_width(),
+            tts_spotlight: false,
+            highlight_style: default_highlight_style(),
         }
     }
 }
@@ -579,7 +607,9 @@ impl BookDb {
     }
 
     pub fn save_appearance(&self, appearance: &BookAppearance) -> Result<()> {
-        self.set_kv("appearance", &serde_json::to_string(appearance)?)
+        let mut normalized = appearance.clone();
+        normalized.highlight_style = normalize_highlight_style(&normalized.highlight_style);
+        self.set_kv("appearance", &serde_json::to_string(&normalized)?)
     }
 
     pub fn get_book_glossary(&self, book_id: &str) -> Vec<serde_json::Value> {
@@ -1573,5 +1603,74 @@ impl BookDb {
                 Ok(clean)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn book_appearance_legacy_json_defaults_page_turn_and_width() {
+        let app: BookAppearance = serde_json::from_str("{}").expect("deserialize empty appearance");
+        assert!(app.click_turn_page);
+        assert!(app.wheel_turn_page);
+        assert_eq!(app.page_width, "standard");
+
+        let custom: BookAppearance = serde_json::from_str(
+            r#"{"clickTurnPage":false,"wheelTurnPage":false,"pageWidth":"wide"}"#,
+        )
+        .expect("deserialize custom appearance");
+        assert!(!custom.click_turn_page);
+        assert!(!custom.wheel_turn_page);
+        assert_eq!(custom.page_width, "wide");
+    }
+
+    #[test]
+    fn book_appearance_defaults_paginated_and_persists_per_book_read_modes() {
+        let dir = std::env::temp_dir().join(format!("sip-book-db-test-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = BookDb::open(&dir.join("books.db"), &dir).unwrap();
+
+        let initial = db.get_appearance();
+        assert_eq!(initial.read_mode, "paginated");
+        assert!(initial.book_read_modes.is_empty());
+
+        let mut next = initial.clone();
+        next.book_read_modes.insert("book-a".into(), "scroll".into());
+        next.book_read_modes.insert("book-b".into(), "paginated".into());
+        db.save_appearance(&next).unwrap();
+
+        let reloaded = db.get_appearance();
+        assert_eq!(reloaded.read_mode, "paginated");
+        assert_eq!(reloaded.book_read_modes.get("book-a").map(String::as_str), Some("scroll"));
+        assert_eq!(reloaded.book_read_modes.get("book-b").map(String::as_str), Some("paginated"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appearance_round_trips_highlight_style_and_tts_spotlight() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = BookDb::open(&dir.path().join("books.db"), dir.path())?;
+        let initial = db.get_appearance();
+        assert_eq!(initial.highlight_style, "marker");
+        assert!(!initial.tts_spotlight);
+
+        for style in ["underline", "wavy", "marker"] {
+            let mut next = initial.clone();
+            next.highlight_style = style.to_string();
+            next.tts_spotlight = true;
+            db.save_appearance(&next)?;
+            let loaded = db.get_appearance();
+            assert_eq!(loaded.highlight_style, style);
+            assert!(loaded.tts_spotlight);
+        }
+
+        let mut invalid = initial;
+        invalid.highlight_style = "dotted".to_string();
+        db.save_appearance(&invalid)?;
+        assert_eq!(db.get_appearance().highlight_style, "marker");
+        Ok(())
     }
 }

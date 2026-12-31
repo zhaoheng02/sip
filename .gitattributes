@@ -1,5 +1,7 @@
 # 阅读脚本内含压缩字节，换行和空格属于数据。
 ext/sip-native/assets/book-engine/book-engine.js binary
+# 五音色包按原始字节核对 SHA-256。
+assets/m5/M5.zip binary
 # 保持 Windows 工作树与内嵌资源清单的字节一致。
 book-engine/src/book-engine.css text eol=lf
 ext/sip-native/assets/book-engine/book-engine.css text eol=lf

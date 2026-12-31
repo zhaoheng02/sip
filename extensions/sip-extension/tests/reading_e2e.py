@@ -1,6 +1,6 @@
 """
-[INPUT]: 已构建的 Chrome MV3 扩展和 Playwright 自带的 Chromium。
-[OUTPUT]: 显式打开悬浮球，核对划线的批注框、译文摘录、逐段翻译、连接重试和剪藏回执。
+[INPUT]: 已构建的 Chrome MV3、Chromium 和可选的配对后测试路由。
+[OUTPUT]: 验证译图升级、开关与右键消息。显式打开悬浮球，核对划线的批注框、译文摘录、轻按 Shift 不译段落而按住才译、连接重试和剪藏回执。
 [POS]: 使用临时浏览器配置和不转发请求的测试代理，完全隔离真实 Sip 与用户浏览器。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 
@@ -21,6 +21,8 @@ from threading import Event, Lock, Thread
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+
+from e2e_harness import install_fast_screenshot_patch, is_fast_mode
 
 
 TOKEN = "sip-reading-fixture-only"
@@ -45,6 +47,10 @@ SHIFT_HTML = f"""
 <article><p id="shift-paragraph">{SHIFT_TEXT}</p></article>
 <input id="typing" aria-label="Input with focus">
 <button id="other-focus">Another focused control</button>
+"""
+FRAME_HTML = """
+<p id="top-zh">这是顶层页面的中文说明段落，用来区分顶层框架和嵌入框架的状态应答。嵌入的外文内容在子框架里，整页翻译和双击查词都应该进入子框架。这一段中文足够长，可以让顶层语言判定稳定为中文。</p>
+<iframe id="inner" src="/article" style="width:680px;height:420px;border:1px solid #ddd"></iframe>
 """
 ARTICLE_HTML = f"""
 <article>
@@ -129,7 +135,8 @@ class Fixture:
 
 
 @contextmanager
-def fixture_server():
+# /frame 顶层中文页内嵌 /article，核对子框架注入。
+def fixture_server(extra_route=None):
     fixture = Fixture()
 
     class Handler(BaseHTTPRequestHandler):
@@ -171,11 +178,13 @@ def fixture_server():
                 self.response(200, {})
                 return
             if not path.startswith("/api/"):
-                if path in ("/article", "/dynamic-a", "/dynamic-b", "/references", "/long", "/shift"):
+                if path in ("/article", "/dynamic-a", "/dynamic-b", "/references", "/long", "/shift", "/frame"):
                     if path == "/long":
                         body = f'<article><p id="long-paragraph">{LONG_ORIG}</p></article>'
                     elif path == "/shift":
                         body = SHIFT_HTML
+                    elif path == "/frame":
+                        body = FRAME_HTML
                     else:
                         body = DYNAMIC_HTML if path.startswith("/dynamic") else ARTICLE_HTML
                     self.response(200, PAGE.format(body=body), "text/html; charset=utf-8")
@@ -193,11 +202,15 @@ def fixture_server():
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length)) if length else {}
             count = fixture.capture(self.command, path, body)
+            if extra_route and extra_route(self, path, count, body):
+                return
             if path == "/api/ext/handshake":
                 if fixture.bridge_disconnected.is_set():
                     self.response(503, {"ok": False, "error": "fixture unavailable"})
                     return
                 reply = {"ok": True, "app": "Sip fixture", "protocolVersion": 4}
+            elif path == "/api/ext/vision/translate":
+                reply = {"ok": True, "translatedText": "图片译文样例"}
             elif path == "/api/ext/lookup":
                 reply = {"ok": True, "mode": "translate", "translation": "第二处引文的语境译文。"}
             elif path == "/api/ext/vocab/index":
@@ -258,7 +271,7 @@ def set_settings(worker, origin, **options):
           sip_ext_settings_v1: {
             bridgeUrl: origin, token, enabled: true, offlineFallbackEnabled: false,
             vocabHighlightEnabled: false, webHighlightsEnabled: true,
-            showFloatingPill: true, imageTranslateHover: false, ...options,
+            showFloatingPill: true, selectionActionMode: "instant", ...options,
           },
         })""",
         [origin, TOKEN, options],
@@ -290,7 +303,7 @@ def drag_text(page, target, text, offset=0):
     x, y = start["left"] + 0.3, start["top"] + start["height"] / 2
     page.mouse.move(x, y)
     page.mouse.down()
-    page.mouse.move(end["right"] - 0.25, end["top"] + end["height"] / 2, steps=16)
+    page.mouse.move(end["right"] - 0.25, end["top"] + end["height"] / 2, steps=2 if is_fast_mode() else 16)
     page.mouse.up()
     actual = page.evaluate("getSelection().toString().trim()")
     assert actual == text, (text, actual)
@@ -307,6 +320,66 @@ def highlighted_second(page):
         }""",
         arg=QUOTE,
     )
+
+
+def test_image_hover(page, worker, fixture):
+    # 旧版自动写入的 true 不代表用户选择。
+    set_settings(worker, fixture.origin, imageTranslateHover=True)
+    options = page.context.new_page()
+    options.goto(f"chrome-extension://{urlsplit(worker.url).netloc}/options.html#translation")
+    toggle = options.get_by_role("checkbox", name="图片悬停译图")
+    expect(toggle).not_to_be_checked()
+    page.goto(fixture.origin + "/article")
+    pill = page.locator("#sip-ext-img-pill-host button")
+    card = page.locator("#sip-ext-img-result-host")
+    endpoint = "/api/ext/vision/translate"
+
+    def hover():
+        expect(page.get_by_role("button", name="Sip 快捷菜单")).to_be_visible()
+        page.evaluate("""async () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 400;
+          canvas.height = 240;
+          const img = new Image();
+          img.id = 'diagram';
+          img.src = canvas.toDataURL();
+          await img.decode();
+          document.body.prepend(img);
+        }""")
+        page.locator("#diagram").hover()
+
+    hover()
+    expect(pill).to_have_count(0)
+    assert not fixture.bodies(endpoint)
+    # 从真实后台发送右键菜单的消息，不依赖操作系统菜单定位。
+    worker.evaluate("""async url => {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+      await chrome.tabs.sendMessage(tab.id, {type:'TRANSLATE_IMAGE', imageUrl:url + '/diagram.png'});
+    }""", page.url)
+    expect(card).to_contain_text("图片译文样例")
+    assert fixture.bodies(endpoint)[0]["imageUrl"] == page.url + "/diagram.png"
+    page.keyboard.press("Escape")
+    toggle.check()
+    options.wait_for_function("""async () =>
+        (await chrome.storage.local.get('sip_ext_settings_v1')).sip_ext_settings_v1.showImageTranslateOnHover === true""")
+    page.mouse.move(2, 2)
+    page.locator("#diagram").hover()
+    expect(pill).to_be_visible()
+    page.reload()
+    hover()
+    expect(pill).to_be_visible()
+    assert len(fixture.bodies(endpoint)) == 1
+    pill.click()
+    expect(card).to_contain_text("图片译文样例")
+    assert len(fixture.bodies(endpoint)) == 2
+    page.keyboard.press("Escape")
+    page.locator("#diagram").hover()
+    expect(pill).to_be_visible()
+    toggle.uncheck()
+    expect(pill).to_have_count(0)
+    options.reload()
+    expect(toggle).not_to_be_checked()
+    options.close()
 
 
 def test_highlight(page, fixture, evidence):
@@ -400,9 +473,13 @@ def test_shift_translation(page, fixture, evidence):
     page.keyboard.press("Control+Shift+ArrowRight")
     page.keyboard.press("Shift+Control+ArrowRight")
     page.evaluate("getSelection().removeAllRanges()")
+    # 切换输入法式的轻按不翻译段落。
+    page.keyboard.press("Shift")
+    page.wait_for_timeout(450)
+    expect(paragraph.locator(".sip-ext-tr")).to_have_count(0)
     assert fixture.translations[SHIFT_TEXT] == 0
 
-    # 键盘按下后保持鼠标静止。译文必须在松开 Shift 前出现。
+    # 按住 Shift 并保持鼠标静止。译文必须在松开 Shift 前出现。
     page.keyboard.down("Shift")
     try:
         expect(paragraph.locator(".sip-ext-tr")).to_have_text("合成段落译文。")
@@ -421,13 +498,13 @@ def test_popup_reconnect(context, worker, manifest, fixture, evidence):
     try:
         extension_id = urlsplit(worker.url).netloc
         popup.goto(f"chrome-extension://{extension_id}/{manifest['action']['default_popup']}")
-        expect(popup.locator(".status-pill")).to_have_text("未连接")
-        expect(popup.get_by_text("请打开 Sip 桌面端并连接，再使用翻译、查词和剪藏。")).to_be_visible()
-        expect(popup.get_by_text("独立模式")).to_have_count(0)
+        expect(popup.locator(".conn-dot.off")).to_be_visible()
+        expect(popup.get_by_role("button", name="连接本机 Sip")).to_be_visible()
         popup.screenshot(path=evidence / "02e-popup-disconnected.png")
         fixture.bridge_disconnected.clear()
         popup.get_by_role("button", name="连接本机 Sip").click()
-        expect(popup.locator(".status-pill")).to_have_text("已连接本机")
+        expect(popup.locator(".conn-dot.ok")).to_be_visible()
+        expect(popup.get_by_role("button", name="连接本机 Sip")).to_have_count(0)
         assert fixture.bodies("/api/ext/auto-pair") == [{}]
     finally:
         fixture.bridge_disconnected.clear()
@@ -623,6 +700,7 @@ def test_clip(page, cdp, fixture, evidence):
 
 
 def run(extension, evidence):
+    install_fast_screenshot_patch()
     manifest = json.loads((extension / "manifest.json").read_text())
     assert manifest["manifest_version"] == 3 and manifest["background"]["service_worker"]
     evidence.mkdir(parents=True, exist_ok=True)
@@ -649,9 +727,9 @@ def run(extension, evidence):
             worker = context.service_workers[0] if context.service_workers else context.wait_for_event("serviceworker")
             assert worker.url.startswith("chrome-extension://")
             # 只向这次新建的扩展配置写入随机端口和合成令牌。跳过真实端口的自动发现。
-            set_settings(worker, fixture.origin)
             cdp = context.new_cdp_session(page)
             for stage, test in (
+                ("image hover opt-in, persistence and context menu message", lambda: test_image_hover(page, worker, fixture)),
                 ("second occurrence, input shortcut guard, and persisted highlight", lambda: test_highlight(page, fixture, evidence)),
                 ("highlight follows reflow and clears on scroll or SPA navigation", lambda: test_highlight_geometry(page, fixture, evidence)),
                 ("partial translation retry and original link", lambda: test_translation(page, evidence)),

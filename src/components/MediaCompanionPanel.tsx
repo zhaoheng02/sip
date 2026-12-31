@@ -1,10 +1,17 @@
 /**
  * [INPUT]: 输入框用当前会话标识隔离听写。导出沿用阅读或问答字体。MediaWorkspace 提供当前单集、可见标签和播放定位。appStore 提供流式任务与伴读偏好。
- * [OUTPUT]: 保存回执关联发起的单集与勾选消息。逐条保存保留失败项。按媒体类型切换字幕开关。MediaCompanionPanel 展示字幕、精读、问答、卡片或导读。移除顶部 Q1/Q2/Q3 导航条，问答采用独立 `<Scroll>` 与方案 A「提问顶置 + 屏外静默生成 + 悬浮回底胶囊」，支持微信式多选消息（提问/回答独立 checkbox、Shift 连选、右键菜单、`/笔记`、`Cmd+Shift+S`）合并/逐条/AI 提炼存为音视频笔记并自动抓取 `[mm:ss]` 时间锚点。保留草稿、选文、朗读与导出。
+ * [OUTPUT]: 把播放位置和播放控制传给转写页。核对其他设备最近问答，确认后接入本集。保存回执关联发起的单集与勾选消息。逐条保存保留失败项。按媒体类型切换字幕开关。MediaCompanionPanel 展示字幕、精读、问答、卡片或导读。移除顶部 Q1/Q2/Q3 导航条，问答采用独立 `<Scroll>` 与方案 A「提问顶置 + 屏外静默生成 + 悬浮回底胶囊」，问答选区浮条复用 `createAiAnswerSelectionState` 防止点击失焦误销毁，支持微信式多选消息（提问/回答独立 checkbox、Shift 连选、右键菜单、`/笔记`、`Cmd+Shift+S`）合并/逐条/AI 提炼存为音视频笔记并自动抓取 `[mm:ss]` 时间锚点。保留草稿、选文、朗读与导出。播客精读目录随单集或内容切换重置固定高亮，Esc 可收起。
  * [POS]: MediaReadingHeader 负责布局入口。MediaReadingScroll 恢复位置并显示精读和导读进度。伴读栏不持有播放器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { DeepReader, readSentences, resumeLine } from "./DeepReader";
+import { ArticleTocPanel } from "./ArticleTocPanel";
+import {
+  createTocJumpController,
+  extractDocumentToc,
+  resolveActiveTocIndex,
+} from "../utils/articleToc";
+import { sipTts } from "../utils/ttsController";
 import { Popup, popupAnchor } from "./Popup";
 import { colorScheme,Overlay,type Bounds } from "nsh";
 import {SelectionBar} from "./SelectionTools";
@@ -18,7 +25,7 @@ import { citeTimes,hasCue,playbackTime,showCiteStamps } from "../store/study";
 import { sipApi } from "../api/client";
 import { exportPdfWithActivity, isExportingPdf } from "../store/activity";
 import { pdfSavedMessage, pdfErrorMessage, buildChatPdfHtml, buildEpisodePdfHtml } from "../utils/exportPdfHtml";
-import { Input, TextView } from "nsh/base";
+import { Input, TextView, type TextViewRef } from "nsh/base";
 import {
   activeEpisodeDetail,
   activeChatModel,
@@ -74,6 +81,7 @@ import {
   Download,
   Feather,
   Ico,
+  ListTree,
   RefreshCw,
   Rows2,
   Send,
@@ -85,6 +93,7 @@ import { projectMarkdownWithSipUi } from "../utils/sipUi";
 import {
   AiAnswerActionBar,
   AiAnswerSelectionPill,
+  createAiAnswerSelectionState,
   AiChatFindBar,
   AiComposerQueueTray,
   AiFollowUpChips,
@@ -151,13 +160,16 @@ import { VideoGenSetupDialog } from "./VideoGenSetupDialog";
 import { FontChipStrip } from "./FontPicker";
 import { MediaCardDeckPanel } from "./MediaCardDeckPanel";
 import { MediaReadingHeader } from "./MediaReadingHeader";
-import { MediaReadingScroll, type ReadingPositions } from "./MediaReadingScroll";
+import {
+  MediaReadingScroll,
+  type MediaReadingScrollController,
+  type ReadingPositions,
+} from "./MediaReadingScroll";
 import { type CompanionTab } from "../store/mediaReading";
 import { MediaTranscriptBody } from "./MediaTranscriptBody";
 import { SipAiCraftStage } from "./SipAiCraftStage";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipSpinner } from "./SipArt";
-import type { MediaVoicePreset } from "../utils/ttsCatalog";
 import { SipButton } from "./SipButton";
 import { SipSegmentedControl } from "./SipChrome";
 import { SipSwitch } from "./SipMotion";
@@ -173,11 +185,13 @@ export interface MediaCompanionPanelProps {
   activeTab: () => CompanionTab;
   setActiveTab: (t: CompanionTab) => void;
   activeSegmentIndex: () => number;
+  currentTime?: () => number;
+  isPlaying?: () => boolean;
+  onTogglePlay?: () => void;
   autoFetchingSub: () => boolean;
   enginePickerOpen: () => boolean;
   setEnginePickerOpen: (v: boolean) => void;
   onSeek: (sec: number) => void;
-  onSelectAudioTrack?: (preset: MediaVoicePreset | null) => void;
   onCollapse: () => void;
   stopReading:()=>number;
   beforeReading:()=>void;
@@ -298,12 +312,27 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   const aiDrawingTurnIdx = signal<number | null>(null);
   const mediaNoteSelection = createChatNoteSelectionState(mediaNoteScope, buildMediaSelectableTurns);
   const mediaDraftStore = createChatDraftStore();
+  const resolvingLesson = signal(false);
+  async function resolveLesson(accept: boolean) {
+    const {episode, pendingLesson} = props.detail();
+    if (!pendingLesson || resolvingLesson() || liveChatPrep() || liveChatStream()) return;
+    resolvingLesson.set(true);
+    try {
+      const result = await sipApi.resolveListening(episode.id, pendingLesson.digest, accept);
+      activeEpisodeDetail.update(current =>
+        current?.episode.id === episode.id && current.pendingLesson?.digest === pendingLesson.digest ?
+          { ...current, pendingLesson: null, chat: result.chat } : current);
+      if (accept && props.detail().episode.id === episode.id) resetNextChat.set(false);
+    } catch (e) {
+      notify(String(e), "error");
+    } finally { resolvingLesson.set(false); }
+  }
   const mediaChatQueue = createChatQueueState();
   const mediaAttachedQuote = signal<string | null>(null);
   const mediaPastedBlocks = signal<PastedTextBlock[]>([]);
   const mediaComposerFocused = signal(false);
   const mediaDismissedContinueKey = signal<string | null>(null);
-  const mediaAnswerSelection = signal<{ text: string; pageBounds: Bounds } | null>(null);
+  const mediaAnswerSelection = createAiAnswerSelectionState();
   const mediaFindOpen = signal(false);
   const mediaFindQuery = signal("");
   const mediaFindIdx = signal(0);
@@ -529,8 +558,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       lastEscMediaMs = t;
       if (mediaFindOpen()) {
         mediaFindOpen.set(false);
-      } else if (mediaAnswerSelection()) {
-        mediaAnswerSelection.set(null);
+      } else if (mediaAnswerSelection.selection()) {
+        mediaAnswerSelection.dismiss();
       } else if (mediaNoteSelection.active() && !mediaNoteSelection.savingMode()) {
         mediaNoteSelection.exit();
       }
@@ -690,7 +719,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       mediaPastedBlocks.set([]);
       mediaDraftStore.clear(props.detail().episode.id);
     }
-    mediaAnswerSelection.set(null);
+    mediaAnswerSelection.dismiss();
     const vidIntent = detectVideoIntent(q);
     if (aiChatMode() === "video" || vidIntent.mode === "direct") {
       const promptText = vidIntent.mode === "direct" ? vidIntent.prompt : q;
@@ -700,8 +729,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     const intent = detectImageIntent(q);
     const explicitImageRequest =
       aiChatMode() === "draw" ||
-      Boolean(parseImageCommand(q)) ||
-      /(?:调用|使用|用)\s*(?:图片|生图|画图|图像|视觉).{0,8}(?:模型|工具|引擎)/i.test(q);
+      intent.mode === "direct" ||
+      Boolean(parseImageCommand(q));
     if (explicitImageRequest) {
       const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(q) || q);
       await runMediaImageGen(promptText, q, undefined, undefined, q, undefined, {
@@ -778,16 +807,6 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     }
   }
 
-  function handleMediaAnswerSelection(e: { text: string; pageBounds?: Bounds | null; dragging: boolean }) {
-    if (e.dragging) return;
-    const text = (e.text || "").trim();
-    if (text.length < 2 || !e.pageBounds) {
-      mediaAnswerSelection.set(null);
-      return;
-    }
-    mediaAnswerSelection.set({ text, pageBounds: e.pageBounds });
-  }
-
   function saveMediaSnippetAsNote(snippet: string) {
     const clean = snippet.trim();
     if (!clean) return;
@@ -843,7 +862,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     lastDraftEpId = epId;
     questionInput.set(epId ? mediaDraftStore.get(epId) : "");
     mediaAttachedQuote.set(null);
-    mediaAnswerSelection.set(null);
+    mediaAnswerSelection.dismiss();
     mediaPastedBlocks.set([]);
     mediaDismissedContinueKey.set(null);
     mediaFindOpen.set(false);
@@ -916,7 +935,51 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   });
 
   const positions: ReadingPositions = {};
+  let deepScrollCtrl: MediaReadingScrollController | null = null;
+  let deepTextRef: TextViewRef | null = null;
+  let deepBodyBounds: { top: number; height: number } | null = null;
+  const deepScrollRatio = signal(0);
+  const deepPinnedToc = signal<number | null>(null);
+  const deepTocJump = createTocJumpController({
+    getMetrics: () => {
+      const m = deepScrollCtrl?.getMetrics() ?? {
+        scrollY: 0,
+        viewportHeight: 0,
+        contentHeight: 0,
+        maxScroll: 0,
+      };
+      const bodyTop = deepBodyBounds?.top ?? 0;
+      const bodyHeight = deepBodyBounds?.height ?? Math.max(0, m.contentHeight - bodyTop);
+      return {
+        scrollY: m.scrollY,
+        viewportHeight: m.viewportHeight,
+        bodyTop,
+        bodyHeight,
+        maxScroll: m.maxScroll,
+      };
+    },
+    scrollTo: (y) => deepScrollCtrl?.scrollTo(y),
+    revealRange: (range) => deepTextRef?.revealRange(range),
+  });
+  let lastDeepTocEpisodeId = "";
+  let lastDeepTocLen = -1;
+  effect(() => {
+    const epId = props.detail().episode.id;
+    const len = (props.detail().deepArticle ?? "").length;
+    if (epId !== lastDeepTocEpisodeId || len !== lastDeepTocLen) {
+      if (epId !== lastDeepTocEpisodeId) {
+        deepPinnedToc.set(null);
+        deepScrollRatio.set(0);
+        deepBodyBounds = null;
+      }
+      lastDeepTocEpisodeId = epId;
+      lastDeepTocLen = len;
+      deepTocJump.resetDocument();
+    }
+  });
+  cleanup(() => deepTocJump.cancel());
   const reading=signal<{id:string;lines:string[]}|null>(null);
+  let dismissedDeepOwner: string | null = null;
 
   async function runExportPdf(kind: PdfKind, html: string) {
     if (exportingPdf(kind)) return;
@@ -1183,6 +1246,27 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     const n=props.stopReading();
     if(n!==soundTick || shownTab()!=="deep" || (reading() && reading()?.id!==props.detail().episode.id))reading.set(null);
     soundTick=n;
+  });
+
+  // Reset manual dismiss when switching episode or tab, and auto-reattach DeepReader when returning to an actively-read episode
+  effect(() => {
+    const tab = shownTab();
+    const epId = props.detail().episode.id;
+    const owner = `deep:${epId}`;
+    if (tab !== "deep") {
+      dismissedDeepOwner = null;
+      return;
+    }
+    if (dismissedDeepOwner && dismissedDeepOwner !== owner) {
+      dismissedDeepOwner = null;
+    }
+    if (!reading() && dismissedDeepOwner !== owner && sipTts.isOwner(owner) && sipTts.state() !== "idle") {
+      const rawDeep = props.detail().deepArticle;
+      if (rawDeep && !liveDeepStreamText()) {
+        const list = readSentences(cleanLeadingTitle(rawDeep));
+        if (list.length > 0) reading.set({ id: epId, lines: list });
+      }
+    }
   });
 
   // Optional auto-generation when user explicitly enables autoGenerateDeep / autoGenerateGuide in Settings
@@ -1748,21 +1832,50 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
         <MediaTranscriptBody
           detail={props.detail}
           activeSegmentIndex={props.activeSegmentIndex}
+          currentTime={props.currentTime}
+          isPlaying={props.isPlaying}
+          onTogglePlay={props.onTogglePlay}
           autoFetchingSub={props.autoFetchingSub}
           enginePickerOpen={props.enginePickerOpen}
           setEnginePickerOpen={props.setEnginePickerOpen}
           onSeek={props.onSeek}
-          onSelectAudioTrack={props.onSelectAudioTrack}
         />
       </If>
 
       {/* Tab 2: SubCast Deep Read (精读长文 — supports Qiaomu Deep, Community Shared & AI Generated) */}
       <If when={shownTab() === "deep"}>
-        <If when={reading()}>{session=><DeepReader id={session().id} lines={session().lines} close={()=>reading.set(null)}/>}</If>
+        <If when={reading()}>
+          {(session) => (
+            <DeepReader
+              id={session().id}
+              lines={session().lines}
+              meta={(() => {
+                const d = props.detail();
+                const z = translatedTitles()[d.episode.id];
+                const title = z && z !== d.episode.title ? z : d.episode.title;
+                return {
+                  title,
+                  subtitle: d.show?.title || d.episode.showTitle || "深度精读",
+                  cover: d.episode.cover || d.show?.cover || null,
+                };
+              })()}
+              close={() => {
+                dismissedDeepOwner = `deep:${session().id}`;
+                reading.set(null);
+              }}
+            />
+          )}
+        </If>
         <If when={!reading()}>
         <MediaReadingScroll id="deep" positions={positions} episode={props.detail().episode.id}
           paper={companionPrefs().readPaper === "paper"}
-          ready={Boolean(props.detail().deepArticle) && !liveDeepStreamText()}>
+          ready={Boolean(props.detail().deepArticle) && !liveDeepStreamText()}
+          onController={(c) => { deepScrollCtrl = c; }}
+          onUserScroll={() => { deepTocJump.cancel(); deepPinnedToc.set(null); }}
+          onScrollPosition={(y, max) => {
+            deepTocJump.onScroll(y);
+            deepScrollRatio.set(max > 0 ? Math.min(1, Math.max(0, y / max)) : 0);
+          }}>
         <If
             when={liveDeepStreamText() || props.detail().deepArticle}
             else={
@@ -1836,6 +1949,47 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             {(article) => {
               const ep = () => props.detail().episode;
               const isStreamingNow = () => Boolean(liveDeepStreamText());
+              const deepMarkdown = computed(() =>
+                citeTimes(cleanLeadingTitle(article()), props.detail(), showCiteStamps())
+              );
+              const deepDoc = computed(() => {
+                if (isStreamingNow()) return undefined;
+                try {
+                  return TextView.parse(deepMarkdown());
+                } catch {
+                  return undefined;
+                }
+              });
+              const deepTocHeadings = computed(() => extractDocumentToc(deepDoc()));
+              const deepTocOpen = signal(false);
+              const deepActiveToc = computed(() =>
+                resolveActiveTocIndex(deepTocHeadings(), deepScrollRatio(), deepPinnedToc())
+              );
+              let lastDeepTocEpisodeIdInner = "";
+              effect(() => {
+                const episodeId = props.detail().episode.id;
+                if (episodeId !== lastDeepTocEpisodeIdInner) {
+                  lastDeepTocEpisodeIdInner = episodeId;
+                  deepPinnedToc.set(null);
+                  deepTocOpen.set(false);
+                }
+              });
+              let lastDeepTocHeadings: ReturnType<typeof extractDocumentToc> | null = null;
+              effect(() => {
+                const headings = deepTocHeadings();
+                if (lastDeepTocHeadings !== null && headings !== lastDeepTocHeadings) {
+                  deepPinnedToc.set(null);
+                }
+                lastDeepTocHeadings = headings;
+              });
+              let lastDeepTocEsc = escapeDismissTick();
+              effect(() => {
+                const tick = escapeDismissTick();
+                if (tick !== lastDeepTocEsc) {
+                  lastDeepTocEsc = tick;
+                  if (deepTocOpen()) deepTocOpen.set(false);
+                }
+              });
               const lines=computed(()=>isStreamingNow()?[]:readSentences(cleanLeadingTitle(article())));
               const zhTitle = () => {
                 const z = translatedTitles()[ep().id];
@@ -1925,7 +2079,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                       <If when={lines().length>0}>
                         <SipButton testID="deep-read" size="xs" variant="secondary" icon={Volume2}
                           label={()=>resumeLine(ep().id,lines())?"继续朗读":"朗读"}
-                          onPress={()=>{props.beforeReading();reading.set({id:ep().id,lines:lines()});}}/>
+                          onPress={()=>{dismissedDeepOwner=null;props.beforeReading();reading.set({id:ep().id,lines:lines()});}}/>
+                      </If>
+                      <If when={deepTocHeadings().length >= 2}>
+                        <SipButton testID="deep-toc-toggle" size="xs" variant={() => (deepTocOpen() ? "primary" : "secondary")}
+                          icon={ListTree} label={t("toc.title")}
+                          onPress={() => deepTocOpen.update((v) => !v)} />
                       </If>
                       <Text class="flex-1 min-w-0 line-clamp-1 text-[11.5px] text-muted-foreground">
                         {[
@@ -1949,9 +2108,31 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                     </View>
                   </If>
 
+                  <If when={deepTocOpen() && deepTocHeadings().length >= 2}>
+                    <ArticleTocPanel
+                      testID="deep-toc-panel"
+                      headings={deepTocHeadings}
+                      activeIndex={deepActiveToc}
+                      maxHeight={() => 300}
+                      onSelect={(heading, index) => {
+                        deepPinnedToc.set(index);
+                        deepScrollRatio.set(heading.ratio);
+                        deepTocJump.jump(heading);
+                      }}
+                      onClose={() => deepTocOpen.set(false)}
+                    />
+                  </If>
+
+                  <View
+                    class="w-full"
+                    onLayout={(e) => {
+                      deepBodyBounds = { top: e.bounds.origin.y, height: e.bounds.size.height };
+                    }}
+                  >
                   <TextView
+                    ref={(r: TextViewRef) => { deepTextRef = r; }}
                     onSelectionChange={e=>selectText("AI 精读",article(),e)}
-                    markdown={citeTimes(cleanLeadingTitle(article()),props.detail(),showCiteStamps())} onLinkPress={jumpToCue}
+                    markdown={deepMarkdown()} onLinkPress={jumpToCue}
                     contextMenu={mediaLinkContextMenu}
                     onContextMenuSelect={handleMediaLinkContextMenu}
                     onImagePress={({ image }) =>
@@ -1966,6 +2147,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                     styles={editorialMarkdownStyles()}
                     class="text-[#23211E] dark:text-[#EAE6DD]"
                   />
+                  </View>
                 </View>
               );
             }}
@@ -2174,6 +2356,17 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             onScrollDragStart={mediaChatScroll.onScrollDragStart}
             onWheel={mediaChatScroll.onWheel}
           >
+            <If when={Boolean(props.detail().pendingLesson) && !liveChatPrep() && !liveChatStream()}>
+              <View class="rounded-lg bg-sidebar p-3 gap-2" testID="pending-podcast-lesson">
+                <Text class="text-xs text-muted-foreground">{t("podcastRelay.pending")}</Text>
+                <Text class="text-sm font-medium text-foreground">{props.detail().pendingLesson?.question ?? ""}</Text>
+                <Text class="text-sm text-foreground">{props.detail().pendingLesson?.answer ?? ""}</Text>
+                <View class="flex-row gap-2">
+                  <SipButton size="sm" variant="primary" label={t("podcastRelay.receive")} onPress={() => void resolveLesson(true)} />
+                  <SipButton size="sm" variant="secondary" label={t("podcastRelay.ignore")} onPress={() => void resolveLesson(false)} />
+                </View>
+              </View>
+            </If>
             <If
               when={
                 (!resetNextChat() && props.detail().chat.length > 0) ||
@@ -2295,7 +2488,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           onEditVideo={runMediaVideoGen}
                           onOpenImageRedraw={openMediaImageRedraw}
                           onImageToVideo={handleMediaImageToVideo}
-                          onSelectionChange={handleMediaAnswerSelection}
+                          onSelectionChange={mediaAnswerSelection.onSelectionChange}
                           onImagePress={({ image }) =>
                             openMarkdownImageLightbox(turn().content, image.src)
                           }
@@ -2306,6 +2499,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                     >
                       <AiUserMessageBubble
                         content={() => turn().content}
+                        onReuse={(text) => {
+                          questionInput.set(text);
+                          mediaComposerInputRef?.focus();
+                        }}
+                        onRetry={(text) => void submitMediaQuestion(text)}
+                        retryDisabled={() => Boolean(liveChatStream() || liveChatPrep())}
                         fontSize={() => companionPrefs().chatFontSize}
                         lineHeight={() =>
                           Math.round(
@@ -2559,13 +2758,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             onPress={() => mediaChatScroll.jumpToBottom(true)}
           />
           <AiAnswerSelectionPill
-            selection={() => mediaAnswerSelection()}
+            state={mediaAnswerSelection}
             onQuoteAsk={(text) => {
               mediaAttachedQuote.set(text);
               mediaComposerInputRef?.focus();
             }}
             onSaveNote={(text) => saveMediaSnippetAsNote(text)}
-            onDismiss={() => mediaAnswerSelection.set(null)}
           />
           </View>
 
