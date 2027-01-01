@@ -1,0 +1,552 @@
+{
+  "qid": "Q16397",
+  "id": "bruce-lee",
+  "slug": "bruce-lee",
+  "origin": "official",
+  "name": "李小龙",
+  "nameEn": "Bruce Lee",
+  "aliases": [
+    "Bruce Lee",
+    "李小龙",
+    "李振藩",
+    "Lee Jun-fan",
+    "布鲁斯·李"
+  ],
+  "tagline": "截拳道创立者 · 武术哲学家与电影人",
+  "domain": "builders-thinkers",
+  "status": "classic",
+  "avatarUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Bruce_Lee_1973_(cropped).jpg?width=640",
+  "bio": "本名李振藩，生于旧金山、成长于香港。青年时期师从叶问习练咏春，赴美后在华盛顿大学修读哲学，融合拳击、击剑步法、道家与禅宗观念创立截拳道。他以《青蜂侠》加藤一角进入美国电视视野，随后在香港与好莱坞主演《唐山大兄》《精武门》《猛龙过江》《龙争虎斗》，把现代动作编排与个体表达带入全球流行文化。",
+  "signatureQuote": "清空思绪，无形无象，像水一样。",
+  "themes": [
+    "截拳道与减法",
+    "跨文化表达",
+    "身体控制与训练",
+    "自我认识与局限"
+  ],
+  "timeline": [
+    {
+      "year": "1940",
+      "event": "11 月 27 日出生于美国旧金山华埠东华医院，取名李振藩，随后随父母返回香港。"
+    },
+    {
+      "year": "1954",
+      "event": "在香港拜叶问为师学习咏春，同时接触西洋拳击与街头实战。"
+    },
+    {
+      "year": "1959",
+      "event": "赴美定居西雅图，进入华盛顿大学修读哲学课程，并开设振藩国术馆授徒。"
+    },
+    {
+      "year": "1964",
+      "event": "在奥克兰迎战黄泽民，赛后加速反思传统套路与体能短板，截拳道构想成型。"
+    },
+    {
+      "year": "1966",
+      "event": "凭借 1965 年试镜获选出演 ABC 剧集《青蜂侠》加藤一角，共拍摄 26 集。"
+    },
+    {
+      "year": "1970",
+      "event": "负重训练导致骶神经重伤卧床数月，期间系统整理武术与哲学笔记。"
+    },
+    {
+      "year": "1971",
+      "event": "客串美剧《Longstreet》说出「像水一样」，返港主演《唐山大兄》打破香港票房纪录。"
+    },
+    {
+      "year": "1973",
+      "event": "完成港美合拍片《龙争虎斗》，7 月 20 日在香港逝世，年仅 32 岁，《死亡游戏》未及拍完。"
+    }
+  ],
+  "officialSources": [
+    {
+      "label": "Bruce Lee 官方网站",
+      "platform": "website",
+      "url": "https://brucelee.com/"
+    },
+    {
+      "label": "@brucelee",
+      "platform": "x",
+      "url": "https://x.com/brucelee"
+    },
+    {
+      "label": "中文维基百科",
+      "platform": "wikipedia",
+      "url": "https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99"
+    },
+    {
+      "label": "English Wikipedia",
+      "platform": "wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Bruce_Lee"
+    }
+  ],
+  "dossier": {
+    "metrics": [
+      {
+        "label": "生卒年份",
+        "value": "1940–1973"
+      },
+      {
+        "label": "成年主演长片",
+        "value": "5 部"
+      },
+      {
+        "label": "青蜂侠集数",
+        "value": "26 集"
+      },
+      {
+        "label": "龙争虎斗预算",
+        "value": "约 85 万美元"
+      }
+    ],
+    "summary": [
+      "李小龙的职业轨迹横跨香港童星、美国大学校园、洛杉矶电视片场与 1970 年代香港电影工业。他在短短十年间完成了两件罕见的事：把源自南拳与传统门派的格斗训练拆解为可检验的身体力学与交叉训练方法，同时在西方商业银幕上首次以非丑化、非仆从的华人主角形象站稳脚跟。",
+      "若剥去后来商业营销附加的传奇滤镜，李小龙的方法其实非常务实：保留在压力下奏效的动作，砍掉装饰性套路；借用西方击剑的步法、拳击的发力与系统体能训练弥补传统武术的盲区；把每一场打斗当成人物性格与节奏的延伸，而非杂技拼盘。",
+      "与此同时，他的生平也充满未完成的张力：长期高强度负荷与 1970 年的背部重伤留下隐患，好莱坞制片厂的族裔壁垒迫使他转战香港，而 32 岁骤逝让《死亡游戏》等构想停在半途，也让大众记忆在事实与神话之间不断摇摆。"
+    ],
+    "mentalModels": [
+      {
+        "title": "像水一样：环境适配",
+        "desc": "「倒入杯中便成杯形，倒入壶中便成壶形。」（1971 年《Longstreet》）——先清空预设招式与固执身份，按当下真实约束调整形态与力度。"
+      },
+      {
+        "title": "吸收有用，剔除无用",
+        "desc": "「Absorb what is useful, discard what is not, add what is uniquely your own.」（《截拳道之道》笔记）——跨学科借用工具后，必须用真实反馈做减法。"
+      },
+      {
+        "title": "从形式走向无形式",
+        "desc": "截拳道并非新增一个封闭门派，而是反对把前人的解法当成终点。他用「以无法为有法，以无限为有限」概括熟练掌握基础后再挣脱模板的阶段。"
+      },
+      {
+        "title": "自我认识先于技巧",
+        "desc": "「To know oneself is to study oneself in action with another person.」（1971 年皮埃尔·伯顿专访）——闭门空练只会放大盲区，真正的校准发生在与他人的交锋和协作之中。"
+      }
+    ],
+    "mermaidTitle": "李小龙方法演进：从传统门派到跨文化影像",
+    "mermaidCode": "flowchart LR\n  A[\"香港咏春与拳击 (1954-1959)\"] --> B[\"西雅图授徒与哲学研习 (1959-1964)\"]\n  B --> C[\"奥克兰切磋后做减法 (1964-1967)\"]\n  C --> D[\"截拳道与交叉训练体系 (1967-1970)\"]\n  D --> E[\"好莱坞受挫后转战香港 (1966-1971)\"]\n  E --> F[\"现代动作片与全球影响 (1971-1973)\"]",
+    "sourceUrl": "https://en.wikipedia.org/wiki/Bruce_Lee",
+    "aiGenerated": false,
+    "updatedAt": 1767205800,
+    "featureLead": "在被包装为文化图腾之前，李小龙首先是一名不断推翻自己旧习惯的训练者，也是一个在好莱坞与香港两套工业夹缝里争取叙事主导权的电影人。",
+    "featureReadTime": "10 分钟阅读",
+    "featureChapters": [
+      {
+        "heading": "一、香港街巷、童星片场与咏春入门",
+        "lead": "他并非从小在武馆静坐参禅的隐士，而是生长在粤剧家庭与九龙街头的躁动少年。",
+        "paragraphs": [
+          "1940 年 11 月，李小龙在父亲李海泉赴美巡演期间生于旧金山，数月后随家返回香港。作为童星，他在 18 岁前已参与二十余部港片拍摄，熟悉摄影机调度与表演节奏，却在学业和街头冲突中频频惹事。",
+          "约 1954 年起，他在香港师从叶问学习咏春，同时练过太极、恰恰舞并参加校际西洋拳击赛夺冠。舞蹈带来的重心转移、拳击的距离判断与咏春的中线意识，早早共同塑造了他的身体直觉。1959 年，父母决定送他回美国读书，以切断他在香港越发失控的冲突。"
+        ],
+        "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/7/72/Bruce_Lee_1940s.jpg",
+        "imageCaption": "李小龙幼年时期影像（Public Domain / Wikimedia Commons）"
+      },
+      {
+        "heading": "二、西雅图与奥克兰：从门派教师到做减法",
+        "lead": "一次并不体面的三分钟切磋，比十年的门派背诵更能暴露体系漏洞。",
+        "paragraphs": [
+          "在华盛顿大学旁听与修读哲学期间，李小龙靠在餐馆打工与教拳维生，并开始打破「不传外人」的传统规矩，招收不同族裔的学生。这段经历让他必须用清晰、可拆解的英语把原本含混的「内劲」「桩功」讲给成年初学者听。",
+          "1964 年，他在奥克兰与传统武师黄泽民闭门交手。虽然他赢下了切磋，却对耗时约三分钟、气喘吁吁且动作变形的过程极度不满。他由此系统引入跑步、跳绳、等长收缩与负重训练，吸收拳击刺拳和击剑前滑步，把截拳道推向「去除花架、直取效率」的方向。"
+        ],
+        "pullQuote": "我不是在发明一种新的风格，我是在削去多余的装饰。"
+      },
+      {
+        "heading": "三、好莱坞试镜与《青蜂侠》的夹缝",
+        "lead": "在 1960 年代的美国电视网里，一个讲流利英语、会写哲学笔记的华人青年，依然很难拿到主角合约。",
+        "paragraphs": [
+          "1965 年，24 岁的李小龙在好莱坞为《Charlie Chan》相关项目试镜。西装革履的他用沉稳的英语演示中线防御和寸拳原理，打动了制片人威廉·多齐尔，最终获得 ABC 剧集《青蜂侠》（1966–1967）中司机兼助手加藤（Kato）一角，共出演 26 集。",
+          "剧集虽然一季停播，却让美国观众第一次在黄金时段看到不拖泥带水的真实腿法与拳速。此后几年，他一面给好莱坞明星做私教、参与动作设计，一面四处兜售自己构思的电视剧《The Warrior》，却屡次遭遇「美国观众不会接受亚裔男主角」的冷遇。这种制度性天花板，最终迫使他将目光投回香港。"
+        ],
+        "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/cf/Bruce-Lee-as-Kato-1967-restored.jpg",
+        "imageCaption": "1967 年《青蜂侠》加藤定妆照（Public Domain / ABC Television, Wikimedia Commons）"
+      },
+      {
+        "heading": "四、返港三年与全球合拍片破局",
+        "lead": "1971 年到 1973 年，他用不到三十个月把香港动作片推进了国际主流院线。",
+        "paragraphs": [
+          "与嘉禾电影公司签约后，李小龙先后主演《唐山大兄》（1971）、《精武门》（1972），并在《猛龙过江》（1972）中兼任编剧、导演与主演，赴罗马斗兽场实景拍摄与查克·诺里斯的对决。他在镜头调度上坚持长镜头与真实打击节奏，减少了早期武侠片常见的弹簧床与剪辑碎切。",
+          "1973 年，华纳兄弟与嘉禾联合投资约 85 万美元拍摄《龙争虎斗》。这是李小龙首次同时掌握核心创意话语权并面向全球发行的商业长片。影片在其逝世六天后于香港公映，随后席卷欧美市场，估算全球累计票房达数亿美元，证明东亚动作主角能够撑起跨文化大片。"
+        ],
+        "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/c/ca/Bruce_Lee_1973.jpg",
+        "imageCaption": "1973 年《龙争虎斗》宣传时期影像（Public Domain / National General Pictures, Wikimedia Commons）"
+      },
+      {
+        "heading": "五、核心张力与局限",
+        "lead": "离开银幕光环，他的身体、合同与公众神话都暴露出真实的脆弱与代价。",
+        "paragraphs": [
+          "首先是身体与训练方法的反噬。1970 年，李小龙在未充分热身的情况下做大重量「早安式体前屈」，导致第四骶神经受损，医生曾警告他可能无法再正常踢腿。卧床数月间他写下大量笔记（后来整理成《截拳道之道》），但康复后仍长期依靠高压训练、严苛减脂甚至电击刺激器维持体态，过度透支成为贯穿其晚年的隐忧。",
+          "其次是商业控制权与创作断层。尽管在《猛龙过江》尝试掌控全流程，他在《龙争虎斗》中仍需与好莱坞片方妥协删改部分哲学对白；《死亡游戏》只拍了核心打斗片段便戛然而止，1978 年上映的版本大量依赖替身与旧镜头拼贴，并非他原本的艺术构想。",
+          "最后是死因与神话化的拉扯。1973 年 7 月 20 日他突然昏迷离世，官方尸检结论指向急性脑水肿及对止痛药 Equagesic 的过敏反应；近半个世纪后的 2022 年，仍有肾脏医学论文提出低钠血症假说，至今缺乏唯一排他定论。后世商业机构、粉丝与媒体则把截拳道与他的生平不断神化——然而他生前最警惕的，恰恰是把活生生的探索者供上固定不变的神坛。"
+        ],
+        "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a0/Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_06.jpg/1280px-Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_06.jpg",
+        "imageCaption": "香港星光大道李小龙铜像（CC BY-SA 4.0 / Ank Kumar, Wikimedia Commons）"
+      }
+    ]
+  },
+  "books": [
+    {
+      "title": "Tao of Jeet Kune Do",
+      "titleZh": "截拳道之道",
+      "author": "Bruce Lee",
+      "year": 1975,
+      "relation": "authored",
+      "blurb": "基于李小龙 1970 年养伤期间手稿与日常卡片整理而成的代表作，集中记录了他的步法、距感、心理与哲学笔记。",
+      "coverUrl": "https://covers.openlibrary.org/b/id/4985112-L.jpg",
+      "rating": null,
+      "searchQuery": "Tao of Jeet Kune Do Bruce Lee",
+      "source": "Open Library",
+      "detailUrl": "https://openlibrary.org/works/OL1822938W"
+    },
+    {
+      "title": "Bruce Lee: A Life",
+      "titleZh": "李小龙传（马修·波利版）",
+      "author": "Matthew Polly",
+      "year": 2018,
+      "relation": "about",
+      "blurb": "耗时十年、访谈逾百位亲历者完成的详实传记，逐一核查咏春年限、奥克兰比武、好莱坞挫折与晚年健康细节。",
+      "coverUrl": "https://covers.openlibrary.org/b/id/13574316-L.jpg",
+      "rating": null,
+      "searchQuery": "Bruce Lee A Life Matthew Polly",
+      "source": "Open Library",
+      "detailUrl": "https://openlibrary.org/works/OL19747702W"
+    },
+    {
+      "title": "Striking Thoughts",
+      "titleZh": "李小龙智慧语录",
+      "author": "Bruce Lee",
+      "year": 2000,
+      "relation": "authored",
+      "blurb": "从李小龙个人笔记本与藏书批注中编选的格言集，涵盖专注、恐惧、自我表达与日常纪律。",
+      "coverUrl": "https://covers.openlibrary.org/b/id/578884-L.jpg",
+      "rating": null,
+      "searchQuery": "Striking Thoughts Bruce Lee",
+      "source": "Open Library",
+      "detailUrl": "https://openlibrary.org/works/OL1822936W"
+    },
+    {
+      "title": "Be Water, My Friend",
+      "titleZh": "像水一样：我父亲李小龙的哲学课",
+      "author": "Shannon Lee",
+      "year": 2020,
+      "relation": "about",
+      "blurb": "女儿李香凝结合家族档案与个人成长，拆解父亲关于情绪流动、挫折应对与持续演进的处世方法。",
+      "coverUrl": "https://covers.openlibrary.org/b/id/10508841-L.jpg",
+      "rating": null,
+      "searchQuery": "Be Water My Friend Shannon Lee",
+      "source": "Open Library",
+      "detailUrl": "https://openlibrary.org/works/OL21686956W"
+    },
+    {
+      "title": "Bruce Lee: Artist of Life",
+      "titleZh": "李小龙：生活的艺术家",
+      "author": "John R. Little",
+      "year": 2001,
+      "relation": "about",
+      "blurb": "收录李小龙早期散文、诗歌、书信与未公开笔记，呈现银幕形象之外更完整的读写者面貌。",
+      "coverUrl": "https://covers.openlibrary.org/b/id/1531229-L.jpg",
+      "rating": null,
+      "searchQuery": "Bruce Lee Artist of Life John Little",
+      "source": "Open Library",
+      "detailUrl": "https://openlibrary.org/works/OL3262084W"
+    }
+  ],
+  "items": [
+    {
+      "id": "bruce-pierre-berton-1971",
+      "tab": "firsthand",
+      "mediaType": "video",
+      "platform": "youtube",
+      "title": "Bruce Lee: The Lost Interview | Pierre Berton Show 1971",
+      "titleZh": "1971 年皮埃尔·伯顿专访（遗失的完整访谈）",
+      "url": "https://www.youtube.com/watch?v=ER5Z_MyUkJQ",
+      "altSources": [
+        {
+          "label": "YouTube 备用源",
+          "platform": "youtube",
+          "url": "https://www.youtube.com/watch?v=uk1lzkH-e4U"
+        }
+      ],
+      "authorOrHost": "Pierre Berton",
+      "publishedYear": 1971,
+      "duration": "24m",
+      "featured": true,
+      "whyWatch": "现存最完整、最松弛的一手长访谈，直谈好莱坞族裔壁垒、自我表达与「像水一样」。",
+      "takeaways": [
+        "区分「中国式演员」与「被符号化的配角」是他回港拍片的核心动因",
+        "他自认是「一个表达自己的人类」，而非只靠拳脚吃饭的武打演员",
+        "在镜头前能看出极强的反应速度与自嘲幽默感"
+      ],
+      "themes": [
+        "跨文化表达",
+        "自我认识与局限"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/ER5Z_MyUkJQ/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-longstreet-be-water",
+      "tab": "firsthand",
+      "mediaType": "video",
+      "platform": "youtube",
+      "title": "Bruce Lee - Be Water [Longstreet]",
+      "titleZh": "《Longstreet》原片片段：Be Water, My Friend",
+      "url": "https://www.youtube.com/watch?v=bsavc5l9QR4",
+      "altSources": [],
+      "authorOrHost": "Paramount Television",
+      "publishedYear": 1971,
+      "duration": "2m",
+      "featured": true,
+      "whyWatch": "「像水一样」广为流传的原始影视出处，直接看清语气、停顿与戏剧语境。",
+      "takeaways": [
+        "原话是给失明主角讲解适应力，而非空洞励志口号",
+        "水既能顺势流动，也能积蓄力量冲击，强调收放兼备"
+      ],
+      "themes": [
+        "截拳道与减法"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/bsavc5l9QR4/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-screen-test-1965",
+      "tab": "firsthand",
+      "mediaType": "video",
+      "platform": "youtube",
+      "title": "Bruce Lee's Hollywood Screen Test (1965)",
+      "titleZh": "1965 年好莱坞试镜影像（英文演示与寸拳）",
+      "url": "https://www.youtube.com/watch?v=nNb48zRyOvM",
+      "altSources": [],
+      "authorOrHost": "20th Century Fox (archival)",
+      "publishedYear": 1965,
+      "duration": "1m",
+      "featured": true,
+      "whyWatch": "24 岁时的原始试镜录像，可见他在西装约束下仍保持惊人爆发力与清晰英文讲解。",
+      "takeaways": [
+        "这段试镜直接促成制片人威廉·多齐尔签下他出演《青蜂侠》",
+        "把中国武术原理翻译成西方观众听得懂的动作语言，是他早年的关键优势"
+      ],
+      "themes": [
+        "跨文化表达",
+        "身体控制与训练"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/nNb48zRyOvM/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-shannon-ted",
+      "tab": "observer",
+      "mediaType": "video",
+      "platform": "youtube",
+      "title": "What Bruce Lee can teach us about living fully | Shannon Lee",
+      "titleZh": "TED：李香凝谈父亲李小龙如何活出完整自我",
+      "url": "https://www.youtube.com/watch?v=TSDOXxlT0U0",
+      "altSources": [],
+      "authorOrHost": "TED · Shannon Lee",
+      "publishedYear": 2021,
+      "duration": "14m",
+      "featured": true,
+      "whyWatch": "女儿从家族书信与日常训练出发，剥离功夫片外壳谈他的自我觉察与行动观。",
+      "takeaways": [
+        "把「在行动中认识自己」拆解为普通人也能执行的心理习惯",
+        "面对挫折时先观察情绪阻力，而不是硬撑或逃避"
+      ],
+      "themes": [
+        "自我认识与局限"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/TSDOXxlT0U0/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-polly-cuny-2019",
+      "tab": "observer",
+      "mediaType": "video",
+      "platform": "youtube",
+      "title": "Bruce Lee: A Life – Matthew Polly | CUNY Lecture (2019)",
+      "titleZh": "传记作家马修·波利 CUNY 讲座：拆解史实与神话",
+      "url": "https://www.youtube.com/watch?v=rag2T98qcjo",
+      "altSources": [],
+      "authorOrHost": "Bruce Lee Official Channel · Matthew Polly",
+      "publishedYear": 2019,
+      "duration": "1h 05m",
+      "featured": true,
+      "whyWatch": "由李小龙官方频道收录的学术讲座，对照十年史料逐一厘清常见传言。",
+      "takeaways": [
+        "区分有交叉信源支持的史实与后来口耳相传的夸张故事",
+        "还原李小龙在美期间的经济压力、家庭关系与电影工业博弈"
+      ],
+      "themes": [
+        "自我认识与局限",
+        "跨文化表达"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/rag2T98qcjo/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-polly-kfg-podcast",
+      "tab": "observer",
+      "mediaType": "podcast",
+      "platform": "youtube",
+      "title": "Bruce Lee: A Life Author Matt Polly | The Kung Fu Genius Podcast #3",
+      "titleZh": "The Kung Fu Genius #3：专访马修·波利谈咏春与死因",
+      "url": "https://www.youtube.com/watch?v=5cJPL431_SA",
+      "altSources": [],
+      "authorOrHost": "The Kung Fu Genius",
+      "publishedYear": 2021,
+      "duration": "1h 18m",
+      "featured": false,
+      "whyWatch": "围绕咏春实际训练时长、奥克兰比武争议与晚年健康做细致考证的对谈。",
+      "takeaways": [
+        "理性讨论「他到底练了几年咏春」而不陷入粉丝站队",
+        "说明急性脑水肿与各种阴谋论之间的证据落差"
+      ],
+      "themes": [
+        "截拳道与减法",
+        "自我认识与局限"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/5cJPL431_SA/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-bao-nguyen-artist-decoded",
+      "tab": "observer",
+      "mediaType": "podcast",
+      "platform": "youtube",
+      "title": "Bao Nguyen - “Be Water (A Bruce Lee Story)” AD 162",
+      "titleZh": "Artist Decoded #162：纪录片《Be Water》导演鲍阮访谈",
+      "url": "https://www.youtube.com/watch?v=5NobZYbptHc",
+      "altSources": [],
+      "authorOrHost": "Artist Decoded",
+      "publishedYear": 2020,
+      "duration": "1h 02m",
+      "featured": false,
+      "whyWatch": "深入聊 ESPN 纪录片如何用档案影像重建 1960–1970 年代亚裔美国人的社会背景。",
+      "takeaways": [
+        "好的传记纪录片靠时代张力而不是堆砌高光集锦",
+        "档案剪辑保留了他受挫与焦虑的一面，反而更可信"
+      ],
+      "themes": [
+        "跨文化表达"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/5NobZYbptHc/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-espn-preshow",
+      "tab": "observer",
+      "mediaType": "video",
+      "platform": "youtube",
+      "title": "'Be Water' Pre-show with Bao Nguyen, W. Kamau Bell, & Steve Aoki | 30 for 30",
+      "titleZh": "ESPN 30 for 30《Be Water》首映前圆桌",
+      "url": "https://www.youtube.com/watch?v=keBa-_o5jlE",
+      "altSources": [],
+      "authorOrHost": "ESPN",
+      "publishedYear": 2020,
+      "duration": "30m",
+      "featured": false,
+      "whyWatch": "多领域创作者回看李小龙如何松动西方流行文化里的刻板框架。",
+      "takeaways": [
+        "文化符号的破圈往往先从个人气质而非口号开始",
+        "跨文化传播需要兼顾本地语境与自身标准"
+      ],
+      "themes": [
+        "跨文化表达"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/keBa-_o5jlE/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-espn-aftershow",
+      "tab": "observer",
+      "mediaType": "video",
+      "platform": "youtube",
+      "title": "‘Be Water’ director on Bruce Lee’s message for the world today | Jalen & Jacoby Aftershow",
+      "titleZh": "ESPN 映后谈：鲍阮解读李小龙的当下意义",
+      "url": "https://www.youtube.com/watch?v=_Dbir4BF_1c",
+      "altSources": [],
+      "authorOrHost": "ESPN",
+      "publishedYear": 2020,
+      "duration": "12m",
+      "featured": false,
+      "whyWatch": "短小紧凑的映后访谈，聚焦种族平等与自我定义。",
+      "takeaways": [
+        "「拒绝被单一标签定义」贯穿李小龙的一生",
+        "将东西方训练方法并置本身就是一种开放心态"
+      ],
+      "themes": [
+        "跨文化表达"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/_Dbir4BF_1c/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-shannon-dregs-one",
+      "tab": "observer",
+      "mediaType": "podcast",
+      "platform": "youtube",
+      "title": "Shannon Lee on Bruce Lee's Life Story, Philosophy & Legacy",
+      "titleZh": "Dregs One 播客：李香凝回顾父亲生平与遗产",
+      "url": "https://www.youtube.com/watch?v=PJ1JkKdBHgw",
+      "altSources": [],
+      "authorOrHost": "Dregs One",
+      "publishedYear": 2020,
+      "duration": "54m",
+      "featured": false,
+      "whyWatch": "结合家庭日常、西雅图早期经历与截拳道传播史的口述。",
+      "takeaways": [
+        "家庭档案记录了他大量反复修改的手写稿与读书摘录",
+        "保持好奇与学习密度比早年天赋更能解释他的跃升"
+      ],
+      "themes": [
+        "身体控制与训练",
+        "自我认识与局限"
+      ],
+      "curationSource": "editorial",
+      "thumbnailUrl": "https://i.ytimg.com/vi/PJ1JkKdBHgw/hqdefault.jpg"
+    },
+    {
+      "id": "bruce-wiki-jkd",
+      "tab": "observer",
+      "mediaType": "article",
+      "platform": "wikipedia",
+      "title": "Jeet Kune Do — Wikipedia",
+      "titleZh": "维基百科条目：截拳道（Jeet Kune Do）",
+      "url": "https://en.wikipedia.org/wiki/Jeet_Kune_Do",
+      "altSources": [],
+      "authorOrHost": "Wikipedia",
+      "publishedYear": 2025,
+      "duration": "15m",
+      "featured": false,
+      "whyWatch": "系统梳理截拳道的技术原则、师承分支与「原创截拳道 / 概念派」争论。",
+      "takeaways": [
+        "核心在于直截了当、经济发力与无预设节奏",
+        "后世对是否应该体系化教学本身存在长期分歧"
+      ],
+      "themes": [
+        "截拳道与减法"
+      ],
+      "curationSource": "editorial"
+    },
+    {
+      "id": "bruce-wiki-enter-the-dragon",
+      "tab": "observer",
+      "mediaType": "article",
+      "platform": "wikipedia",
+      "title": "Enter the Dragon — Wikipedia",
+      "titleZh": "维基百科条目：《龙争虎斗》（1973）",
+      "url": "https://en.wikipedia.org/wiki/Enter_the_Dragon",
+      "altSources": [],
+      "authorOrHost": "Wikipedia",
+      "publishedYear": 2025,
+      "duration": "12m",
+      "featured": false,
+      "whyWatch": "核对 1973 年港美合拍片制作预算、拍摄冲突与全球票房数据。",
+      "takeaways": [
+        "约 85 万美元制作成本撬动全球数亿美元累计票房",
+        "片场中港团队的语言、薪酬与动作理念差异也是幕后主线"
+      ],
+      "themes": [
+        "跨文化表达"
+      ],
+      "curationSource": "editorial"
+    }
+  ]
+}

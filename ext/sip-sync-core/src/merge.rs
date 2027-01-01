@@ -117,24 +117,37 @@ pub fn merge_highlight(a: &SyncedHighlight, b: &SyncedHighlight) -> SyncedHighli
     let mut out = base.clone();
     if b.range_hlc > a.range_hlc {
         out.quote_orig = b.quote_orig.clone();
-        out.quote_zh = b.quote_zh.clone();
         out.anchor = b.anchor.clone();
         out.range_hlc = b.range_hlc.clone();
     } else if a.range_hlc > b.range_hlc {
         out.quote_orig = a.quote_orig.clone();
-        out.quote_zh = a.quote_zh.clone();
         out.anchor = a.anchor.clone();
         out.range_hlc = a.range_hlc.clone();
     } else {
         if out.quote_orig.is_empty() {
             out.quote_orig = other.quote_orig.clone();
         }
-        if out.quote_zh.is_empty() {
-            out.quote_zh = other.quote_zh.clone();
-        }
         if out.anchor.is_none() {
             out.anchor = other.anchor.clone();
         }
+    }
+    // `quote_zh` follows its own `quote_zh_hlc` so range resizes on a client that doesn't edit
+    // translations never wipe manual `quote_zh` edits.
+    if b.quote_zh_hlc > a.quote_zh_hlc {
+        out.quote_zh = b.quote_zh.clone();
+        out.quote_zh_hlc = b.quote_zh_hlc.clone();
+    } else if a.quote_zh_hlc > b.quote_zh_hlc {
+        out.quote_zh = a.quote_zh.clone();
+        out.quote_zh_hlc = a.quote_zh_hlc.clone();
+    } else if !a.quote_zh.is_empty() && b.quote_zh.is_empty() {
+        out.quote_zh = a.quote_zh.clone();
+    } else if a.quote_zh.is_empty() && !b.quote_zh.is_empty() {
+        out.quote_zh = b.quote_zh.clone();
+    } else {
+        out.quote_zh = pick_longer(&a.quote_zh, &b.quote_zh);
+    }
+    if out.source_url.is_empty() {
+        out.source_url = other.source_url.clone();
     }
     if out.cue_start_sec.is_none() {
         out.cue_start_sec = other.cue_start_sec;
@@ -225,12 +238,76 @@ pub fn merge_book_notes(a: &BookNotesDomain, b: &BookNotesDomain) -> BookNotesDo
             .or_insert_with(|| ch.clone());
     }
 
-    let mut pdf_annotations = a.pdf_annotations.clone();
-    for (k, v) in &b.pdf_annotations {
-        pdf_annotations
+    let mut glossary = a.glossary.clone();
+    for (k, v) in &b.glossary {
+        glossary
             .entry(k.clone())
             .and_modify(|ex| *ex = merge_lww(ex, v))
             .or_insert_with(|| v.clone());
+    }
+
+    let pdf_markup_has_content = |val: &Value| -> bool {
+        let Some(obj) = val.as_object() else {
+            return !val.is_null();
+        };
+        let strokes = obj.get("strokes").and_then(Value::as_array);
+        let boxes = obj.get("textBoxes").and_then(Value::as_array);
+        if strokes.is_some() || boxes.is_some() {
+            return strokes.is_some_and(|s| !s.is_empty()) || boxes.is_some_and(|b| !b.is_empty());
+        }
+        !obj.is_empty()
+    };
+
+    let (mut pdf_annotations, pdf_markup_hlc) = if b.pdf_markup_hlc > a.pdf_markup_hlc {
+        let mut merged_pdf = a.pdf_annotations.clone();
+        for (k, v) in &b.pdf_annotations {
+            if k == "markup" && !pdf_markup_has_content(&v.value) && b.pdf_markup_hlc.is_zero() {
+                continue;
+            }
+            merged_pdf.insert(k.clone(), v.clone());
+        }
+        (merged_pdf, b.pdf_markup_hlc.clone())
+    } else if a.pdf_markup_hlc > b.pdf_markup_hlc {
+        let mut merged_pdf = b.pdf_annotations.clone();
+        for (k, v) in &a.pdf_annotations {
+            merged_pdf.insert(k.clone(), v.clone());
+        }
+        (merged_pdf, a.pdf_markup_hlc.clone())
+    } else {
+        let mut merged_pdf = a.pdf_annotations.clone();
+        for (k, v) in &b.pdf_annotations {
+            merged_pdf
+                .entry(k.clone())
+                .and_modify(|ex| {
+                    if k == "markup" {
+                        let ex_has = pdf_markup_has_content(&ex.value);
+                        let in_has = pdf_markup_has_content(&v.value);
+                        if !ex_has && in_has {
+                            *ex = v.clone();
+                        } else if ex_has && !in_has {
+                            // Never let an empty legacy markup payload erase real strokes/textBoxes.
+                        } else {
+                            *ex = merge_lww(ex, v);
+                        }
+                    } else {
+                        *ex = merge_lww(ex, v);
+                    }
+                })
+                .or_insert_with(|| v.clone());
+        }
+        (merged_pdf, a.pdf_markup_hlc.clone())
+    };
+    // If the side with older `pdf_markup_hlc` had a non-empty markup and the newer side had an
+    // empty markup with zero `pdf_markup_hlc`, keep the non-empty one.
+    if let (Some(am), Some(bm)) = (a.pdf_annotations.get("markup"), b.pdf_annotations.get("markup"))
+    {
+        let a_has = pdf_markup_has_content(&am.value);
+        let b_has = pdf_markup_has_content(&bm.value);
+        if a_has && !b_has && b.pdf_markup_hlc.is_zero() {
+            pdf_annotations.insert("markup".to_string(), am.clone());
+        } else if b_has && !a_has && a.pdf_markup_hlc.is_zero() {
+            pdf_annotations.insert("markup".to_string(), bm.clone());
+        }
     }
 
     BookNotesDomain {
@@ -245,6 +322,8 @@ pub fn merge_book_notes(a: &BookNotesDomain, b: &BookNotesDomain) -> BookNotesDo
         highlights,
         chats,
         draft_text: merge_lww(&a.draft_text, &b.draft_text),
+        glossary,
+        pdf_markup_hlc,
         pdf_annotations,
     }
 }
@@ -769,6 +848,39 @@ pub fn merge_subscriptions(a: &SubscriptionsDomain, b: &SubscriptionsDomain) -> 
             .or_insert_with(|| v.clone());
     }
 
+    let mut opds_sources = a.opds_sources.clone();
+    for (k, incoming) in &b.opds_sources {
+        opds_sources
+            .entry(k.clone())
+            .and_modify(|ex| {
+                let mut merged = if incoming.updated_hlc > ex.updated_hlc
+                    || (incoming.updated_hlc == ex.updated_hlc && incoming.url < ex.url)
+                {
+                    incoming.clone()
+                } else {
+                    ex.clone()
+                };
+                if merged.name.is_empty() {
+                    merged.name = if !ex.name.is_empty() {
+                        ex.name.clone()
+                    } else {
+                        incoming.name.clone()
+                    };
+                }
+                if merged.url.is_empty() {
+                    merged.url = if !ex.url.is_empty() {
+                        ex.url.clone()
+                    } else {
+                        incoming.url.clone()
+                    };
+                }
+                merged.updated_hlc = max_hlc(&ex.updated_hlc, &incoming.updated_hlc);
+                merged.deleted_hlc = max_hlc(&ex.deleted_hlc, &incoming.deleted_hlc);
+                *ex = merged;
+            })
+            .or_insert_with(|| incoming.clone());
+    }
+
     SubscriptionsDomain {
         version: a.version.max(b.version),
         updated_hlc: max_hlc(&a.updated_hlc, &b.updated_hlc),
@@ -779,6 +891,7 @@ pub fn merge_subscriptions(a: &SubscriptionsDomain, b: &SubscriptionsDomain) -> 
         media_show_groups,
         media_show_names,
         subscription_order,
+        opds_sources,
     }
 }
 
@@ -828,6 +941,16 @@ pub fn merge_reading_state(a: &ReadingStateDomain, b: &ReadingStateDomain) -> Re
                 } else {
                     ex.duration_sec = ex.duration_sec.max(incoming.duration_sec);
                 }
+                if incoming.saved_hlc > ex.saved_hlc {
+                    ex.is_saved = incoming.is_saved;
+                    ex.saved_hlc = incoming.saved_hlc.clone();
+                }
+                for (sec, pin) in &incoming.audio_pins {
+                    ex.audio_pins
+                        .entry(*sec)
+                        .and_modify(|cur| *cur = merge_lww(cur, pin))
+                        .or_insert_with(|| pin.clone());
+                }
             })
             .or_insert_with(|| incoming.clone());
     }
@@ -861,6 +984,9 @@ pub fn merge_highlights(a: &HighlightsDomain, b: &HighlightsDomain) -> Highlight
 
 pub fn merge_vocab(a: &VocabDomain, b: &VocabDomain) -> VocabDomain {
     let mut words = a.words.clone();
+    let is_real_card = |c: &CanonicalFsrsCard| -> bool {
+        c.reps > 0 || c.stability > 0.0 || c.last_review > 0 || c.due > 0
+    };
     for (k, incoming) in &b.words {
         words
             .entry(k.clone())
@@ -887,6 +1013,40 @@ pub fn merge_vocab(a: &VocabDomain, b: &VocabDomain) -> VocabDomain {
                         incoming.context.clone()
                     };
                 }
+                if merged.source_key.is_empty() {
+                    merged.source_key = if !ex.source_key.is_empty() {
+                        ex.source_key.clone()
+                    } else {
+                        incoming.source_key.clone()
+                    };
+                }
+                if merged.source_title.is_empty() {
+                    merged.source_title = if !ex.source_title.is_empty() {
+                        ex.source_title.clone()
+                    } else {
+                        incoming.source_title.clone()
+                    };
+                }
+                merged.fsrs = match (&ex.fsrs, &incoming.fsrs) {
+                    (Some(ca), Some(cb)) => {
+                        let a_real = is_real_card(ca);
+                        let b_real = is_real_card(cb);
+                        if b_real && !a_real {
+                            Some(cb.clone())
+                        } else if a_real && !b_real {
+                            Some(ca.clone())
+                        } else if (cb.reps, cb.last_review, cb.due)
+                            > (ca.reps, ca.last_review, ca.due)
+                        {
+                            Some(cb.clone())
+                        } else {
+                            Some(ca.clone())
+                        }
+                    }
+                    (Some(ca), None) => Some(ca.clone()),
+                    (None, Some(cb)) => Some(cb.clone()),
+                    (None, None) => None,
+                };
                 merged.reps = ex.reps.max(incoming.reps);
                 merged.updated_hlc = max_hlc(&ex.updated_hlc, &incoming.updated_hlc);
                 merged.deleted_hlc = max_hlc(&ex.deleted_hlc, &incoming.deleted_hlc);
@@ -1061,15 +1221,19 @@ pub fn merge_memory(a: &MemoryDomain, b: &MemoryDomain) -> MemoryDomain {
 // ── 9. Settings & Non-Local AI Config ────────────────────────────────────────
 
 pub fn is_local_only_provider(id: &str, def: Option<&Value>) -> bool {
-    if id.starts_with("agent:") || id.starts_with("cli-") {
+    if id == "chatgpt" || id.starts_with("agent:") || id.starts_with("cli-") {
         return true;
     }
     let Some(obj) = def.and_then(Value::as_object) else {
         return false;
     };
-    if obj.get("protocol").and_then(Value::as_str) == Some("cli")
-        || obj.get("group").and_then(Value::as_str) == Some("local")
-    {
+    if matches!(
+        obj.get("protocol").and_then(Value::as_str),
+        Some("cli" | "chatgpt" | "chatgpt-siwc")
+    ) || matches!(
+        obj.get("group").and_then(Value::as_str),
+        Some("local" | "account")
+    ) {
         return true;
     }
     let url = obj
@@ -1115,12 +1279,21 @@ pub fn merge_settings(a: &SettingsDomain, b: &SettingsDomain) -> SettingsDomain 
             .or_insert_with(|| v.clone());
     }
 
+    let mut quick_prompts = a.quick_prompts.clone();
+    for (k, v) in &b.quick_prompts {
+        quick_prompts
+            .entry(k.clone())
+            .and_modify(|ex| *ex = merge_lww(ex, v))
+            .or_insert_with(|| v.clone());
+    }
+
     SettingsDomain {
         version: a.version.max(b.version),
         updated_hlc: max_hlc(&a.updated_hlc, &b.updated_hlc),
         app_settings,
         ai_config,
         api_keys,
+        quick_prompts,
     }
 }
 
@@ -1176,6 +1349,18 @@ pub fn merge_feed_items(a: &FeedItemsDomain, b: &FeedItemsDomain) -> FeedItemsDo
                 }
                 if merged.media_url.is_empty() {
                     merged.media_url = other.media_url.clone();
+                }
+                if merged.ep_key.is_empty() {
+                    merged.ep_key = other.ep_key.clone();
+                }
+                if merged.podcast_guid.is_empty() {
+                    merged.podcast_guid = other.podcast_guid.clone();
+                }
+                if merged.video_id.is_empty() {
+                    merged.video_id = other.video_id.clone();
+                }
+                if merged.origin.is_empty() {
+                    merged.origin = other.origin.clone();
                 }
                 if merged.platform.is_empty() {
                     merged.platform = other.platform.clone();
@@ -1297,5 +1482,161 @@ pub fn merge_feed_items(a: &FeedItemsDomain, b: &FeedItemsDomain) -> FeedItemsDo
         version: a.version.max(b.version),
         updated_hlc: max_hlc(&a.updated_hlc, &b.updated_hlc),
         items,
+    }
+}
+
+// ── 12. Pinned User Items ────────────────────────────────────────────────────
+
+pub fn merge_pinned_items(a: &PinnedItemsDomain, b: &PinnedItemsDomain) -> PinnedItemsDomain {
+    let mut items = a.items.clone();
+    for (k, incoming) in &b.items {
+        items
+            .entry(k.clone())
+            .and_modify(|ex| {
+                let mut tmp_a = FeedItemsDomain::default();
+                tmp_a.items.insert(k.clone(), ex.item.clone());
+                let mut tmp_b = FeedItemsDomain::default();
+                tmp_b.items.insert(k.clone(), incoming.item.clone());
+                let merged_item = merge_feed_items(&tmp_a, &tmp_b)
+                    .items
+                    .remove(k)
+                    .unwrap_or_else(|| ex.item.clone());
+                *ex = SyncedPinnedItem {
+                    key: k.clone(),
+                    item: merged_item,
+                    pinned_hlc: max_hlc(&ex.pinned_hlc, &incoming.pinned_hlc),
+                    deleted_hlc: max_hlc(&ex.deleted_hlc, &incoming.deleted_hlc),
+                };
+            })
+            .or_insert_with(|| incoming.clone());
+    }
+    PinnedItemsDomain {
+        version: a.version.max(b.version),
+        updated_hlc: max_hlc(&a.updated_hlc, &b.updated_hlc),
+        items,
+    }
+}
+
+// ── 13. Episode AI Artifacts ─────────────────────────────────────────────────
+
+pub fn merge_episode_artifacts_index(
+    a: &EpisodeArtifactsDomain,
+    b: &EpisodeArtifactsDomain,
+) -> EpisodeArtifactsDomain {
+    let mut entries = a.entries.clone();
+    for (k, incoming) in &b.entries {
+        entries
+            .entry(k.clone())
+            .and_modify(|ex| {
+                if incoming.updated_hlc > ex.updated_hlc
+                    || (incoming.updated_hlc == ex.updated_hlc
+                        && incoming.blob_hash < ex.blob_hash)
+                {
+                    *ex = incoming.clone();
+                }
+            })
+            .or_insert_with(|| incoming.clone());
+    }
+    EpisodeArtifactsDomain {
+        version: a.version.max(b.version),
+        updated_hlc: max_hlc(&a.updated_hlc, &b.updated_hlc),
+        entries,
+    }
+}
+
+fn merge_chats_map(
+    a: &BTreeMap<String, SyncedBookChat>,
+    b: &BTreeMap<String, SyncedBookChat>,
+) -> BTreeMap<String, SyncedBookChat> {
+    let mut out = a.clone();
+    for (id, ch) in b {
+        out.entry(id.clone())
+            .and_modify(|ex| {
+                let mut merged = if ch.updated_hlc > ex.updated_hlc
+                    || (ch.updated_hlc == ex.updated_hlc && ch.turns.len() > ex.turns.len())
+                {
+                    ch.clone()
+                } else {
+                    ex.clone()
+                };
+                merged.updated_hlc = max_hlc(&ex.updated_hlc, &ch.updated_hlc);
+                merged.deleted_hlc = max_hlc(&ex.deleted_hlc, &ch.deleted_hlc);
+                *ex = merged;
+            })
+            .or_insert_with(|| ch.clone());
+    }
+    out
+}
+
+pub fn merge_episode_artifact_blob(
+    a: &EpisodeArtifactBlob,
+    b: &EpisodeArtifactBlob,
+) -> EpisodeArtifactBlob {
+    EpisodeArtifactBlob {
+        version: a.version.max(b.version),
+        ep_key: if !a.ep_key.is_empty() {
+            a.ep_key.clone()
+        } else {
+            b.ep_key.clone()
+        },
+        summary: merge_lww(&a.summary, &b.summary),
+        deep_read: merge_lww(&a.deep_read, &b.deep_read),
+        chapters: merge_lww(&a.chapters, &b.chapters),
+        notes_zh: merge_lww(&a.notes_zh, &b.notes_zh),
+        chats: merge_chats_map(&a.chats, &b.chats),
+        updated_hlc: max_hlc(&a.updated_hlc, &b.updated_hlc),
+    }
+}
+
+// ── 14. Article Artifacts ────────────────────────────────────────────────────
+
+pub fn merge_article_artifacts_index(
+    a: &ArticleArtifactsDomain,
+    b: &ArticleArtifactsDomain,
+) -> ArticleArtifactsDomain {
+    let mut entries = a.entries.clone();
+    for (k, incoming) in &b.entries {
+        entries
+            .entry(k.clone())
+            .and_modify(|ex| {
+                if incoming.updated_hlc > ex.updated_hlc
+                    || (incoming.updated_hlc == ex.updated_hlc
+                        && incoming.blob_hash < ex.blob_hash)
+                {
+                    *ex = incoming.clone();
+                }
+            })
+            .or_insert_with(|| incoming.clone());
+    }
+    ArticleArtifactsDomain {
+        version: a.version.max(b.version),
+        updated_hlc: max_hlc(&a.updated_hlc, &b.updated_hlc),
+        entries,
+    }
+}
+
+pub fn merge_article_artifact_blob(
+    a: &ArticleArtifactBlob,
+    b: &ArticleArtifactBlob,
+) -> ArticleArtifactBlob {
+    ArticleArtifactBlob {
+        version: a.version.max(b.version),
+        key: if !a.key.is_empty() {
+            a.key.clone()
+        } else {
+            b.key.clone()
+        },
+        url: if !a.url.is_empty() {
+            a.url.clone()
+        } else {
+            b.url.clone()
+        },
+        translation_md: merge_lww(&a.translation_md, &b.translation_md),
+        bilingual_blocks: merge_lww(&a.bilingual_blocks, &b.bilingual_blocks),
+        doc_note: merge_lww(&a.doc_note, &b.doc_note),
+        labels: merge_lww(&a.labels, &b.labels),
+        triage_status: merge_lww(&a.triage_status, &b.triage_status),
+        chats: merge_chats_map(&a.chats, &b.chats),
+        updated_hlc: max_hlc(&a.updated_hlc, &b.updated_hlc),
     }
 }

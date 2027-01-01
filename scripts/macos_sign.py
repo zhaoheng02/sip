@@ -11,6 +11,7 @@ import plistlib
 import subprocess
 import tempfile
 
+import mili_tts
 import neutts
 import macos_cli
 import macos_safari
@@ -78,6 +79,7 @@ def verify_app(app):
         require(plistlib.loads(path.read_bytes()).get(USAGE) == expected, f"麦克风用途说明不符：{path}")
     require(entitlements(app).get(AUDIO_INPUT) is True, "Sip.app 缺少麦克风权限")
     require(AUDIO_INPUT not in entitlements(app / "Contents/MacOS/sip-cli"), "sip-cli 不应申请麦克风权限")
+    mili_tts.verify_staged(app / "Contents/Resources/mili-tts")
 
 
 def sign_app(app, identity):
@@ -108,6 +110,7 @@ def sign_app(app, identity):
     else:
         print("▶ 未检测到完整 Xcode（仅 Command Line Tools），跳过 Safari 扩展内嵌（主程序全功能不受影响）...")
 
+    mili_tts.stage(app / "Contents/Resources")
     subprocess.run(["xattr", "-cr", app], check=False)
     # 从内到外签名。仅发布证书启用 Hardened Runtime 和时间戳。
     command = ["codesign", "--force", "--sign", identity or "-"]

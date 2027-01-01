@@ -1,0 +1,612 @@
+{
+  "schemaVersion": "1.0",
+  "qid": "Q16397",
+  "generatedAt": "2027-01-01T01:28:26Z",
+  "person": {
+    "qid": "Q16397",
+    "name": "李小龙",
+    "nameEn": "Bruce Lee",
+    "aliases": [
+      "李小龙",
+      "Bruce Lee",
+      "布魯斯·李",
+      "布魯斯李"
+    ],
+    "description": "美籍华人，英属香港武术家 (1940–1973)",
+    "birthYear": 1940,
+    "deathYear": 1973,
+    "status": "classic",
+    "domain": "builders-thinkers",
+    "avatarUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Bruce_Lee_1973_(cropped).jpg?width=640",
+    "officialSources": [
+      {
+        "label": "Official Website",
+        "platform": "website",
+        "url": "https://brucelee.com/"
+      },
+      {
+        "label": "@brucelee",
+        "platform": "x",
+        "url": "https://x.com/brucelee"
+      },
+      {
+        "label": "中文维基百科",
+        "platform": "wikipedia",
+        "url": "https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99"
+      },
+      {
+        "label": "English Wikipedia",
+        "platform": "wikipedia",
+        "url": "https://en.wikipedia.org/wiki/Bruce_Lee"
+      }
+    ],
+    "sitelinks": {
+      "zhwiki": {
+        "title": "李小龙",
+        "url": "https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99"
+      },
+      "enwiki": {
+        "title": "Bruce Lee",
+        "url": "https://en.wikipedia.org/wiki/Bruce_Lee"
+      }
+    }
+  },
+  "engines": {
+    "wikidata": {
+      "status": "ok"
+    },
+    "wikipedia": {
+      "status": "ok",
+      "extracts": 2,
+      "images": 11
+    },
+    "openlibrary": {
+      "status": "ok",
+      "books": 0
+    },
+    "youtube": {
+      "status": "manual_or_extra_evidence",
+      "note": "Provide verified YouTube URLs via --extra-evidence to preserve deterministic IDs."
+    },
+    "extra-evidence": {
+      "status": "ok",
+      "count": 15
+    }
+  },
+  "evidenceCount": 34,
+  "evidence": [
+    {
+      "kind": "fact",
+      "engine": "wikidata",
+      "title": "Wikidata entity Q16397 (Bruce Lee)",
+      "url": "https://www.wikidata.org/wiki/Q16397",
+      "content": "{\"birthYear\":1940,\"deathYear\":1973,\"domain\":\"builders-thinkers\",\"name\":\"李小龙\",\"nameEn\":\"Bruce Lee\",\"occupationQids\":[\"Q2526255\",\"Q10798782\",\"Q10800557\",\"Q36180\",\"Q3282637\",\"Q4964182\",\"Q28389\",\"Q33999\",\"Q11124885\",\"Q465501\",\"Q2833480\",\"Q3455803\"],\"officialSources\":[{\"label\":\"Official Website\",\"platform\":\"website\",\"url\":\"https://brucelee.com/\"},{\"label\":\"@brucelee\",\"platform\":\"x\",\"url\":\"https://x.com/brucelee\"},{\"label\":\"中文维基百科\",\"platform\":\"wikipedia\",\"url\":\"https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99\"},{\"label\":\"English Wikipedia\",\"platform\":\"wikipedia\",\"url\":\"https://en.wikipedia.org/wiki/Bruce_Lee\"}],\"qid\":\"Q16397\",\"sitelinks\":{\"enwiki\":{\"title\":\"Bruce Lee\",\"url\":\"https://en.wikipedia.org/wiki/Bruce_Lee\"},\"zhwiki\":{\"title\":\"李小龙\",\"url\":\"https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99\"}},\"status\":\"classic\"}",
+      "data": {
+        "qid": "Q16397",
+        "name": "李小龙",
+        "nameEn": "Bruce Lee",
+        "birthYear": 1940,
+        "deathYear": 1973,
+        "status": "classic",
+        "domain": "builders-thinkers",
+        "occupationQids": [
+          "Q2526255",
+          "Q10798782",
+          "Q10800557",
+          "Q36180",
+          "Q3282637",
+          "Q4964182",
+          "Q28389",
+          "Q33999",
+          "Q11124885",
+          "Q465501",
+          "Q2833480",
+          "Q3455803"
+        ],
+        "officialSources": [
+          {
+            "label": "Official Website",
+            "platform": "website",
+            "url": "https://brucelee.com/"
+          },
+          {
+            "label": "@brucelee",
+            "platform": "x",
+            "url": "https://x.com/brucelee"
+          },
+          {
+            "label": "中文维基百科",
+            "platform": "wikipedia",
+            "url": "https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99"
+          },
+          {
+            "label": "English Wikipedia",
+            "platform": "wikipedia",
+            "url": "https://en.wikipedia.org/wiki/Bruce_Lee"
+          }
+        ],
+        "sitelinks": {
+          "zhwiki": {
+            "title": "李小龙",
+            "url": "https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99"
+          },
+          "enwiki": {
+            "title": "Bruce Lee",
+            "url": "https://en.wikipedia.org/wiki/Bruce_Lee"
+          }
+        }
+      },
+      "contentSha256": "a40f0270c2fa6d1f95649e0cf90e829d28408b8abf6ca2c470af6b96d1eb37f2",
+      "sources": [
+        "wikidata"
+      ],
+      "id": "E1"
+    },
+    {
+      "kind": "official_source",
+      "engine": "wikidata",
+      "title": "Official Website (website)",
+      "url": "https://brucelee.com/",
+      "content": "Bruce Lee official source: Official Website -> https://brucelee.com/",
+      "contentSha256": "63440fca64d7f85cc4a7a2d5500d96a516cb2521114d3a0866ccb65b0dcbbd85",
+      "sources": [
+        "wikidata"
+      ],
+      "id": "E2"
+    },
+    {
+      "kind": "official_source",
+      "engine": "wikidata",
+      "title": "@brucelee (x)",
+      "url": "https://x.com/brucelee",
+      "content": "Bruce Lee official source: @brucelee -> https://x.com/brucelee",
+      "contentSha256": "b40530a27f1aa5b3babc58cccacdf8e5c76d9f5ed232349b9fb401546d88f9cb",
+      "sources": [
+        "wikidata"
+      ],
+      "id": "E3"
+    },
+    {
+      "kind": "official_source",
+      "engine": "wikidata",
+      "title": "中文维基百科 (wikipedia)",
+      "url": "https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99",
+      "content": "Bruce Lee official source: 中文维基百科 -> https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99",
+      "contentSha256": "cf8a3737ff8a34f4cf8f068df8a08a84e934c23df9b262c52fc311aa431ddcfd",
+      "sources": [
+        "wikidata"
+      ],
+      "id": "E4"
+    },
+    {
+      "kind": "official_source",
+      "engine": "wikidata",
+      "title": "English Wikipedia (wikipedia)",
+      "url": "https://en.wikipedia.org/wiki/Bruce_Lee",
+      "content": "Bruce Lee official source: English Wikipedia -> https://en.wikipedia.org/wiki/Bruce_Lee",
+      "contentSha256": "c1dafb3187b7eee4a91b83cc1a1217c8c0e373a67a0a242fe6659392ba9941eb",
+      "sources": [
+        "wikidata"
+      ],
+      "id": "E5"
+    },
+    {
+      "kind": "image",
+      "engine": "wikidata",
+      "title": "Wikidata P18 portrait for Bruce Lee",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Bruce_Lee_1973_(cropped).jpg?width=640",
+      "sourceUrl": "https://www.wikidata.org/wiki/Q16397",
+      "content": "Portrait image (P18) for Bruce Lee",
+      "license": "Wikimedia Commons",
+      "contentSha256": "e9bc73cf61fc1eba45b6c1c49b7ddd6b76507c3cb7192284c0cb584c09de0e87",
+      "sources": [
+        "wikidata"
+      ],
+      "id": "E6"
+    },
+    {
+      "kind": "extract",
+      "engine": "wikipedia",
+      "title": "Wikipedia (en): Bruce Lee",
+      "url": "https://en.wikipedia.org/wiki/Bruce_Lee",
+      "content": "Bruce Lee (born Lee Jun-fan; November 27, 1940 – July 20, 1973) was a Hong Kong and American martial artist, actor, filmmaker, and philosopher. He was the founder of Jeet Kune Do, a hybrid martial arts philosophy, which was formed from his experiences in unarmed fighting and self-defense—as well as eclectic, Zen Buddhist, and Taoist philosophies—as a new school of martial arts thought. With a career spanning Hong Kong and the United States, Lee is regarded as the first global Chinese film star and one of the most influential martial artists in the history of cinema. Known for the five feature-length martial arts films that he starred in as an adult, he is credited with helping to popularize martial arts films in the 1970s and promoting Hong Kong action cinema. He is also widely regarded as the father of MMA. \nBorn in San Francisco and raised in Hong Kong, Lee was introduced to the Hong Kong film industry as a child actor by his father, Lee Hoi-chuen. Lee's early martial arts experience included Wing Chun (trained under Ip Man), tai chi, boxing (winning a Hong Kong boxing tournament), and frequent street fighting (neighborhood and rooftop fights). He moved to Seattle in 1959, enrolling...",
+      "lang": "en",
+      "contentSha256": "44d2c293bd0a571304db9454ca250017d75416070cc5bc19bd4390c028713cba",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E7"
+    },
+    {
+      "kind": "extract",
+      "engine": "wikipedia",
+      "title": "Wikipedia (zh): 李小龙",
+      "url": "https://zh.wikipedia.org/wiki/%E6%9D%8E%E5%B0%8F%E9%BE%99",
+      "content": "李小龍（英語：Bruce Jun-fan Lee，1940年11月27日—1973年7月20日），本名李振藩，華裔動作片演員、武術家、監製及武術指導。他是截拳道的創始者，混合武術概念的先驅之一。\n李小龍為香港粵劇丑生李海泉之子，家有两姊（李秋源、李秋凤）、一兄（李忠琛）及一弟（李振輝）。其生於美國三藩市東華醫院，但自幼即回流香港成長，並拜葉問為師學習詠春拳，其後基於詠春自立門戶創立截拳道。自少因父影響演出20多部香港電影。1961年至1964年於華盛頓大學主修戲劇及哲學，並於美国開武館授徒磨煉武術，以及同時客串演出多部美國電視劇。1970年，李小龍獲得香港嘉禾電影公司老闆鄒文懷邀请，在荷里活失意後再度回流香港主演功夫電影《唐山大兄》，最終電影大获好評並令李小龍一炮而紅；此后其接連出演《精武門》、《猛龍過江》、《龍爭虎鬥》及《死亡遊戲》等名作，因而得以国际上迅速声名鹊起。\n1973年7月20日，李小龍在香港演出《死亡遊戲》期間猝逝於女星丁珮的九龍塘寓所，得年32歲，事件引起極大震撼。然而，李小龍去世後其聲望依然不減，他的銀幕形象對全球華人以至世界各地均有影響力，他的名字成為了武打電影甚至中國武術的象徵。\n\n\n== 生平 ==\n\n\n=== 家庭背景 ===\n李小龍的父親李海泉為香港粵劇四大名丑之一，公开资料显示母親何愛瑜為何甘棠（香港富商何東爵士同母异父之弟）与混血情妇张琼仙所收养的香港欧亚混血儿，一说是何甘棠的私生女用收养的名义来掩人耳目。李小龍有兩姊李秋源、李秋鳳、兄李忠琛（林燕妮、張瑪莉之前夫）及弟李振輝。妻子蓮達（香港译为“莲达”）與其誕下儿子李國豪和女兒李香凝。\n\n\n=== 童年 ===\n\n1939年，李海泉偕妻子及三個兒女從香港遠赴三藩市唐人街演出粵劇。\n1940年，李小龍生於舊金山唐人街的東華醫院，該年為庚辰年，中國人稱為龍年，且小龙生于辰（龙）时，后呼应其乳名“细凤”，而藝名「李小龍」為《細路祥》作者袁步雲取名，在1950年公映的《細路祥》首次使用（然而《細路祥》一片的片頭字幕與當年在報章上所載之名字卻是“李龍”），而李小龙的英文名“Bruce”的起名者则据说是东华医院的医师格洛弗。\n1941年，李小龍跟隨父母返回香港，開始時與兄長入讀嘉諾撒聖瑪利書院。1949年因應天主教香港教區要求，所有男生都需轉往德信學校繼續學業，及後再轉讀喇沙書院。尽管少年李小龙家境比较富裕，但由於中國發生「第二次国共内战」，大量中國人逃入當時英國統治下的香港，令香港變得擠迫。李小龙讀至中一因打架及曠課被趕出校，轉到聖芳濟書院繼續學業。李小龍自幼身體孱弱，其父為了兒子體魄的強壯，在他7歲時便教其練習太極拳，以鍛鍊身體。\n1956年16歲时，李小龍重返校園，他在一次帮派冲突中受挫，于是到油麻地利達街拜葉問為師學習詠春拳（在一次訪問中說出13歲時跟隨葉問學習）。虽然咏春练习并不固定，但李小龍曾因詠春練習單調而放棄…",
+      "lang": "zh",
+      "contentSha256": "0a6c91ddfc465c65a56e5653dee2ab6f2575cee532e2e4f8e66d42cdd2404adc",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E8"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee 1940s.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/7/72/Bruce_Lee_1940s.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee_1940s.jpg",
+      "content": "File:Bruce Lee 1940s.jpg — Bruce lee,when he was a baby.",
+      "license": "Public domain",
+      "author": "Unknown authorUnknown author",
+      "width": 748,
+      "height": 521,
+      "mime": "image/jpeg",
+      "contentSha256": "917195f105a97ae5a78862722d670b0050fa112bda54b0d0be8806dd0cd2fb36",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E9"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee 1973.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/c/ca/Bruce_Lee_1973.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee_1973.jpg",
+      "content": "File:Bruce Lee 1973.jpg — Photo of Bruce Lee from the film Fists of Fury (aka The Big Boss).",
+      "license": "Public domain",
+      "author": "National General Pictures",
+      "width": 516,
+      "height": 689,
+      "mime": "image/jpeg",
+      "contentSha256": "11618e23d30f968a6764a527b4f3260d8fd602f7b734ba37dccfafd4caa5875f",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E10"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee as Kato 1967.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/2/22/Bruce_Lee_as_Kato_1967.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee_as_Kato_1967.jpg",
+      "content": "File:Bruce Lee as Kato 1967.jpg — Photo of Bruce Lee as Kato, from the television series The Green Hornet.",
+      "license": "Public domain",
+      "author": "ABC Television, restore by BevinKacon",
+      "width": 593,
+      "height": 745,
+      "mime": "image/jpeg",
+      "contentSha256": "5a824e711024b2e2abcd7fc296a8665dd8c28ccb0d2ffa50d02edac071757c20",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E11"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce-Lee-as-Kato-1967-retouched.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/0/02/Bruce-Lee-as-Kato-1967-retouched.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce-Lee-as-Kato-1967-retouched.jpg",
+      "content": "File:Bruce-Lee-as-Kato-1967-retouched.jpg — Photo of Bruce Lee as Kato, from the television series The Green Hornet.",
+      "license": "Public domain",
+      "author": "ABC Television, restore by BevinKacon",
+      "width": 505,
+      "height": 632,
+      "mime": "image/jpeg",
+      "contentSha256": "81d62d2f877a65e503774e13ca4693d4a20ff8f6710710371862c65df3a031ed",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E12"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee, the Man and the Legend Poster.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/3/38/Bruce_Lee%2C_the_Man_and_the_Legend_Poster.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee,_the_Man_and_the_Legend_Poster.jpg",
+      "content": "File:Bruce Lee, the Man and the Legend Poster.jpg — Bruce Lee, the Man and the Legend Poster, derivative work of source.",
+      "license": "CC BY-SA 4.0",
+      "author": "Totino9791, Rroame LaOcM, © CEphoto, Uwe Aranas",
+      "width": 750,
+      "height": 332,
+      "mime": "image/jpeg",
+      "contentSha256": "16e22098021c4e3fa77990db666ed62b61a7a908f12c1eb29274474079c04afc",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E13"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee Drawing.jpg",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c2/Bruce_Lee_Drawing.jpg/1280px-Bruce_Lee_Drawing.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee_Drawing.jpg",
+      "content": "File:Bruce Lee Drawing.jpg — This Bruce Lee Drawing created by Apurba Kanti Roy. Apurba Kanti Roy is a Indian drawing artist and a YouTube Creator. \nAbout informations :-\nYouTube Art Channels :-\n1. Apurba Kanti Roy, 2. Apurba Kanti Roy Art\nInstagram Profile :- apurbakantiroy22\nFacebook page :- apurbakantiroy22 \nTwitter :- apurbakroy22 \nSearch on Google :- Apurba Kanti Roy. \n\n© artwork creator : Apurba Kanti Roy",
+      "license": "CC BY-SA 4.0",
+      "author": "Apurba Kanti Roy",
+      "width": 2001,
+      "height": 2234,
+      "mime": "image/jpeg",
+      "contentSha256": "a93e5833013f2f187cef23408ceaf5e2a22c74e4406168f5355c8cc0721d43dc",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E14"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce-Lee-as-Kato-1967-restored.jpg",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/c/cf/Bruce-Lee-as-Kato-1967-restored.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce-Lee-as-Kato-1967-restored.jpg",
+      "content": "File:Bruce-Lee-as-Kato-1967-restored.jpg — Photo of Bruce Lee as Kato, from the television series The Green Hornet.",
+      "license": "Public domain",
+      "author": "ABC Television, restore by BevinKacon",
+      "width": 500,
+      "height": 671,
+      "mime": "image/jpeg",
+      "contentSha256": "d920b200bf2bdc9b6877a4fe245c051bbcef33e16499f6a4876935f3a91f0b17",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E15"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar) 06.jpg",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a0/Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_06.jpg/1280px-Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_06.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee_Statue_at_the_Avenue_of_Stars,_Hongkong_(Ank_Kumar)_06.jpg",
+      "content": "File:Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar) 06.jpg — Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar)",
+      "license": "CC BY-SA 4.0",
+      "author": "Ank Kumar",
+      "width": 6000,
+      "height": 4000,
+      "mime": "image/jpeg",
+      "contentSha256": "3b9188a8f40dad854223b1463da9cf89f29c28d605d4853fe36257d8efdd17ab",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E16"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar) 04.jpg",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5e/Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_04.jpg/1280px-Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_04.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee_Statue_at_the_Avenue_of_Stars,_Hongkong_(Ank_Kumar)_04.jpg",
+      "content": "File:Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar) 04.jpg — Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar)",
+      "license": "CC BY-SA 4.0",
+      "author": "Ank Kumar",
+      "width": 4000,
+      "height": 6000,
+      "mime": "image/jpeg",
+      "contentSha256": "8ec0434590dc0f07cab7f4d7a68fdb46c07c574d2af957a5c38e9fdf02f05cf1",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E17"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar) 10.jpg",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/52/Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_10.jpg/1280px-Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_10.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee_Statue_at_the_Avenue_of_Stars,_Hongkong_(Ank_Kumar)_10.jpg",
+      "content": "File:Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar) 10.jpg — Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar)",
+      "license": "CC BY-SA 4.0",
+      "author": "Ank Kumar",
+      "width": 6000,
+      "height": 4000,
+      "mime": "image/jpeg",
+      "contentSha256": "951a662e3360e2a0bb36a63af0d8464a817aa034e3db3057f980ab5d0b2b72a5",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E18"
+    },
+    {
+      "kind": "image",
+      "engine": "wikipedia",
+      "title": "File:Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar) 08.jpg",
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_08.jpg/1280px-Bruce_Lee_Statue_at_the_Avenue_of_Stars%2C_Hongkong_%28Ank_Kumar%29_08.jpg",
+      "sourceUrl": "https://commons.wikimedia.org/wiki/File:Bruce_Lee_Statue_at_the_Avenue_of_Stars,_Hongkong_(Ank_Kumar)_08.jpg",
+      "content": "File:Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar) 08.jpg — Bruce Lee Statue at the Avenue of Stars, Hongkong (Ank Kumar)",
+      "license": "CC BY-SA 4.0",
+      "author": "Ank Kumar",
+      "width": 6000,
+      "height": 4000,
+      "mime": "image/jpeg",
+      "contentSha256": "3973a9f1708f57f1313b04de23ec7e10f50a3a4bbc5682116f395d7fd9baac67",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E19"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee: The Lost Interview | Pierre Berton Show 1971",
+      "url": "https://www.youtube.com/watch?v=ER5Z_MyUkJQ",
+      "content": "1971年12月9日香港录制、皮埃尔·伯顿主持的《Pierre Berton Show》李小龙专访录像，涵盖好莱坞亚裔角色困境、功夫哲学与自我表达。oEmbed author: BRUCE LEE ☯ MANIA.",
+      "contentSha256": "8796bfedbd80415c44b3d9d710e91d003904b44959ba5db58d774a387d4be05a",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E20"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee Interview (Pierre Berton Show, 1971)",
+      "url": "https://www.youtube.com/watch?v=uk1lzkH-e4U",
+      "content": "Pierre Berton Show 1971 李小龙专访备用源。oEmbed author: Calpeper Minutemen.",
+      "contentSha256": "905192f3b0650a805df2aa6e7724ae0421c840771ebe5001a814b38bfb29e142",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E21"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee - Be Water [Longstreet]",
+      "url": "https://www.youtube.com/watch?v=bsavc5l9QR4",
+      "content": "1971年美剧《Longstreet》第一集片段，李小龙饰演 Li Tsung 并说出 'Be water, my friend'。",
+      "contentSha256": "cc902a5fe4d3d1abdbf23685da0c41fcea3252956bb6081c4249eb4e63fcf696",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E22"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee's Hollywood Screen Test (1965)",
+      "url": "https://www.youtube.com/watch?v=nNb48zRyOvM",
+      "content": "1965年李小龙24岁时的好莱坞试镜影像，展示英文表达、传统功夫招式与速度控制，促成《青蜂侠》加藤一角。",
+      "contentSha256": "fa01f6c4feff5018d3c853c68048424c1ab37e1785c6b1833b69f1e2c73bfadf",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E23"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "What Bruce Lee can teach us about living fully | Shannon Lee (TED)",
+      "url": "https://www.youtube.com/watch?v=TSDOXxlT0U0",
+      "content": "TED 演讲：女儿李香凝（Shannon Lee）梳理父亲李小龙关于自我认识、行动与情绪流动的思考。",
+      "contentSha256": "fd78d8dc2ca62eb36d0032be347873be678e5ca6dfba4d01058f8c566592a274",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E24"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee: A Life – Matthew Polly | CUNY Lecture (2019)",
+      "url": "https://www.youtube.com/watch?v=rag2T98qcjo",
+      "content": "传记作家 Matthew Polly 在纽约市立大学（CUNY）讲座，基于十年研究与百余位亲历者访谈拆解史实与神话。",
+      "contentSha256": "23c1465072950563f0edd7556f98a483ea581b230ff58d27dd3c7bb310d76233",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E25"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee: A Life Author Matt Polly | The Kung Fu Genius Podcast #3",
+      "url": "https://www.youtube.com/watch?v=5cJPL431_SA",
+      "content": "The Kung Fu Genius 播客第 3 期长谈 Matthew Polly，讨论咏春师承年限、实战记录与死因争议。",
+      "contentSha256": "a9785b44c48195a8b1de6a27c89d2e0c5a1f2b3fe9ccef400d9bdcfc502c103f",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E26"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bao Nguyen - Be Water (A Bruce Lee Story) | Artist Decoded #162",
+      "url": "https://www.youtube.com/watch?v=5NobZYbptHc",
+      "content": "ESPN《30 for 30: Be Water》导演鲍阮谈档案影像筛选、族裔语境与叙事取舍。",
+      "contentSha256": "99b3dedde26c22ccf65511b860455ca12dc18068b401fbbd1e57edf4c2762338",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E27"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "'Be Water' Pre-show with Bao Nguyen, W. Kamau Bell, & Steve Aoki | ESPN 30 for 30",
+      "url": "https://www.youtube.com/watch?v=keBa-_o5jlE",
+      "content": "ESPN 纪录片《Be Water》首映前圆桌，讨论李小龙对亚裔美国人形象与流行文化的作用。",
+      "contentSha256": "408faf36b6909c20bb5011ebe3db5ea475e4efb3f0e905a9b89eef8ffce95805",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E28"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "'Be Water' director on Bruce Lee's message for the world today | Jalen & Jacoby Aftershow",
+      "url": "https://www.youtube.com/watch?v=_Dbir4BF_1c",
+      "content": "ESPN 映后访谈，导演鲍阮阐释李小龙在身份认同与跨文化协作中的处境。",
+      "contentSha256": "76a515b9a8c3f4531e25b3abe91969accf4f39208b54363c573726dfd9edada5",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E29"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Shannon Lee on Bruce Lee's Life Story, Philosophy & Legacy | Dregs One",
+      "url": "https://www.youtube.com/watch?v=PJ1JkKdBHgw",
+      "content": "李香凝深度访谈，回顾父亲在西雅图、奥克兰与香港时期的真实日常与家庭记忆。",
+      "contentSha256": "b68313ee11767465faca98d7e22e8ecabe4096add283ef7894f08f9e604e64d2",
+      "sources": [
+        "youtube"
+      ],
+      "id": "E30"
+    },
+    {
+      "kind": "web",
+      "engine": "web",
+      "title": "Bruce Lee Official Archive",
+      "url": "https://brucelee.com/",
+      "content": "李小龙家族与基金会维护的官方资料站。",
+      "contentSha256": "54f4728b1f21e6490f05a1bf6107249856568d5b261e39389813e44f8f25ace7",
+      "sources": [
+        "web"
+      ],
+      "id": "E31"
+    },
+    {
+      "kind": "web",
+      "engine": "wikipedia",
+      "title": "Jeet Kune Do - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Jeet_Kune_Do",
+      "content": "截拳道（Jeet Kune Do）源流、训练方法与去形式化原则。",
+      "contentSha256": "a2b3498d95141c79d3e57e8c5e2d052c693f13678aa34a9d87e2cf1f517afb41",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E32"
+    },
+    {
+      "kind": "web",
+      "engine": "wikipedia",
+      "title": "Enter the Dragon - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Enter_the_Dragon",
+      "content": "1973年合拍片《龙争虎斗》制作预算约 85 万美元，全球累计票房估计约 4 亿美元。",
+      "contentSha256": "91e6107ce89298fad6ac647a51d6a46eeebb278e8a1e0306a71434abd4a94079",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E33"
+    },
+    {
+      "kind": "web",
+      "engine": "wikipedia",
+      "title": "The Game of Death - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/The_Game_of_Death",
+      "content": "李小龙生前未完成的电影项目《死亡游戏》及 1978 年嘉禾拼贴上映版背景。",
+      "contentSha256": "8e868abda9db9a4fb63fbc4c5c81bc8fe027642d2863ae1e9fe9c4abb0c88879",
+      "sources": [
+        "wikipedia"
+      ],
+      "id": "E34"
+    }
+  ]
+}

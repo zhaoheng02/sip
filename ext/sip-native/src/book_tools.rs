@@ -1,6 +1,6 @@
 /**
  * [INPUT]: book_import 接收本地书籍。desktop_process 启动后台工具。Kindle 与笔记同步共用可移动卷列表。macOS 使用 say。其他系统通过 speech 查询和合成本机语音。desktop_files 转换本机路径与 file URL。depends on state::SipState, book_db, book_discovery, rusqlite, base64, std::process::Command, assets/book-engine/kindle-converter.cjs
- * [OUTPUT]: 拒绝持久化纯白封面。字体入库由 book_fonts 提供。exports local book/cover importers, native rusqlite Calibre library search & importer, Kindle wireless (KOReader & Native AZW3) transfer, and macOS native / extended TTS engines
+ * [OUTPUT]: 拒绝持久化纯白封面。字体入库由 book_fonts 提供。save_book_as 将书库文件另存为到指定路径或下载目录。exports local book/cover importers, native rusqlite Calibre library search & importer, Kindle wireless (KOReader & Native AZW3) transfer, and macOS native / extended TTS engines
  * [POS]: Desktop power-tool backend bringing full Qiaomu Reader Calibre, Kindle, Font, and TTS parity into Sip
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -551,6 +551,69 @@ pub fn kindle_send_file_path(state: &SipState, file_path: &Path, title: &str) ->
     }))
 }
 
+pub fn save_book_as(state: &SipState, payload: &Value) -> Result<Value> {
+    let book_id = payload
+        .get("id")
+        .or_else(|| payload.get("bookId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("缺少 book id"))?;
+    let mut book = state
+        .book_db
+        .lock()
+        .get_book(book_id)?
+        .ok_or_else(|| anyhow!("找不到该书籍"))?;
+    let src = if !book.file_path.is_empty() && Path::new(&book.file_path).is_file() {
+        PathBuf::from(&book.file_path)
+    } else if !book.remote_path.is_empty() {
+        state
+            .rt
+            .block_on(crate::book_webdav::ensure_book_downloaded(state, &book.id))?;
+        book = state
+            .book_db
+            .lock()
+            .get_book(&book.id)?
+            .ok_or_else(|| anyhow!("找不到该书籍"))?;
+        let downloaded = PathBuf::from(&book.file_path);
+        if !downloaded.is_file() {
+            return Err(anyhow!("该书籍暂无可保存的本地文件"));
+        }
+        downloaded
+    } else {
+        return Err(anyhow!("该书籍暂无可保存的本地文件"));
+    };
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let f = book.format.trim().to_ascii_lowercase();
+            if f.is_empty() { None } else { Some(f) }
+        })
+        .unwrap_or_else(|| "pdf".to_string());
+    let dest = if let Some(raw_target) = payload
+        .get("targetPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let target = crate::desktop_files::local_path(raw_target)?;
+        crate::desktop_files::copy_file_to_path(&src, &target, &ext)?
+    } else {
+        let downloads = crate::desktop_files::export_folder("", "")?;
+        let stem = crate::desktop_files::safe_stem(&book.title, "Sip-Book", 80);
+        crate::desktop_files::copy_named(&src, &downloads, &stem, &ext)?
+    };
+    let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    Ok(json!({
+        "ok": true,
+        "path": dest.to_string_lossy(),
+        "bytes": bytes,
+    }))
+}
+
 pub fn kindle_send_book(state: &SipState, book_id: &str) -> Result<Value> {
     let book = state
         .book_db
@@ -945,6 +1008,7 @@ pub async fn synthesize_book_tts_window(state: &SipState, payload: &Value) -> Re
         texts,
         rate: Some(rate),
         needs_key: preset.map(|p| p.needs_key),
+        prefetch: payload.get("prefetch").and_then(Value::as_bool).unwrap_or(false),
         deepseek_key_source: None,
     };
     if engine == "deepseek" {
@@ -1004,6 +1068,61 @@ mod tests {
         std::fs::create_dir_all(device.join("koreader")).unwrap();
         std::fs::write(device.join("koreader/koreader.sh"), "").unwrap();
         assert_eq!(super::kindle_on_volumes("koreader", roots)["devices"][0]["hasKoreader"], true);
+    }
+
+    #[test]
+    fn save_book_as_copies_local_file_to_target_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_state::make_test_state(dir.path());
+        let src = dir.path().join("paper.pdf");
+        std::fs::write(&src, b"%PDF-1.7 test-payload").unwrap();
+        let book = crate::book_db::BookItem {
+            id: "book-save-as-test".into(),
+            file_path: src.to_string_lossy().to_string(),
+            file_name: "paper.pdf".into(),
+            format: "pdf".into(),
+            file_size: 21,
+            file_hash: "hash-test".into(),
+            title: "Test Paper".into(),
+            author: "Author".into(),
+            language: "en".into(),
+            cover_path: None,
+            status: "unread".into(),
+            progress_fraction: 0.0,
+            last_cfi: String::new(),
+            last_page: 1,
+            total_pages: 1,
+            current_chapter: String::new(),
+            reading_seconds: 0,
+            is_starter: false,
+            starter_id: None,
+            linked_only: false,
+            source_tag: "local".into(),
+            added_at: 1,
+            last_read_at: 0,
+            highlight_count: 0,
+            description: String::new(),
+            tags: String::new(),
+            publisher: String::new(),
+            isbn: String::new(),
+            rating: 0.0,
+            audio_path: String::new(),
+            sync_status: String::new(),
+            remote_path: String::new(),
+            meta_updated_at: 0,
+            serial_meta: None,
+        };
+        state.book_db.lock().upsert_book(&book).unwrap();
+        let target = dir.path().join("exports").join("my-paper");
+        let res = super::save_book_as(&state, &serde_json::json!({
+            "id": book.id,
+            "targetPath": target.to_string_lossy(),
+        })).unwrap();
+        let saved_path = std::path::PathBuf::from(res["path"].as_str().unwrap());
+        assert_eq!(saved_path, dir.path().join("exports").join("my-paper.pdf"));
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["bytes"], 21);
+        assert_eq!(std::fs::read(&saved_path).unwrap(), b"%PDF-1.7 test-payload");
     }
 
     #[cfg(windows)]

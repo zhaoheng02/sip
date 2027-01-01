@@ -98,8 +98,9 @@ fn collect_local_books_domain(state: &SipState, clock: &HlcClock) -> Result<Book
 fn collect_local_book_notes(state: &SipState, book: &BookItem) -> BookNotesDomain {
     let mut bookmarks = BTreeMap::new();
     let mut chats = BTreeMap::new();
+    let mut glossary = BTreeMap::new();
     let mut pdf_annotations = BTreeMap::new();
-    let (draft_text, draft_ts, bm_tombstones, chat_tombstones) = {
+    let (draft_text, draft_ts, markup_ts, max_glossary_ts, bm_tombstones, chat_tombstones) = {
         let db = state.book_db.lock();
         if let Ok(list) = db.list_bookmarks(&book.id) {
             for bm in list {
@@ -143,9 +144,31 @@ fn collect_local_book_notes(state: &SipState, book: &BookItem) -> BookNotesDomai
                 );
             }
         }
+        let mut max_g_ts = 0i64;
+        for entry in db.get_book_glossary(&book.id) {
+            let en = entry.get("en").and_then(Value::as_str).unwrap_or("").trim();
+            let zh = entry.get("zh").and_then(Value::as_str).unwrap_or("").trim();
+            if en.is_empty() || zh.is_empty() {
+                continue;
+            }
+            let uts = entry.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
+            max_g_ts = max_g_ts.max(uts);
+            glossary.insert(
+                en.to_string(),
+                Lww::new(zh.to_string(), Hlc::from_legacy_ms(uts)),
+            );
+        }
         let markup = db.get_pdf_markup(&book.id);
-        if !markup.is_null() && markup.as_object().is_some_and(|o| !o.is_empty()) {
-            let m_ts = book.meta_updated_at.max(book.last_read_at);
+        let m_ts = db.get_pdf_markup_updated_at(&book.id);
+        let has_markup_items = markup
+            .get("strokes")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+            || markup
+                .get("textBoxes")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+        if has_markup_items || m_ts > 0 {
             pdf_annotations.insert(
                 "markup".to_string(),
                 Lww::new(markup, Hlc::from_legacy_ms(m_ts)),
@@ -154,7 +177,7 @@ fn collect_local_book_notes(state: &SipState, book: &BookItem) -> BookNotesDomai
         let (draft, dts) = db.get_draft_with_ts(&book.id);
         let bmt = db.list_tombstones("bookmark", Some(&book.file_hash)).unwrap_or_default();
         let cht = db.list_tombstones("chat", Some(&book.file_hash)).unwrap_or_default();
-        (draft, dts, bmt, cht)
+        (draft, dts, m_ts, max_g_ts, bmt, cht)
     };
     for (id, dts) in bm_tombstones {
         bookmarks
@@ -203,11 +226,18 @@ fn collect_local_book_notes(state: &SipState, book: &BookItem) -> BookNotesDomai
     BookNotesDomain {
         version: PROTOCOL_VERSION,
         file_hash: book.file_hash.clone(),
-        updated_hlc: Hlc::from_legacy_ms(book.last_read_at.max(draft_ts)),
+        updated_hlc: Hlc::from_legacy_ms(
+            book.last_read_at
+                .max(draft_ts)
+                .max(markup_ts)
+                .max(max_glossary_ts),
+        ),
         bookmarks,
         highlights,
         chats,
         draft_text: Lww::new(draft_text, Hlc::from_legacy_ms(draft_ts)),
+        glossary,
+        pdf_markup_hlc: Hlc::from_legacy_ms(markup_ts),
         pdf_annotations,
     }
 }
@@ -520,6 +550,7 @@ pub(super) async fn sync_v2_books(
             || !notes.highlights.is_empty()
             || !notes.chats.is_empty()
             || !notes.draft_text.value.is_empty()
+            || !notes.glossary.is_empty()
             || !notes.pdf_annotations.is_empty();
         if has_content {
             let gz = encode_json_gz(&notes)?;
@@ -602,8 +633,76 @@ fn apply_book_notes_locally(state: &SipState, book: &BookItem, known: &BookNotes
             );
         }
         if let Some(markup) = notes.pdf_annotations.get("markup") {
-            if !markup.value.is_null() {
-                let _ = db.save_pdf_markup(&book.id, &markup.value);
+            let cur_m_ts = db.get_pdf_markup_updated_at(&book.id);
+            let incoming_ts = notes.pdf_markup_hlc.as_ms().max(markup.hlc.as_ms());
+            let has_items = markup
+                .value
+                .get("strokes")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+                || markup
+                    .value
+                    .get("textBoxes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+            let cur_markup = db.get_pdf_markup(&book.id);
+            let cur_has_items = cur_markup
+                .get("strokes")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+                || cur_markup
+                    .get("textBoxes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+            let should_apply = if !notes.pdf_markup_hlc.is_zero() {
+                notes.pdf_markup_hlc.as_ms() > cur_m_ts
+            } else {
+                has_items && !cur_has_items && cur_m_ts == 0
+            };
+            if should_apply && !markup.value.is_null() {
+                let _ = db.save_pdf_markup_with_ts(&book.id, &markup.value, incoming_ts);
+            }
+        }
+        if !notes.glossary.is_empty() && notes.glossary != known.glossary {
+            let mut merged_entries: BTreeMap<String, Value> = BTreeMap::new();
+            for item in db.get_book_glossary(&book.id) {
+                let en = item.get("en").and_then(Value::as_str).unwrap_or("").trim();
+                if !en.is_empty() {
+                    merged_entries.insert(en.to_ascii_lowercase(), item);
+                }
+            }
+            let mut glossary_changed = false;
+            for (en, lww) in &notes.glossary {
+                let en_trim = en.trim();
+                let zh_trim = lww.value.trim();
+                if en_trim.is_empty() || zh_trim.is_empty() {
+                    continue;
+                }
+                let norm = en_trim.to_ascii_lowercase();
+                let incoming_ts = lww.hlc.as_ms();
+                let replace = match merged_entries.get(&norm) {
+                    None => true,
+                    Some(existing) => {
+                        let ex_ts = existing.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
+                        let ex_zh = existing.get("zh").and_then(Value::as_str).unwrap_or("");
+                        incoming_ts > ex_ts || (incoming_ts == ex_ts && zh_trim != ex_zh)
+                    }
+                };
+                if replace {
+                    merged_entries.insert(
+                        norm,
+                        json!({
+                            "en": en_trim,
+                            "zh": zh_trim,
+                            "updatedAt": incoming_ts,
+                        }),
+                    );
+                    glossary_changed = true;
+                }
+            }
+            if glossary_changed {
+                let list: Vec<Value> = merged_entries.into_values().collect();
+                let _ = db.save_book_glossary(&book.id, &list);
             }
         }
     }

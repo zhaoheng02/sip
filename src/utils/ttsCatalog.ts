@@ -1,6 +1,6 @@
 /**
  * [INPUT]: providerKeys 提供密钥入口。M5 可用性取自 Mac 原生预设。desktopPlatform 统一系统识别。depends on sipApi from ../api/client, unifiedSettings from ../store/appStore, and MacOsVoiceItem from ../types
- * [OUTPUT]: 首推已就绪的 NeuTTS，独立保存三个音色。 提供云端开通入口和推荐顺序。保存跨引擎高亮和双语朗读侧。 设置与朗读弹窗共用系统音色和一次进行中的查询。exports TTS_VOICE_CATALOG (voices + selectable models), OPENAI_VOICES, TtsProfile, TtsModelOption, TtsRecentChoice, ttsPreviewTextForVoice, engine readiness & model-option helpers, voice label resolution, recent-choice LRU management (max 8, credential-free), and unified TTS settings persistence
+ * [OUTPUT]: Pokka Mini 与完整版共享音色，本机各模型在 `ttsServices.local.modelVoices` 独立记忆音色。首推已就绪的 NeuTTS，独立保存三个音色。 提供云端开通入口和推荐顺序。保存跨引擎高亮和双语朗读侧。 设置与朗读弹窗共用系统音色和一次进行中的查询。exports TTS_VOICE_CATALOG (voices + selectable models), OPENAI_VOICES, TtsProfile, TtsModelOption, TtsRecentChoice, ttsPreviewTextForVoice, engine readiness & model-option helpers, voice label resolution, recent-choice LRU management (max 8, credential-free), and unified TTS settings persistence
  * [POS]: 两个选择器共享本机模型与音色映射。Single source of truth for TTS voice/model catalogs, active profile resolution, preview sample copy, and recent voice history across SettingsVoicePanel, TtsVoicePopover, and SipTtsController
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -240,6 +240,7 @@ export const TTS_VOICE_CATALOG: Record<string, TtsVoiceCatalog> = {
   local: {
     models: [
       { id: "pokka", label: "Pokka Mini" },
+      { id: "pokka-full", label: "Pokka Q8" },
       { id: "mili", label: "MiliTTS" },
       { id: "melo", label: "MeloTTS" },
       { id: "kokoro", label: "Kokoro" },
@@ -273,7 +274,7 @@ export function loadSystemVoices(): void {
 }
 
 export function localVoices(model: string): TtsVoiceOption[] {
-  if (model === "pokka") return [
+  if (model === "pokka" || model === "pokka-full") return [
     { id: "auto", label: t("offlineVoice.auto") },
     { id: "zh", label: t("offlineVoice.mandarin") },
     { id: "en-us-f", label: t("offlineVoice.usF") },
@@ -348,6 +349,9 @@ const ENGLISH_VOICE_IDS = new Set([
 export function ttsPreviewTextForVoice(engine: string, voice: string): string {
   if (engine === "local" && voice.startsWith("en-")) return "I opened the book and began to read.";
   if (engine === "local" && voice === "auto") return "打开书，听一段故事。Let’s read together.";
+  if (engine === "local" && (voice === "suqing" || voice === "linxi" || voice === "luchuan")) {
+    return "你好，这是细品朗读试听。Welcome to Sip.";
+  }
   if (engine === "neutts") return "在 iPad 上打开 PDF。Please read the first page.";
   if (engine === "m5") return "傍晚，雨停了。我沿着河边的小路，走进一家旧书店。";
   const v = voice.trim();
@@ -423,10 +427,23 @@ export function resolveActiveTtsProfile(): TtsProfile {
   // Upgrade legacy mismatched default (system + doubao voice) seamlessly to free Edge Neural TTS
   const isLegacyUnconfiguredDefault =
     savedEngine === "system" && savedVoice === "zh_female_vv_uranus_bigtts";
-  const initial = findTtsPreset("neutts") ? "neutts" : u?.neuttsSupported ? SYSTEM_TTS_ENGINE : "edge";
+  const hasMili = installedModel("mili") === "mili";
+  const initial = findTtsPreset("neutts")
+    ? "neutts"
+    : hasMili
+      ? "local"
+      : u?.neuttsSupported
+        ? SYSTEM_TTS_ENGINE
+        : "edge";
   const rawEngine = !savedEngine || isLegacyUnconfiguredDefault ? initial : savedEngine;
-  // 迁移设置后若目标电脑缺少离线模型，只用系统音色。
+  if ((!savedEngine || isLegacyUnconfiguredDefault) && !findTtsPreset("neutts") && hasMili) {
+    return { engine: "local", protocol: "local", model: "mili", voice: "suqing" };
+  }
+  // 迁移设置后若目标电脑缺少离线模型，优先回落到内置 MiliTTS，其次系统音色。
   if ((rawEngine === "m5" || rawEngine === "neutts") && !findTtsPreset(rawEngine)) {
+    if (hasMili) {
+      return { engine: "local", protocol: "local", model: "mili", voice: "suqing" };
+    }
     return { engine: SYSTEM_TTS_ENGINE, protocol: "system", voice: "" };
   }
   const system = rawEngine === "system" || rawEngine === "macos";
@@ -495,10 +512,24 @@ export function engineDisplayName(engine: string): string {
   return TTS_ENGINE_LABELS[engine] || engine;
 }
 
+export function savedLocalModelVoice(modelId: string): string {
+  const prevServices = (unifiedSettings()?.subcast.ttsServices as Record<string, Record<string, unknown>> | undefined) ?? {};
+  const modelVoices = (prevServices.local?.modelVoices as Record<string, string> | undefined) ?? {};
+  const saved = typeof modelVoices[modelId] === "string" ? modelVoices[modelId].trim() : "";
+  return localVoiceFor(modelId, saved || undefined);
+}
+
+export function ttsPreviewKey(profile: Pick<TtsProfile, "engine" | "voice" | "model">): string {
+  return profile.engine === "local" && profile.model
+    ? `${profile.engine}:${profile.model}:${profile.voice}`
+    : `${profile.engine}:${profile.voice}`;
+}
+
 export function formatTtsVoiceLabel(
   engine: string,
   voice: string,
-  macVoices: MacOsVoiceItem[] = []
+  macVoices: MacOsVoiceItem[] = [],
+  modelId?: string
 ): string {
   const engLabel = engineDisplayName(engine);
   if (!voice) return `${engLabel} · 默认`;
@@ -511,9 +542,10 @@ export function formatTtsVoiceLabel(
     return `${engLabel} · ${short.slice(0, 14)}`;
   }
   if (engine === "local") {
-    const model = TTS_VOICE_CATALOG.local.models?.find(m => localVoices(m.id).some(v => v.id === voice));
+    const explicit = modelId ? TTS_VOICE_CATALOG.local.models?.find((m) => m.id === modelId) : undefined;
+    const model = explicit ?? TTS_VOICE_CATALOG.local.models?.find((m) => localVoices(m.id).some((v) => v.id === voice));
     if (model) {
-      const rawLabel = localVoices(model.id).find(v => v.id === voice)?.label ?? "";
+      const rawLabel = localVoices(model.id).find((v) => v.id === voice)?.label ?? "";
       const short = rawLabel.split("（")[0].split("(")[0].trim();
       return model.label + (model.id === "melo" || !short ? "" : " · " + short);
     }
@@ -532,6 +564,8 @@ export async function persistTtsProfile(profile: TtsProfile, opts?: { rate?: num
   const u = unifiedSettings();
   if (!u) return;
   const prevServices = (u.subcast.ttsServices as Record<string, Record<string, unknown>>) ?? {};
+  const prevLocal = prevServices.local ?? {};
+  const prevModelVoices = (prevLocal.modelVoices as Record<string, string> | undefined) ?? {};
   const nextSubcast: Record<string, unknown> = {
     ...u.subcast,
     ttsEngine: profile.engine,
@@ -542,6 +576,9 @@ export async function persistTtsProfile(profile: TtsProfile, opts?: { rate?: num
         ...(prevServices[profile.engine] ?? {}),
         voice: profile.voice,
         ...(profile.model ? { model: profile.model } : {}),
+        ...(profile.engine === "local" && profile.model
+          ? { modelVoices: { ...prevModelVoices, [profile.model]: profile.voice } }
+          : {}),
         ...(profile.baseUrl ? { baseUrl: profile.baseUrl } : {}),
         ...(profile.resource ? { resource: profile.resource } : {}),
       },

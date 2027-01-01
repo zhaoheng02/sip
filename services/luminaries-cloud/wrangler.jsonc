@@ -1,0 +1,31 @@
+{
+  "$schema": "https://unpkg.com/wrangler@latest/config-schema.json",
+  "name": "sip-luminaries-cloud",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "r2_buckets": [
+    {
+      "binding": "LUMINARIES_BUCKET",
+      "bucket_name": "sip-luminaries"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DEMAND_DB",
+      "database_name": "sip-luminaries-demand",
+      "database_id": "fe3b86aa-623b-4e5f-87f2-fdcc2053bf6f"
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "rss.qiaomu.ai/api/luminaries/*",
+      "zone_name": "qiaomu.ai"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

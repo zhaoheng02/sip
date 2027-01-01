@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 定义单集时间和章节。 (pure domain types matching ext/sip-native JSON serialization)
- * [OUTPUT]: 插件清单与市场共用内置图标名。本机朗读报告模型大小与安装状态。区分 NeuTTS 本机安装、运行库支持和预设就绪。 模型预设附带官方地址。朗读预设标识密钥来源与复用状态。声明字幕、剪藏和模型配置的可选同步范围。OPDS 结果携带已核验的本机书号。同步范围可单独选择快捷提示词。 声明会话摘要、搜索命中、记忆来源和版本。声明小歪线索、全文阅读范围、协作回执与私密会话。声明阅读列表和书页授权范围。传递公版书原文语言。声明听读授权和待接续问答。声明会话摘要、搜索命中、记忆来源和版本。会话索引分开当前编号和历史标题。约定书库插件、传书、PDF 批注与术语类型。主动短聊引用可附原句和字幕起点。学习回顾和主动提醒开关独立。单篇导读、两段对读与练习追问分开传递。出处卡可携带已核对的前文和后文。练习材料含出处、题面、作答和已有译文。推荐保留原因编号和原始主题。主动建议和限时推荐带可定位的原句。区分网页剪藏与本地笔记。audioSubtitles 独立于视频字幕。PdfFonts 锁定导出时的中英文字体。简报 missingTranslations 计入未翻译的标题和导读。 VideoDownloadFeatures 描述片源与已校时的字幕样本。TaskStatus.download 保存实测字节和已绘字幕句数。MediaEpisode.isFavorite 标记列表中的收藏状态。MediaEpisode.matchedTitle 表示命中的译名。频道别名显示在 showTitle。日报 creativeHint 仅用于本次新建。reuseAction.creativeHint 仅用于重绘。previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SidebarSortMode/sidebarExpandedFolders、SocialVideoMeta/SocialLinkCard/HnMeta/HnDiscussionBundle/BilingualDisplayMode/BilingualOrder/BilingualStyle/autoBilingual、PersonalFeed 入库时间与内容活跃度字段（createdAt/articleCount/latestPublishedTs）、本地文件夹预览、多目录导入、单书同步策略、海报预览（含离线回退 `PosterResult.fallbackFont`）与偏好、漫步来源标记。exports TypeScript interfaces for RSS, HN, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
+ * [OUTPUT]: 插件清单与市场共用内置图标名。本机朗读报告目录、缓存大小与安装状态。区分 NeuTTS 本机安装、运行库支持和预设就绪。 模型预设附带官方地址。朗读预设标识密钥来源与复用状态。声明字幕、剪藏和模型配置的可选同步范围。OPDS 结果携带已核验的本机书号。同步范围可单独选择快捷提示词。 声明会话摘要、搜索命中、记忆来源和版本。声明小歪线索、全文阅读范围、协作回执与私密会话。声明阅读列表和书页授权范围。传递公版书原文语言。声明听读授权和待接续问答。声明会话摘要、搜索命中、记忆来源和版本。会话索引分开当前编号和历史标题。约定书库插件、传书、PDF 批注与术语类型。主动短聊引用可附原句和字幕起点。学习回顾和主动提醒开关独立。单篇导读、两段对读与练习追问分开传递。出处卡可携带已核对的前文和后文。练习材料含出处、题面、作答和已有译文。推荐保留原因编号和原始主题。主动建议和限时推荐带可定位的原句。区分网页剪藏与本地笔记。audioSubtitles 独立于视频字幕。PdfFonts 锁定导出时的中英文字体。简报 missingTranslations 计入未翻译的标题和导读。 VideoDownloadFeatures 描述片源与已校时的字幕样本。TaskStatus.download 保存实测字节和已绘字幕句数。MediaEpisode.isFavorite 标记列表中的收藏状态。MediaEpisode.matchedTitle 表示命中的译名。频道别名显示在 showTitle。日报 creativeHint 仅用于本次新建。reuseAction.creativeHint 仅用于重绘。previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SidebarSortMode/sidebarExpandedFolders、SocialVideoMeta/SocialLinkCard/HnMeta/HnDiscussionBundle/BilingualDisplayMode/BilingualOrder/BilingualStyle/autoBilingual、PersonalFeed 入库时间与内容活跃度字段（createdAt/articleCount/latestPublishedTs）、本地文件夹预览、多目录导入、单书同步策略、海报预览（含离线回退 `PosterResult.fallbackFont`）与偏好、漫步来源标记。exports TypeScript interfaces for RSS, HN, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
  * [POS]: Shared type contract between src/api/client.ts, src/store/appStore.ts, and all UI components
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1569,7 +1569,9 @@ export interface UnifiedSettings {
   useCohere?: boolean;
   neuttsSupported?: boolean;
   neuttsInstalled?: boolean;
-  localTts?: { supported: boolean; runtime: boolean; models: { id: string; bytes: number; installed: boolean }[] };
+  neuttsCachedBytes?: number;
+  ttsStorage?: string | null;
+  localTts?: { supported: boolean; runtime: boolean; models: { id: string; bytes: number; installed: boolean; bundled?: boolean }[] };
   crispasrInstalled?: boolean;
   hasImageCustomKey?: boolean;
   dataDir?: string;
@@ -2824,6 +2826,7 @@ export type ChannelSelection =
   | { mode: "comics"; pluginId?: string; label: string }
   | { mode: "comic-reader"; label: string }
   | { mode: "plugin-catalog"; pluginId: string; path?: string; label: string }
+  | { mode: "luminary"; personId: string; label: string }
   | { mode: "settings"; section?: SettingsSectionId; subTab?: string; label: string };
 
 // ── Desktop Community Plugin Marketplace (sip-plugin/v2.2) ───────────────────
@@ -3549,4 +3552,402 @@ export interface BackupStatus {
   pendingRestore: boolean;
   anomalyWarning: string | null;
   notice: BackupRestoreNotice | null;
+}
+
+// ── Luminaries (群星闪耀时 / 榜样人物追踪) ────────────────────────────────────
+export type LuminaryDomain =
+  | "ai-tech"
+  | "business-invest"
+  | "builders-thinkers"
+  | "leadership-state";
+
+export type LuminaryStatus = "active" | "classic";
+export type LuminaryTab = "firsthand" | "observer";
+export type LuminaryMediaType = "video" | "podcast" | "article" | "book" | "social";
+
+export interface LuminaryTimelineNode {
+  year: string;
+  event: string;
+}
+
+export interface LuminaryOfficialSource {
+  label: string;
+  platform: string;
+  url: string;
+}
+
+export interface LuminaryMetric {
+  label: string;
+  value: string;
+}
+
+export interface LuminaryMentalModel {
+  title: string;
+  desc: string;
+}
+
+export interface LuminaryFeatureChapter {
+  heading: string;
+  lead?: string | null;
+  paragraphs: string[];
+  pullQuote?: string | null;
+  imageUrl?: string | null;
+  imageCaption?: string | null;
+}
+
+export interface LuminaryDossier {
+  metrics: LuminaryMetric[];
+  summary: string[];
+  mentalModels: LuminaryMentalModel[];
+  mermaidTitle: string;
+  mermaidCode: string;
+  sourceUrl?: string | null;
+  aiGenerated: boolean;
+  updatedAt: number;
+  featureLead?: string | null;
+  featureReadTime?: string | null;
+  featureChapters?: LuminaryFeatureChapter[];
+}
+
+export interface LuminaryBook {
+  title: string;
+  titleZh?: string | null;
+  author: string;
+  year?: number | null;
+  relation: "authored" | "about" | "discovered";
+  blurb: string;
+  coverUrl?: string | null;
+  rating?: number | null;
+  searchQuery: string;
+  source?: string | null;
+  detailUrl?: string | null;
+}
+
+export interface LuminaryXProfile {
+  handle: string;
+  name: string;
+  bio: string;
+  bioZh?: string | null;
+  followers: number;
+  tweets: number;
+  avatarUrl?: string | null;
+  url: string;
+}
+
+export interface LuminaryXPost {
+  id: string;
+  text: string;
+  textZh?: string | null;
+  title: string;
+  url: string;
+  publishedAt: number;
+}
+
+export interface LuminaryBlogPost {
+  title: string;
+  titleZh?: string | null;
+  url: string;
+  summary: string;
+  summaryZh?: string | null;
+  publishedAt: number;
+  sourceName: string;
+}
+
+export interface LuminaryBlueskyPost {
+  text: string;
+  textZh?: string | null;
+  authorName: string;
+  authorHandle: string;
+  avatarUrl?: string | null;
+  url: string;
+  likes: number;
+  reposts: number;
+  createdAt: string;
+}
+
+export interface LuminaryLiveFeed {
+  personId: string;
+  fetchedAt: number;
+  xSignedIn: boolean;
+  xHandle?: string | null;
+  xProfile?: LuminaryXProfile | null;
+  xPosts: LuminaryXPost[];
+  blogPosts: LuminaryBlogPost[];
+  blueskyPosts: LuminaryBlueskyPost[];
+  translationEngine?: string | null;
+}
+
+export interface LuminaryAltSource {
+  label: string;
+  platform: string;
+  url: string;
+}
+
+export interface LuminaryItem {
+  id: string;
+  personId: string;
+  tab: LuminaryTab;
+  mediaType: LuminaryMediaType;
+  platform: string;
+  title: string;
+  titleZh?: string | null;
+  url: string;
+  thumbnailUrl?: string | null;
+  altSources: LuminaryAltSource[];
+  authorOrHost?: string | null;
+  publishedYear?: number | null;
+  publishedAt: number;
+  duration?: string | null;
+  featured: boolean;
+  whyWatch?: string | null;
+  takeaways: string[];
+  themes: string[];
+  curationSource: "editorial" | "auto" | "user";
+  createdAt: number;
+}
+
+export interface LuminaryArchiveSource {
+  kind: "qiaomu_archive" | "silicon_valley_tech" | "jensentalks" | string;
+  baseUrl: string;
+  label: string;
+  lang: string;
+}
+
+export interface LuminaryArchiveEpisode {
+  id: string;
+  personId: string;
+  dedupKey: string;
+  sourceKind: string;
+  slug?: string | null;
+  youtubeId?: string | null;
+  title: string;
+  titleZh?: string | null;
+  channel?: string | null;
+  dateStr?: string | null;
+  year?: number | null;
+  durationSec?: number | null;
+  kind?: string | null;
+  tags: string[];
+  description?: string | null;
+  url: string;
+  thumbnailUrl?: string | null;
+  deepreadUrl?: string | null;
+  transcriptUrl?: string | null;
+  hasTranscript: boolean;
+  hasDeepread: boolean;
+  isPick: boolean;
+  pickWhy?: string | null;
+  pickWhyZh?: string | null;
+}
+
+export interface LuminaryArchiveQuote {
+  id: string;
+  personId: string;
+  textEn: string;
+  textZh?: string | null;
+  year?: number | null;
+  dateStr?: string | null;
+  kind?: string | null;
+  sourceTitle?: string | null;
+  sourceUrl?: string | null;
+  youtubeId?: string | null;
+  timestampSec?: number | null;
+}
+
+export interface LuminaryArchivePrediction {
+  id: string;
+  personId: string;
+  claimEn: string;
+  claimZh?: string | null;
+  quoteEn?: string | null;
+  saidDate?: string | null;
+  deadline?: string | null;
+  status: "kept" | "late" | "missed" | "open" | string;
+  topic?: string | null;
+  outcomeEn?: string | null;
+  outcomeZh?: string | null;
+  sourceTitle?: string | null;
+  sourceUrl?: string | null;
+  isAuto: boolean;
+}
+
+export interface LuminaryArchiveTheme {
+  key: string;
+  title: string;
+  titleEn?: string | null;
+  intro: string;
+  count: number;
+  peakYear?: number | null;
+  freqByYear: [number, number][];
+}
+
+export interface LuminaryArchiveEssay {
+  id: string;
+  title: string;
+  titleZh?: string | null;
+  stance: "tribute" | "philosophy" | "criticism" | "essay" | string;
+  summary?: string | null;
+  url: string;
+  sourceLabel?: string | null;
+  publishedDate?: string | null;
+}
+
+export interface LuminaryArchiveMentionedBook {
+  title: string;
+  titleZh?: string | null;
+  author?: string | null;
+  year?: number | null;
+  note?: string | null;
+  quoteEn?: string | null;
+  episodeTitle?: string | null;
+  episodeUrl?: string | null;
+  coverUrl?: string | null;
+  detailUrl?: string | null;
+  mentionCount?: number | null;
+  searchQuery: string;
+}
+
+export interface LuminaryArchiveMentionedMovie {
+  title: string;
+  titleZh?: string | null;
+  meta?: string | null;
+  note?: string | null;
+  quoteEn?: string | null;
+  episodeTitle?: string | null;
+  episodeUrl?: string | null;
+  posterUrl?: string | null;
+  detailUrl?: string | null;
+}
+
+export interface LuminaryArchiveSummary {
+  personId: string;
+  syncedAt: number;
+  totalEpisodes: number;
+  totalDeepreads: number;
+  totalTranscripts: number;
+  totalQuotes: number;
+  totalPredictions: number;
+  totalAutoPredictions: number;
+  totalThemes: number;
+  totalEssays: number;
+  totalMentionedBooks: number;
+  totalMentionedMovies: number;
+  sources: LuminaryArchiveSource[];
+  themes: LuminaryArchiveTheme[];
+  essays: LuminaryArchiveEssay[];
+  mentionedBooks: LuminaryArchiveMentionedBook[];
+  mentionedMovies: LuminaryArchiveMentionedMovie[];
+  years: number[];
+  kinds: string[];
+  topTags: [string, number][];
+}
+
+export interface LuminaryArchiveTranscriptSegment {
+  sec: number;
+  text: string;
+}
+
+export interface LuminaryArchiveContent {
+  mode: "deepread" | "transcript";
+  title: string;
+  titleZh?: string | null;
+  markdown?: string | null;
+  segments: LuminaryArchiveTranscriptSegment[];
+  videoUrl?: string | null;
+  sourceUrl?: string | null;
+  cached?: boolean;
+}
+
+export interface LuminaryEntityCandidate {
+  qid: string;
+  name: string;
+  nameEn: string;
+  aliases: string[];
+  description: string;
+  birthYear?: number | null;
+  deathYear?: number | null;
+  status: "active" | "classic";
+  domain: LuminaryDomain;
+  avatarUrl?: string | null;
+  officialSources: LuminaryOfficialSource[];
+  sitelinks: number;
+  inCloud: boolean;
+  localId?: string | null;
+}
+
+export interface LuminaryLocalMentions {
+  personId: string;
+  articles: {
+    id: string;
+    title: string;
+    feedTitle: string;
+    url: string;
+    publishedAt: number;
+    read: boolean;
+    starred: boolean;
+  }[];
+  books: {
+    id: string;
+    title: string;
+    author: string;
+    format: string;
+    progress?: number | null;
+    highlightCount: number;
+  }[];
+}
+
+export interface LuminarySummary {
+  id: string;
+  slug: string;
+  name: string;
+  nameEn: string;
+  aliases: string[];
+  tagline: string;
+  domain: LuminaryDomain;
+  status: LuminaryStatus;
+  origin: "official" | "custom";
+  avatarUrl?: string | null;
+  signatureQuote?: string | null;
+  themes: string[];
+  followed: boolean;
+  followedAt: number;
+  firsthandCount: number;
+  observerCount: number;
+  featuredCount: number;
+  hasArchive?: boolean;
+  archiveEpisodeCount?: number;
+  qid?: string | null;
+  localOnly?: boolean;
+  enrichmentLevel?: string;
+  updatedAt: number;
+}
+
+export interface LuminaryDetail {
+  id: string;
+  slug: string;
+  name: string;
+  nameEn: string;
+  aliases: string[];
+  tagline: string;
+  domain: LuminaryDomain;
+  status: LuminaryStatus;
+  origin: "official" | "custom";
+  avatarUrl?: string | null;
+  bio: string;
+  signatureQuote?: string | null;
+  themes: string[];
+  timeline: LuminaryTimelineNode[];
+  officialSources: LuminaryOfficialSource[];
+  dossier?: LuminaryDossier | null;
+  books?: LuminaryBook[];
+  archiveSources?: LuminaryArchiveSource[];
+  followed: boolean;
+  followedAt: number;
+  cloudVersion: string;
+  syncedAt: number;
+  qid?: string | null;
+  localOnly?: boolean;
+  enrichmentLevel?: string;
+  updatedAt: number;
+  items: LuminaryItem[];
 }

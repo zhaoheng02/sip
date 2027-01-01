@@ -671,10 +671,27 @@ impl BookDb {
             .unwrap_or_else(|| serde_json::json!({ "strokes": [], "textBoxes": [] }))
     }
 
+    pub fn get_pdf_markup_updated_at(&self, book_id: &str) -> i64 {
+        let key = format!("pdf_markup_updated_at:{book_id}");
+        self.get_kv(&key)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0)
+    }
+
     pub fn save_pdf_markup(
         &self,
         book_id: &str,
         payload: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.save_pdf_markup_with_ts(book_id, payload, now)
+    }
+
+    pub fn save_pdf_markup_with_ts(
+        &self,
+        book_id: &str,
+        payload: &serde_json::Value,
+        updated_at: i64,
     ) -> Result<serde_json::Value> {
         let strokes: Vec<serde_json::Value> = payload
             .get("strokes")
@@ -716,6 +733,9 @@ impl BookDb {
         });
         let key = format!("pdf_markup:{book_id}");
         self.set_kv(&key, &serde_json::to_string(&clean)?)?;
+        let ts_key = format!("pdf_markup_updated_at:{book_id}");
+        self.set_kv(&ts_key, &updated_at.max(0).to_string())?;
+        self.mark_sync_dirty();
         Ok(clean)
     }
 

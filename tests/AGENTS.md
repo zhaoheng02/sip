@@ -2,6 +2,7 @@
 > L2 | Parent: ../AGENTS.md
 
 PodcastSubcastMigrationFixture.tsx: 挂载真实 `StreamList` 与多年度合成播客数据，供 `PodcastSubcastMigration.test.tsx` 验证排序、日历定位与批量标已听/未听交互。
+MacosInstall.test.ts: 验证 macOS 磁盘镜像与 AppTranslocation 提示触发条件、文案键映射、目标旧版替换分类及四语 `macInstall` 占位符格式化。
 PodcastSubcastMigration.test.tsx: 验证 SubCast 播客体验移植四项能力（正/倒序切换、按月日历翻年筛选、加载更早历史联动刷新、单集/整档/批量标已听未听与已听筛选）。
 ShelfPlan.test.ts: 验证跨筛选去重、撤销、重读及解除关联。
 PluginMarketplaceFixture.tsx: 模拟热榜慢请求、失败和重试。模拟论文目录与本机图标保存。桌面端社区插件市场无副作用内存夹具。
@@ -176,8 +177,8 @@ AiErrorGuidanceFixture.tsx: 向错误引导测试提供可复现的失败场景�
 NotesUx.test.tsx: 验证笔记与记忆卡片的点击、关闭和返回。
 HnSummaryV2.test.ts: 验证讨论速读及列表文本解码。
 CustomProvider.tsx: 用合成模型目录与测试回执验证自定义协议。
-M5Voices.tsx: 模拟导入和取消选目录。提供已安装和未安装模型。模拟 NeuTTS 下载前后的预设变化。 提供 DeepSeek 转写密钥状态与试听回执。显示回写的高亮开关。在合成设置下核对五个音色的试听请求与保存结果。
-TtsUnified.test.ts: 验证导入、删除与重试、更多、切换模型与预览音色。核对 NeuTTS 下载后启用、显式选择和首次切换。 测试 DeepSeek 音色与开通入口。核对自定义协议的保留和切换。验证读法、标点、双语缺段与设置回写。核对 M5 音色与文本边界。验证跨阅读场景的朗读行为。
+M5Voices.tsx: 模拟独立目录与本地缓存。模拟导入和取消选目录。提供已安装和未安装模型。模拟 NeuTTS 下载前后的预设变化。 提供 DeepSeek 转写密钥状态与试听回执。显示回写的高亮开关。在合成设置下核对五个音色的试听请求与保存结果。
+TtsUnified.test.ts: 覆盖 Pokka 双版本切换、目录恢复与 NeuTTS 补齐提示。验证导入、删除与重试、更多、切换模型与预览音色。核对 NeuTTS 下载后启用、显式选择和首次切换。 测试 DeepSeek 音色与开通入口。核对自定义协议的保留和切换。验证读法、标点、双语缺段与设置回写。核对 M5 音色与文本边界。验证跨阅读场景的朗读行为。
 highlightAnchor.test.ts: 交叉、空格、换色、移动和替换文档不复用过时位置。验证选文锚点的重定位。
 I18n.test.ts: 验证界面语言切换和翻译。
 articleContextMenu.test.ts: 验证文章右键菜单。

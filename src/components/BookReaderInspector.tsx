@@ -411,6 +411,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
     turnIdx?: number;
     style: InfographicStyleId;
     ratio: ImageAspectRatio;
+    skipContextEnrich?: boolean;
   } | null>(null);
 
   async function runBookImageGen(
@@ -420,13 +421,20 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
     overrideRatio?: ImageAspectRatio,
     rawPrompt?: string,
     overrideStyle?: InfographicStyleId,
-    opts?: { isInfographic?: boolean; isDrawMode?: boolean; persistRatio?: boolean }
+    opts?: {
+      isInfographic?: boolean;
+      isDrawMode?: boolean;
+      persistRatio?: boolean;
+      attachedQuote?: string | null;
+      skipContextEnrich?: boolean;
+    }
   ) {
     if (!promptText.trim() || bookImageGen.busy()) return;
     if (overrideRatio && opts?.persistRatio !== false) bookImageGen.setRatio(overrideRatio);
     const book = props.book();
     const bookId = book.id;
     const originSessionId = activeSessionId() || undefined;
+    const prevTurns = [...(activeSession()?.turns ?? [])];
     if (turnIdx !== undefined) aiDrawingTurnIdx.set(turnIdx);
     appendPersistedBookTurn(
       bookId,
@@ -444,6 +452,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
         title: `${book.title}${props.currentChapter() ? ` · ${props.currentChapter()}` : ""}`,
         body: ctx?.text || "",
         kindLabel: "电子书",
+        conversationTurns: prevTurns,
+        attachedQuote: opts?.attachedQuote,
+        skipContextEnrich: opts?.skipContextEnrich,
         aspectRatio: overrideRatio,
         style: overrideStyle,
         isInfographic: opts?.isInfographic,
@@ -481,7 +492,8 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   }
 
   function openBookImageRedraw(image: AiImageArtifactData) {
-    const basePrompt = image.rawPrompt || image.prompt || `《${props.book().title}》核心视觉图解`;
+    const rawPrompt = image.rawPrompt || image.prompt || `《${props.book().title}》核心视觉图解`;
+    const basePrompt = image.prompt || rawPrompt;
     const style =
       image.style && image.style !== "auto"
         ? normalizeInfographicStyle(image.style)
@@ -489,9 +501,10 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
     imageSetupTarget.set({
       mode: "redraw",
       prompt: basePrompt,
-      rawPrompt: basePrompt,
+      rawPrompt,
       style,
       ratio: image.aspectRatio,
+      skipContextEnrich: Boolean(image.prompt && image.rawPrompt && image.prompt !== image.rawPrompt),
     });
   }
 
@@ -946,9 +959,10 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       bookAttachedQuote.set(null);
       bookPastedBlocks.set([]);
       morePromptsOpen.set(false);
-      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(q) || q);
-      await runBookImageGen(promptText, q, undefined, undefined, q, undefined, {
+      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(expanded) || expanded);
+      await runBookImageGen(promptText, q, undefined, undefined, expanded, undefined, {
         isDrawMode: aiChatMode() === "draw",
+        attachedQuote: attached,
       });
       return;
     }
@@ -2571,7 +2585,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 ratio,
                 target.rawPrompt,
                 style,
-                { isInfographic: true, persistRatio: saveAsDefault }
+                {
+                  isInfographic: true,
+                  persistRatio: saveAsDefault,
+                  skipContextEnrich: target.skipContextEnrich,
+                }
               );
             }}
           />

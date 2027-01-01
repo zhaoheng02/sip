@@ -1,0 +1,111 @@
+{
+  "schemaVersion": "1.0",
+  "note": "Verified YouTube video metadata (via oEmbed) and primary web sources for Bruce Lee (Q16397).",
+  "evidence": [
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee: The Lost Interview | Pierre Berton Show 1971",
+      "url": "https://www.youtube.com/watch?v=ER5Z_MyUkJQ",
+      "content": "1971年12月9日香港录制、皮埃尔·伯顿主持的《Pierre Berton Show》李小龙专访录像，涵盖好莱坞亚裔角色困境、功夫哲学与自我表达。oEmbed author: BRUCE LEE ☯ MANIA."
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee Interview (Pierre Berton Show, 1971)",
+      "url": "https://www.youtube.com/watch?v=uk1lzkH-e4U",
+      "content": "Pierre Berton Show 1971 李小龙专访备用源。oEmbed author: Calpeper Minutemen."
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee - Be Water [Longstreet]",
+      "url": "https://www.youtube.com/watch?v=bsavc5l9QR4",
+      "content": "1971年美剧《Longstreet》第一集片段，李小龙饰演 Li Tsung 并说出 'Be water, my friend'。"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee's Hollywood Screen Test (1965)",
+      "url": "https://www.youtube.com/watch?v=nNb48zRyOvM",
+      "content": "1965年李小龙24岁时的好莱坞试镜影像，展示英文表达、传统功夫招式与速度控制，促成《青蜂侠》加藤一角。"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "What Bruce Lee can teach us about living fully | Shannon Lee (TED)",
+      "url": "https://www.youtube.com/watch?v=TSDOXxlT0U0",
+      "content": "TED 演讲：女儿李香凝（Shannon Lee）梳理父亲李小龙关于自我认识、行动与情绪流动的思考。"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee: A Life – Matthew Polly | CUNY Lecture (2019)",
+      "url": "https://www.youtube.com/watch?v=rag2T98qcjo",
+      "content": "传记作家 Matthew Polly 在纽约市立大学（CUNY）讲座，基于十年研究与百余位亲历者访谈拆解史实与神话。"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bruce Lee: A Life Author Matt Polly | The Kung Fu Genius Podcast #3",
+      "url": "https://www.youtube.com/watch?v=5cJPL431_SA",
+      "content": "The Kung Fu Genius 播客第 3 期长谈 Matthew Polly，讨论咏春师承年限、实战记录与死因争议。"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Bao Nguyen - Be Water (A Bruce Lee Story) | Artist Decoded #162",
+      "url": "https://www.youtube.com/watch?v=5NobZYbptHc",
+      "content": "ESPN《30 for 30: Be Water》导演鲍阮谈档案影像筛选、族裔语境与叙事取舍。"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "'Be Water' Pre-show with Bao Nguyen, W. Kamau Bell, & Steve Aoki | ESPN 30 for 30",
+      "url": "https://www.youtube.com/watch?v=keBa-_o5jlE",
+      "content": "ESPN 纪录片《Be Water》首映前圆桌，讨论李小龙对亚裔美国人形象与流行文化的作用。"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "'Be Water' director on Bruce Lee's message for the world today | Jalen & Jacoby Aftershow",
+      "url": "https://www.youtube.com/watch?v=_Dbir4BF_1c",
+      "content": "ESPN 映后访谈，导演鲍阮阐释李小龙在身份认同与跨文化协作中的处境。"
+    },
+    {
+      "kind": "web",
+      "engine": "youtube",
+      "title": "Shannon Lee on Bruce Lee's Life Story, Philosophy & Legacy | Dregs One",
+      "url": "https://www.youtube.com/watch?v=PJ1JkKdBHgw",
+      "content": "李香凝深度访谈，回顾父亲在西雅图、奥克兰与香港时期的真实日常与家庭记忆。"
+    },
+    {
+      "kind": "web",
+      "engine": "web",
+      "title": "Bruce Lee Official Archive",
+      "url": "https://brucelee.com/",
+      "content": "李小龙家族与基金会维护的官方资料站。"
+    },
+    {
+      "kind": "web",
+      "engine": "wikipedia",
+      "title": "Jeet Kune Do - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Jeet_Kune_Do",
+      "content": "截拳道（Jeet Kune Do）源流、训练方法与去形式化原则。"
+    },
+    {
+      "kind": "web",
+      "engine": "wikipedia",
+      "title": "Enter the Dragon - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Enter_the_Dragon",
+      "content": "1973年合拍片《龙争虎斗》制作预算约 85 万美元，全球累计票房估计约 4 亿美元。"
+    },
+    {
+      "kind": "web",
+      "engine": "wikipedia",
+      "title": "The Game of Death - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/The_Game_of_Death",
+      "content": "李小龙生前未完成的电影项目《死亡游戏》及 1978 年嘉禾拼贴上映版背景。"
+    }
+  ]
+}

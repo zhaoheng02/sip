@@ -1,5 +1,5 @@
 // [INPUT]: 统一设置给出本机模型。任务列表提供扩展和桌面共用的下载进度。
-// [OUTPUT]: 可从缓存或文件夹导入。默认展示两个轻量模型、已安装项与当前选择。下载不切换音色。在管理列表逐项确认删除本机副本。
+// [OUTPUT]: 支持自定模型目录，从缓存或文件夹导入。默认展示两个轻量模型、已安装项与当前选择。下载不切换音色。在管理列表逐项确认删除本机副本。
 // [POS]: SettingsTtsSection 负责试听、导入和保存。这里管理本机模型。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import { computed, signal, Text, View } from "nsh";
@@ -24,11 +24,11 @@ export function LocalVoiceModels(props: {
   void sipApi.localVoiceSources().then(result => sources.set(result)).catch(() => {});
   const missing = (id: string) => models().some(m => m.id === id && !m.installed);
   const cached = computed(() => sources().cached.filter(source => missing(source.id)));
-  const canPick = computed(() => sources().folder && (missing("pokka") || missing("mili")));
+  const canPick = computed(() => sources().folder && (missing("pokka") || missing("pokka-full") || missing("mili")));
   const neu = computed(() => !!unifiedSettings()?.ttsPresets?.some(p => p.id === "neutts"));
   const task = computed(() => activeTasks().find(task => task.id.startsWith("local-tts:") && !task.done));
   const installed = computed(() => {
-    const list = models().filter(m => m.installed && task()?.id !== "local-tts:" + m.id);
+    const list = models().filter(m => m.installed && !m.bundled && task()?.id !== "local-tts:" + m.id);
     if (unifiedSettings()?.neuttsInstalled) {
       list.unshift({ id: "neutts", label: "NeuTTS Mini 1", bytes: 94_998_216, installed: true });
     }
@@ -39,6 +39,28 @@ export function LocalVoiceModels(props: {
     expanded() || m.id === "pokka" || m.id === "mili" || m.installed || props.current() === m.id || task()?.id === "local-tts:" + m.id
   ));
   const canExpand = computed(() => models().some(m => !m.installed && m.id !== "pokka" && m.id !== "mili" && props.current() !== m.id));
+
+  async function changeStorage(reset: boolean) {
+    if (busy() || task()) return;
+    busy.set(true);
+    try {
+      const settings = await sipApi.selectVoiceStorage(reset);
+      const current = unifiedSettings();
+      if (!settings || !current) return;
+      const id = props.current();
+      const wasLocal = models().some(m => m.id === id);
+      unifiedSettings.set({
+        ...current, ttsStorage: settings.ttsStorage, localTts: settings.localTts,
+        neuttsInstalled: settings.neuttsInstalled, ttsPresets: settings.ttsPresets,
+      });
+      pending.set("");
+      managing.set(false);
+      if ((wasLocal && !models().some(m => m.id === id && m.installed)) ||
+          (id === "neutts" && !neu())) props.removed(id);
+    } catch (error) {
+      notify(String(error), "error");
+    } finally { busy.set(false); }
+  }
 
   async function importVoice(cache = "") {
     if (busy() || task()) return;
@@ -170,6 +192,20 @@ export function LocalVoiceModels(props: {
             </View>
           )}
         </Each>
+      </If>
+      <If when={sources().folder}>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Text class="flex-1 text-xs text-muted-foreground">{unifiedSettings()?.ttsStorage || t("offlineVoice.defaultFolder")}</Text>
+          <SipButton testID="tts-storage-pick" variant="secondary" size="xs"
+            label={t("offlineVoice.changeFolder")} disabled={() => busy() || !!task()}
+            onPress={() => void changeStorage(false)} />
+          <If when={!!unifiedSettings()?.ttsStorage}>
+            <SipButton testID="tts-storage-reset" variant="secondary" size="xs"
+              label={t("offlineVoice.resetFolder")} disabled={() => busy() || !!task()}
+              onPress={() => void changeStorage(true)} />
+          </If>
+        </View>
+        <Text class="text-xs text-muted-foreground">{t("offlineVoice.folderHint")}</Text>
       </If>
     </View>
   );

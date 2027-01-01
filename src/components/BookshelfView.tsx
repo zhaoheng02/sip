@@ -20,6 +20,7 @@ import { t } from "../utils/i18n";
 import {
   activeChannel,
   notify,
+  notifyFileSaved,
   escapeDismissTick,
   selectChannel,
   sidebarVisible,
@@ -232,8 +233,38 @@ function ShelfContent(props: { onDiscover: () => void; register: (f: ShelfFinder
     }
   }
 
+  async function handleSaveBookAs(book: BookItem) {
+    const rawExtSource = (book.fileName || book.filePath || "").split(".").pop()?.trim().toLowerCase() || "";
+    const ext = (rawExtSource && rawExtSource.length <= 6 ? rawExtSource : book.format || "pdf")
+      .toLowerCase()
+      .replace(/^\./, "");
+    const safeBase = (book.title || book.fileName || "Sip-Book")
+      .replace(/[\/\\:*?"<>|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80)
+      .replace(/\.+$/, "");
+    const suffix = `.${ext}`;
+    const stem = safeBase.toLowerCase().endsWith(suffix)
+      ? safeBase.slice(0, -suffix.length).trim()
+      : safeBase;
+    const defaultName = `${stem || "Sip-Book"}${suffix}`;
+    try {
+      const picked = await sipApi.pickSaveFile({
+        prompt: t("moreMenu.saveAsPrompt"),
+        defaultName,
+      });
+      if (!picked?.path) return;
+      const res = await sipApi.saveBookAs(book.id, picked.path);
+      notifyFileSaved(t("moreMenu.saveAsDone", { path: res.path }), res.path);
+    } catch (e) {
+      notify(t("moreMenu.saveAsFailed", { error: String(e).replace(/^Error:\s*/i, "") }), "error");
+    }
+  }
+
   function openBookContextMenu(book: BookItem, pos: { x: number; y: number }) {
     const key=localKey(book.id,book.fileHash)
+    const canSaveAs = book.format.toLowerCase() !== "legado" && Boolean(book.filePath || book.remotePath);
     const items: MenuItem[] = [
       {label:word('action'),onSelect:()=>{const b=desk.index().get(key);if(b)desk.select(b)}},
       {label:word('assign'),onSelect:()=>desk.assign([key])},
@@ -250,6 +281,7 @@ function ShelfContent(props: { onDiscover: () => void; register: (f: ShelfFinder
       },
       { label: "查看本书划线", onSelect: () => selectedId.set(book.id) },
       { label: "复制 Markdown 阅读笔记", onSelect: () => void handleExportNote(book) },
+      ...(canSaveAs ? [{ label: t("moreMenu.saveAs"), onSelect: () => void handleSaveBookAs(book) }] : []),
       { type: "separator" },
       {
         label: "标记为「在读」",

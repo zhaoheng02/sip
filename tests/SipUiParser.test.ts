@@ -18,7 +18,7 @@ import {
   splitAiArtifactSegments,
   tryConvertAsciiTreeToMermaidMindmap,
 } from "../src/utils/aiArtifacts";
-import { detectImageIntent } from "../src/components/AiChatPrimitives";
+import { detectImageIntent, enrichImagePromptWithContext } from "../src/components/AiChatPrimitives";
 import { assistantAnswerText } from "../src/utils/assistantNextStep";
 import { SIP_THEMES } from "../src/utils/tokens";
 
@@ -322,4 +322,74 @@ test("formatRecallSubmission 与 Markdown/TTS 投影正确携带理由、把握�
   const speech = sipUiToSpeechText(card, { recall: { [item.id]: { revealed: false } } });
   expect(speech).toContain("新场景选哪个方案");
   expect(speech).not.toContain("瓶颈在重复计算");
+});
+
+test("enrichImagePromptWithContext 在伴读中优先使用上一轮回答或选文，跳过报错与独立画图提示", () => {
+  const turns = [
+    { role: "user" as const, content: "什么是元认知 AI？" },
+    {
+      role: "assistant" as const,
+      content: "<think>内部推理</think>元认知 AI 不是直接给答案，而是帮人审视自己如何使用知识。" + "细节".repeat(120) + "真正的成熟是知道什么时候坚持，什么时候重新审视。",
+    },
+    { role: "assistant" as const, content: "生图失败：网络超时" },
+    { role: "assistant" as const, content: "```sip-image\n{\"fileUrl\":\"file:///tmp/a.png\"}\n```" },
+  ];
+
+  const explained = enrichImagePromptWithContext("生成一张图片解释", {
+    title: "该怀疑时就怀疑：元认知 AI",
+    body: "论文正文摘录",
+    kindLabel: "电子书",
+    conversationTurns: turns,
+  });
+  expect(explained).toContain("什么是元认知 AI？");
+  expect(explained).toContain("元认知 AI 不是直接给答案");
+  expect(explained).toContain("什么时候重新审视");
+  expect(explained).not.toContain("内部推理");
+  expect(explained).not.toContain("生图失败");
+  expect(explained).not.toContain("论文正文摘录");
+
+  for (const shortCmd of ["画一张图解释一下", "配一张图说明", "画张图"]) {
+    const out = enrichImagePromptWithContext(shortCmd, {
+      title: "该怀疑时就怀疑",
+      body: "论文正文摘录",
+      conversationTurns: turns,
+    });
+    expect(out).toContain("元认知 AI 不是直接给答案");
+  }
+
+  const fromBodyFallback = enrichImagePromptWithContext("生成一张图片解释", {
+    title: "元认知论文",
+    body: "正文探讨了集体决策中的信心校准机制。",
+    kindLabel: "电子书",
+    conversationTurns: [],
+  });
+  expect(fromBodyFallback).toContain("信心校准机制");
+
+  const explicitDoc = enrichImagePromptWithContext("把这篇文章画成信息图", {
+    title: "元认知论文",
+    body: "正文探讨了集体决策中的信心校准机制。",
+    kindLabel: "文章",
+    conversationTurns: turns,
+  });
+  expect(explicitDoc).toContain("信心校准机制");
+  expect(explicitDoc).not.toContain("元认知 AI 不是直接给答案");
+
+  const quoted = enrichImagePromptWithContext("生成一张图片解释", {
+    title: "元认知论文",
+    body: "正文探讨了集体决策中的信心校准机制。",
+    conversationTurns: turns,
+    attachedQuote: "只画我选中的这一段关于同行反馈的摘录。",
+  });
+  expect(quoted).toContain("只画我选中的这一段关于同行反馈的摘录");
+  expect(quoted).not.toContain("元认知 AI 不是直接给答案");
+
+  for (const standalone of ["画一只橘猫在草地上打滚", "生成一个小狗", "Draw a cute cat"]) {
+    expect(
+      enrichImagePromptWithContext(standalone, {
+        title: "元认知论文",
+        body: "正文探讨了集体决策中的信心校准机制。",
+        conversationTurns: turns,
+      })
+    ).toBe(standalone);
+  }
 });

@@ -1,27 +1,33 @@
 /**
  * [INPUT]: depends on expect, test from "nsh/test", ttsText, and ttsCatalog
- * [OUTPUT]: 验证本机导入、管理列表、删除确认、重试与重新下载。校验推荐、已安装、折叠与跨模型试听。核对 NeuTTS 下载后启用、显式选择和首次切换。 核对 DeepSeek 复用、音色、开通链接和推荐顺序。验证短句原文与语音分离、双语选择与高亮开关。 核对手机端同款 M5 预设顺序与分段。verifies Markdown/HTML speech cleaning, adaptive engine chunking, fingerprint progress resume, recent-8 deduplication, word-timing estimation, and voice label formatting
+ * [OUTPUT]: 验证完整版与 Mini 并存、目录切换、按需补齐、本机导入、管理列表、删除确认、重试与重新下载。校验推荐、已安装、折叠与跨模型试听。核对 NeuTTS 下载后启用、显式选择和首次切换。 核对 DeepSeek 复用、音色、开通链接和推荐顺序。验证短句原文与语音分离、双语选择与高亮开关。 核对手机端同款 M5 预设顺序与分段。verifies Markdown/HTML speech cleaning, adaptive engine chunking, fingerprint progress resume, recent-8 deduplication, word-timing estimation, and voice label formatting
  * [POS]: Automated regression suite guarding Sip's unified read-aloud TTS architecture
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { asrKeyUrl, modelKeyUrl } from "../src/utils/providerKeys";
 import { compileSpeech, engineSupportsScripts, speechPlan, speechCut } from "../src/utils/speechPlan"
 import { expect, open, test } from "nsh/test";
+import { sipSettings, unifiedSettings } from "../src/store/appStore";
+import { buildTtsEngineGroups, chipKeyForProfile } from "../src/components/TtsVoicePopover";
 import {
   cleanTtsChoice, ttsRecommendation, ttsVoiceId, localVoices,
   formatTtsVoiceLabel,
   normalizeRecentChoices,
   prependRecentChoice,
+  resolveActiveTtsProfile,
   TTS_VOICE_CATALOG,
   getTtsModelOptions,
   TTS_PREVIEW_EN,
   TTS_PREVIEW_ZH,
+  ttsPreviewKey,
   ttsPreviewTextForVoice,
 } from "../src/utils/ttsCatalog";
 import {
   buildWindowRange,
   isOfflineTtsEngine,
   sipTts,
+  splitTtsPlaybackRate,
+  ttsSupportsSpeedAbove2,
 } from "../src/utils/ttsController";
 import {
   articleSpeechBlocks, chunkingForEngine,
@@ -225,6 +231,30 @@ test("ttsPreviewTextForVoice picks concise Chinese or English sample text by voi
   expect(ttsPreviewTextForVoice("elevenlabs", "6WwXjDDEMyNmFG95zycZ")).toBe(TTS_PREVIEW_EN);
 });
 
+test("完整版与 Mini 可独立选择，换目录保留原存储并更新 NeuTTS 提示", async () => {
+  using app = await open("./M5Voices.tsx", { locale: "zh-CN" });
+  await app.waitFor("id:tts-cache-pokka-full");
+  await app.press("id:tts-cache-pokka-full");
+  await app.waitFor("id:tts-local-pokka-full");
+  await app.press("id:tts-local-pokka-full");
+  await app.waitFor("text:model:pokka-full");
+  await app.waitFor("id:tts-voice-chip-auto");
+  await app.press("id:tts-local-pokka");
+  await app.waitFor("text:model:pokka");
+  await app.press("id:tts-storage-pick");
+  await app.waitFor("text:D:/Example/Sip-TTS");
+  await app.waitFor("text:protocol:system");
+  await app.waitFor("id:tts-cache-pokka-q8");
+  await app.waitFor("text:补齐并启用 NeuTTS Mini 1 · 预计 17 MB");
+  expect(app.shows("id:tts-local-pokka-full")).toBe(false);
+  await app.press("id:tts-storage-reset");
+  await app.waitFor("id:tts-engine-neutts");
+  expect(app.shows("id:tts-storage-reset")).toBe(false);
+  expect(app.shows("id:tts-cache-pokka-q8")).toBe(false);
+  expect(ttsSupportsSpeedAbove2("local", "pokka-full")).toBe(false);
+  expect(splitTtsPlaybackRate(2.5, "local", "pokka-full")).toEqual({ synthRate: 1, playRate: 2 });
+});
+
 test("导入本机缓存前可取消选目录，导入后保留当前引擎", async () => {
   using app = await open("./M5Voices.tsx", { locale: "zh-CN" });
   await app.waitFor("id:tts-local-manage");
@@ -381,7 +411,8 @@ test("NeuTTS 本机可用时排首位。保留显式选择，切换时使用独�
   await app.waitFor("text:saved:edge/zh-CN-YunxiNeural");
   await app.press("id:tts-engine-neutts");
   await app.waitFor("text:saved:neutts/wei");
-  for (const id of ["wei", "mei", "hao"]) {
+  await app.waitFor("text:preview:neutts/wei");
+  for (const id of ["mei", "hao"]) {
     await app.press("id:tts-voice-chip-" + id);
     await app.waitFor("text:preview:neutts/" + id);
     await app.waitFor("text:saved:neutts/" + id);
@@ -408,8 +439,9 @@ test("Mac 已有设置保持原样，手动选择 M5 后逐个试听并保存五
   await app.waitFor("text:highlight:true");
   await app.press("id:tts-engine-m5");
   await app.waitFor("text:saved:m5/joe");
+  await app.waitFor("text:preview:m5/joe");
   expect(app.shows("text:自定义音色 ID")).toBe(false);
-  for (const id of ["joe", "yun", "night", "yuan", "qing"]) {
+  for (const id of ["yun", "night", "yuan", "qing"]) {
     await app.press("id:tts-voice-chip-" + id);
     await app.waitFor("text:preview:m5/" + id);
     await app.waitFor("text:saved:m5/" + id);
@@ -454,7 +486,7 @@ test("Speech Compiler 严格白名单净化怪异字符、折叠圈号并正确�
   const en = compileSpeech("Hello world from English.", "mili");
   expect(en.kind).toBe("speak");
   if (en.kind === "speak") {
-    expect(engineSupportsScripts("mili", en.scripts, en.spoken)).toBe(false);
+    expect(engineSupportsScripts("mili", en.scripts, en.spoken)).toBe(true);
     expect(engineSupportsScripts("pokka", en.scripts, en.spoken)).toBe(true);
     expect(engineSupportsScripts("neutts", en.scripts, en.spoken)).toBe(true);
     expect(engineSupportsScripts("system", en.scripts, en.spoken)).toBe(true);
@@ -471,7 +503,7 @@ test("Speech Compiler 严格白名单净化怪异字符、折叠圈号并正确�
   const win = buildWindowRange(
     [
       { text: "第一句中文。" },
-      { text: "Hello world from English." },
+      { text: "これは日本語です。" },
       { text: "第三句中文。" },
     ],
     0,
@@ -481,6 +513,48 @@ test("Speech Compiler 严格白名单净化怪异字符、折叠圈号并正确�
   );
   expect(win.texts).toEqual(["第一句中文。"]);
   expect(win.endIdx).toBe(0);
+})
+
+test("内置 MiliTTS v0.3.1 在无 NeuTTS 时作为默认开箱朗读，且支持双语试听文案", () => {
+  expect(ttsPreviewTextForVoice("local", "suqing")).toContain("Welcome to Sip");
+  const prev = unifiedSettings();
+  try {
+    unifiedSettings.set({
+      sip: {} as never,
+      providers: [],
+      asrPresets: [],
+      localModels: [],
+      subcast: { ttsEngine: "", ttsVoice: "" },
+      neuttsSupported: true,
+      neuttsInstalled: false,
+      localTts: {
+        supported: true,
+        runtime: false,
+        models: [
+          { id: "mili", installed: true, bundled: true, bytes: 8_458_272 },
+          { id: "pokka", installed: false, bytes: 142_299_969 },
+        ],
+      },
+      ttsPresets: [
+        { id: "edge", name: "Edge", group: "cloud", protocol: "edge", voice: "zh-CN-YunxiNeural", baseUrl: "", model: "", needsKey: false, hasKey: false },
+      ],
+    });
+    expect(resolveActiveTtsProfile()).toEqual({
+      engine: "local",
+      protocol: "local",
+      model: "mili",
+      voice: "suqing",
+    });
+
+    // 若既无 NeuTTS 也无 MiliTTS，则回退系统音色
+    unifiedSettings.set({
+      ...unifiedSettings()!,
+      localTts: { supported: true, runtime: false, models: [{ id: "mili", installed: false, bytes: 8_458_272 }] },
+    });
+    expect(resolveActiveTtsProfile().protocol).toBe("system");
+  } finally {
+    unifiedSettings.set(prev);
+  }
 })
 
 test("双语按段号匹配重复原文，缺译文不向语音服务发送原文", () => {
@@ -509,6 +583,7 @@ test("云端推荐顺序、配置入口和 DeepSeek 音色", async () => {
   expect(TTS_VOICE_CATALOG.deepseek.voices.map(v => v.id)).toEqual(["stella","tide"]);
   using app = await open("./M5Voices.tsx", { locale: "zh-CN" });
   await app.press("id:tts-engine-deepseek");
+  await app.waitFor("text:preview:deepseek/stella");
   await app.waitFor("text:复用转写密钥");
   await app.waitFor("id:tts-get-key");
   await app.waitFor("id:tts-docs");
@@ -522,6 +597,33 @@ test("云端推荐顺序、配置入口和 DeepSeek 音色", async () => {
     await app.waitFor("text:preview:deepseek/" + id);
     await app.waitFor("text:saved:deepseek/" + id);
   }
+});
+
+test("朗读设置移除顶部独立试听条，播放中点击音色自动暂停旧朗读，切模型无记忆自动试听首音色且有记忆时不重播", async () => {
+  using app = await open("./M5Voices.tsx", { locale: "zh-CN" });
+  expect(app.shows("text:试听朗读")).toBe(false);
+  await app.press("id:simulate-playing");
+  await app.waitFor("text:tts:playing");
+  await app.press("id:tts-local-pokka");
+  await app.waitFor("text:tts:paused");
+  await app.waitFor("text:preview:local/auto");
+  await app.waitFor("text:previewCount:1");
+  await app.press("id:tts-voice-chip-zh");
+  await app.waitFor("text:preview:local/zh");
+  await app.waitFor("text:previewCount:2");
+  // 再次点击当前正在试听/加载的芯片应停止试听而不重复发起请求
+  await app.press("id:tts-voice-chip-zh");
+  await app.wait(80);
+  expect(app.shows("text:previewCount:2")).toBe(true);
+  // 首次切到无记忆的 kokoro，默认选首个音色 zf_001 并自动试听
+  await app.press("id:tts-local-kokoro");
+  await app.waitFor("text:preview:local/zf_001");
+  await app.waitFor("text:previewCount:3");
+  // 切回已有记忆的 pokka，恢复 zh 且不再重复自动试听
+  await app.press("id:tts-local-pokka");
+  await app.waitFor("text:saved:local/zh");
+  await app.wait(80);
+  expect(app.shows("text:previewCount:3")).toBe(true);
 });
 
 test("桌面与移动端共享 TTS 音色目录与名称保持完整一致", () => {
@@ -586,5 +688,106 @@ test("sipTts 保留 follow:false 且在关闭跟随时仍触发跨章续读回�
     expect(needed).toBe(1);
   } finally {
     sipTts.stop("test-book-follow");
+  }
+});
+
+test("formatTtsVoiceLabel and ttsPreviewKey distinguish Pokka Mini vs Pokka Q8", () => {
+  const autoShort = localVoices("pokka")[0].label.split("（")[0].split("(")[0].trim();
+  expect(formatTtsVoiceLabel("local", "auto", [], "pokka")).toBe(`Pokka Mini · ${autoShort}`);
+  expect(formatTtsVoiceLabel("local", "auto", [], "pokka-full")).toBe(`Pokka Q8 · ${autoShort}`);
+  expect(ttsPreviewKey({ engine: "local", voice: "auto", model: "pokka" })).toBe("local:pokka:auto");
+  expect(ttsPreviewKey({ engine: "local", voice: "auto", model: "pokka-full" })).toBe("local:pokka-full:auto");
+  expect(ttsPreviewKey({ engine: "doubao", voice: "zh_female_vv_uranus_bigtts" })).toBe("doubao:zh_female_vv_uranus_bigtts");
+});
+
+test("buildTtsEngineGroups separates cloud and flattened installed local models", () => {
+  const prev = unifiedSettings();
+  try {
+    const unconfiguredCloud = (id: string) => ({
+      id,
+      name: id,
+      protocol: id,
+      voice: "",
+      group: "cloud" as const,
+      baseUrl: "",
+      model: "",
+      needsKey: true,
+      hasKey: false,
+    });
+    unifiedSettings.set({
+      sip: sipSettings(),
+      providers: [],
+      asrPresets: [],
+      localModels: [],
+      subcast: { ttsEngine: "local", ttsVoice: "auto" },
+      localTts: {
+        supported: true,
+        runtime: true,
+        models: [
+          { id: "mili", installed: true, bytes: 100 },
+          { id: "pokka", installed: true, bytes: 100 },
+          { id: "pokka-full", installed: false, bytes: 100 },
+          { id: "kokoro", installed: true, bytes: 100 },
+        ],
+      },
+      ttsPresets: [
+        { id: "neutts", name: "NeuTTS Mini 1", protocol: "neutts", voice: "wei", group: "local", baseUrl: "", model: "", needsKey: false, hasKey: false },
+        { id: "m5", name: "M5", protocol: "m5", voice: "joe", group: "local", baseUrl: "", model: "", needsKey: false, hasKey: false },
+        { id: "deepseek", name: "DeepSeek", protocol: "deepseek", voice: "stella", group: "cloud", baseUrl: "", model: "", needsKey: true, hasKey: true },
+        unconfiguredCloud("doubao"),
+        unconfiguredCloud("mimo"),
+        unconfiguredCloud("openai"),
+        unconfiguredCloud("qwen"),
+        unconfiguredCloud("siliconflow"),
+        unconfiguredCloud("minimax"),
+        unconfiguredCloud("elevenlabs"),
+        unconfiguredCloud("custom"),
+        { id: "edge", name: "Edge 在线语音", protocol: "edge", voice: "zh-CN-YunxiNeural", group: "cloud", baseUrl: "", model: "", needsKey: false, hasKey: true },
+      ],
+    });
+    const groups = buildTtsEngineGroups();
+    expect(groups.localChips.map((c) => c.label)).toEqual([
+      "Pokka Mini",
+      "MiliTTS",
+      "Kokoro",
+      "NeuTTS Mini",
+      "M5",
+      "系统语音",
+    ]);
+    expect(groups.cloudReady.map((c) => c.key)).toEqual(["deepseek", "edge"]);
+    expect(groups.cloudUnconfigured.map((c) => c.key)).toEqual([
+      "doubao",
+      "mimo",
+      "openai",
+      "qwen",
+      "siliconflow",
+      "minimax",
+      "elevenlabs",
+      "custom",
+    ]);
+    expect(chipKeyForProfile({ engine: "local", model: "mili" })).toBe("local:mili");
+  } finally {
+    unifiedSettings.set(prev);
+  }
+});
+
+test("sipTts.selectAndAudition previews when idle and toggles stop while keeping selected profile", () => {
+  const prevProfile = sipTts.profile();
+  try {
+    sipTts.stop();
+    const prof = { engine: "local", model: "mili", voice: "suqing" };
+    sipTts.selectAndAudition(prof, "试听文本");
+    expect(sipTts.ownerId()).toBe("__tts_preview__");
+    expect(sipTts.previewingVoice()).toBe("local:mili:suqing");
+    expect(sipTts.profile().voice).toBe("suqing");
+    expect(sipTts.profile().model).toBe("mili");
+    sipTts.selectAndAudition(prof, "试听文本");
+    expect(sipTts.ownerId()).toBe(null);
+    expect(sipTts.previewingVoice()).toBe(null);
+    expect(sipTts.profile().voice).toBe("suqing");
+    expect(sipTts.profile().model).toBe("mili");
+  } finally {
+    sipTts.stop();
+    sipTts.profile.set(prevProfile);
   }
 });

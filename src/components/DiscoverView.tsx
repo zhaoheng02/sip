@@ -56,6 +56,7 @@ import { t } from "../utils/i18n";
 import { SIP_ACCENT } from "../utils/tokens";
 import { bilibiliAuth, refreshBilibiliAuthStatus } from "./BilibiliLoginDialog";
 import { DiscoverBooksPanel } from "./DiscoverBooksPanel";
+import { DiscoverLuminariesTab } from "./DiscoverLuminariesTab";
 import {
   DiscoverContentResults,
   DiscoverSearchModeToggle,
@@ -151,7 +152,7 @@ function requestedTab(): DiscoverTab | undefined {
   const ch = activeChannel();
   if (ch.mode !== "discover") return;
   if (ch.tab === "social" && sipSettings().showSocial !== false) return "social";
-  if (ch.tab === "books" || ch.tab === "blogs" || ch.tab === "media" || ch.tab === "qiaomu") return ch.tab;
+  if (ch.tab === "luminaries" || ch.tab === "books" || ch.tab === "blogs" || ch.tab === "media" || ch.tab === "qiaomu") return ch.tab;
 }
 
 const isContentOnlyScope = (s: DiscoverSearchScope) =>
@@ -1819,6 +1820,11 @@ export function DiscoverView(props: { register:(finder:DiscoverFinder|null)=>voi
                 </View>
               </If>
 
+              {/* ── TAB: 群星闪耀时（Luminaries） ───────────────────────────── */}
+              <If when={(trimmedQuery() === "" || isPastedLink()) && activeTab() === "luminaries"}>
+                <DiscoverLuminariesTab />
+              </If>
+
               {/* ── TAB: 发现图书 ──────────────────────────────────────────────── */}
               <If when={(trimmedQuery() === "" || isPastedLink()) && activeTab() === "books"}>
                 <DiscoverBooksPanel />
@@ -2580,7 +2586,9 @@ export function DiscoverView(props: { register:(finder:DiscoverFinder|null)=>voi
                         ? "返回精选博客"
                         : activeTab() === "books"
                           ? "返回发现好书"
-                          : "返回探索发现"
+                          : activeTab() === "luminaries"
+                            ? t("luminaries.backToList")
+                            : "返回探索发现"
           }
           onOpenContent={() => {
             if (previewSession()) {

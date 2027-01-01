@@ -1,13 +1,15 @@
 # ext/subcast-core/
 > L2 | Parent: ../../AGENTS.md
 
-src/local_tts_import.rs: 仅探测固定版本的 Hugging Face 缓存。导入文件夹或缓存时先校验副本再安装。
+src/local_tts_import.rs: 仅探测固定版本的 Hugging Face 缓存。核验后安装，同盘缓存优先硬链接大权重。
+src/tts_storage.rs: 验证并切换专属模型目录，保留原有文件。
+src/pokka_q8.json: Pokka Q8 完整版固定版本与文件校验清单。
 src/pokka_mini_q8.json: 固定 bgub/pokka 的 Mini Q8 版本、文件长度与 SHA-256，仅用于本机导入。
-src/local_tts.rs: 下载并核验模型，识别已导入的 Mini Q8。只有 MeloTTS 和 Kokoro 需要外部运行程序。
+src/local_tts.rs: 下载并核验模型，分别管理 Pokka Mini 和完整版。只有 MeloTTS 和 Kokoro 需要外部运行程序。
 src/pokka_mini.json: 固定官方精简包版本、文件长度与 SHA-256。
-src/pokka.rs: 加载 Mini Web 或 Mini Q8。合并同语种短句并截去重复尾音。复用 CPU 引擎并在空闲时释放。
-src/neutts_download.rs: 固定官网版本，分段续传。交给 neutts.rs 校验后原子安装。
-src/neutts.rs: 核验离线包，按语种与专名分段，串行生成 24 kHz WAV。
+src/pokka.rs: 按目录加载 Mini Web、Mini Q8 或完整版 Q8。合并同语种短句并截去重复尾音。复用 CPU 引擎并在空闲时释放。
+src/neutts_download.rs: 复用固定版本的 GGUF 缓存，从官网分段补齐并支持续传。交给 neutts.rs 校验后原子安装。
+src/neutts.rs: 在选定目录安装并核验离线包，按语种与专名分段，串行生成 24 kHz WAV。
 Member list
 src/podcast_timeline.rs: 严格匹配单集来源与发言时间，拒绝章节冒充字幕。
 src/timed_pages.rs: 订阅无字幕附件时查音频时间稿，再直读公开单集。
@@ -20,7 +22,7 @@ assets/logo.png: Bundled PNG watermark used by `src/render.rs` when rendering me
 src/feeds.rs: 解析公开频道和节目。仅在解析失败后移除完整订阅尾部的网页。为文章源提供同一规则。
 src/picks.rs: 为探索发现、推荐与命令行提供内置音视频目录。按主题或标题定位订阅。
 src/picks.json: Lex 与 All-In 的精读源归入播客。保存节目的固定编号、来源、封面、语种和专题标签。中文节目使用中文播客标签。BestBlogs 补录项使用经预览的订阅地址。
-src/speech.rs: Pokka Mini Q8 与 NeuTTS 使用独立缓存版本，在阻塞线程生成 WAV。 按密钥用途与官方地址选择 DeepSeek 凭据。系统朗读取本机音色。Windows 只显示启用的 SAPI 音色。旧音色缺失时按文本语言选择。
+src/speech.rs: Pokka 各版本与 NeuTTS 使用独立缓存版本，在阻塞线程生成 WAV。 按密钥用途与官方地址选择 DeepSeek 凭据。系统朗读取本机音色。Windows 只显示启用的 SAPI 音色。旧音色缺失时按文本语言选择。
 src/lib.rs: 向桌面宿主公开 NeuTTS 下载和合成。 向宿主暴露录音、模型和转写能力。
 src/microphone.rs: CPAL 独占默认输入设备。跟读保留最近 30 秒。语音输入保留前 120 秒，失焦或心跳停顿后关麦。
 src/shadow.rs: 跟读和语音输入共用引擎。分段拼接保留中日文间距。语音输入禁止自行切换云服务。临时音频随任务销毁。

@@ -1,5 +1,5 @@
 //! [INPUT]: Mac M5 专用子进程、系统音色、本机语音模型和远程语音引擎。
-//! [OUTPUT]: Pokka Mini Q8 与 NeuTTS 使用独立缓存版本，在阻塞线程生成 WAV。 key_source 只返回朗读密钥用途。list_system_voices 返回系统音色。synthesize 返回音频路径和时长。
+//! [OUTPUT]: Pokka 各版本与 NeuTTS 使用独立缓存版本，在阻塞线程生成 WAV。 key_source 只返回朗读密钥用途。list_system_voices 返回系统音色。synthesize 返回音频路径和时长。
 //! [POS]: 朗读、试听和旁白共用缓存。Windows 通过 SAPI 按文本语言选音色。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 //! Multi-engine text-to-speech synthesis with on-disk caching (`<data>/tts-cache/`).
@@ -15,7 +15,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
+
+static TTS_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn is_prefetch_cancelled(is_prefetch: bool, start_gen: u64) -> bool {
+    is_prefetch && TTS_GENERATION.load(Ordering::SeqCst) != start_gen
+}
 
 pub const CACHE_LIMIT: u64 = 500 * 1024 * 1024;
 const DOUBAO_ENDPOINT: &str = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
@@ -40,6 +47,8 @@ pub struct TtsRequest {
     pub rate: Option<f64>,
     #[serde(default)]
     pub needs_key: Option<bool>,
+    #[serde(default)]
+    pub prefetch: bool,
     #[serde(skip)]
     pub deepseek_key_source: Option<&'static str>,
 }
@@ -76,6 +85,8 @@ pub struct TtsWindowRequest {
     pub rate: Option<f64>,
     #[serde(default)]
     pub needs_key: Option<bool>,
+    #[serde(default)]
+    pub prefetch: bool,
     #[serde(skip)]
     pub deepseek_key_source: Option<&'static str>,
 }
@@ -119,6 +130,8 @@ fn cache_key(req: &TtsRequest, text: &str, rate: f64) -> String {
     let voice = req.voice.trim();
     let ver = if req.protocol == "local" && matches!(req.model.as_deref(), Some("pokka" | "pokka-full")) {
         "v4"
+    } else if req.protocol == "local" && req.model.as_deref() == Some("mili") {
+        "mili-v0.3.1"
     } else {
         "v3"
     };
@@ -135,6 +148,8 @@ fn window_cache_key(req: &TtsWindowRequest, texts: &[String], rate: f64) -> Stri
     let voice = req.voice.trim();
     let win_ver = if req.protocol == "local" && matches!(req.model.as_deref(), Some("pokka" | "pokka-full")) {
         "win-v4"
+    } else if req.protocol == "local" && req.model.as_deref() == Some("mili") {
+        "win-mili-v0.3.1"
     } else {
         "win-v3"
     };
@@ -403,7 +418,7 @@ async fn edge_with_silent_fallback(
                 let is_male = voice.to_ascii_lowercase().contains("yun");
                 let fallback_voice = if model.id == "mili" {
                     if is_male { "luchuan" } else { "suqing" }
-                } else if model.id == "pokka" {
+                } else if matches!(model.id.as_str(), "pokka" | "pokka-full") {
                     "auto"
                 } else if is_male {
                     "zm_009"
@@ -448,7 +463,7 @@ fn reset_offline_engine(protocol: &str, model: Option<&str>) {
         "neutts" => crate::neutts::reset_engine(),
         "local" => match model.unwrap_or("") {
             "mili" => crate::mili_tts::clear_cache(),
-            "pokka" => crate::local_tts::reset_pokka_engine(),
+            "pokka" | "pokka-full" => crate::local_tts::reset_pokka_engine(),
             _ => {}
         },
         _ => {}
@@ -523,6 +538,9 @@ async fn synthesize_offline_resilient(data: &Path, req: &TtsRequest, raw_text: &
 pub async fn synthesize(data: &Path, mut req: TtsRequest) -> Result<TtsResult> {
     let text = req.text.trim().to_string();
     if text.is_empty() { return Err(anyhow!("没有可朗读的文字")); }
+    if !req.prefetch {
+        TTS_GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
     if req.engine == "neutts" || req.protocol == "neutts" {
         req.protocol = "neutts".into();
         req.model = Some("mini1-tn1".into());
@@ -627,6 +645,12 @@ pub async fn synthesize_window(data: &Path, mut req: TtsWindowRequest) -> Result
     if cleaned_texts.len() > 12 {
         return Err(anyhow!("单次拼接句子数量过多（最多 12 句）"));
     }
+    let is_prefetch = req.prefetch;
+    let start_gen = if is_prefetch {
+        TTS_GENERATION.load(Ordering::SeqCst)
+    } else {
+        TTS_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+    };
     if req.engine == "neutts" || req.protocol == "neutts" {
         req.protocol = "neutts".into();
         req.model = Some("mini1-tn1".into());
@@ -664,6 +688,9 @@ pub async fn synthesize_window(data: &Path, mut req: TtsWindowRequest) -> Result
     let segments: Vec<(Vec<f32>, u32, String)> = if is_offline {
         let mut out = Vec::with_capacity(cleaned_texts.len());
         for text in &cleaned_texts {
+            if is_prefetch_cancelled(is_prefetch, start_gen) {
+                return Err(anyhow!("预取已取消"));
+            }
             let clean = tts_prosody::sanitize_for_tts(text);
             if !tts_prosody::has_speakable_chars(&clean) {
                 out.push((vec![0.0f32; 24_000 * 420 / 1000], 24_000, text.clone()));
@@ -679,11 +706,15 @@ pub async fn synthesize_window(data: &Path, mut req: TtsWindowRequest) -> Result
                 text: text.clone(),
                 rate: Some(rate),
                 needs_key: req.needs_key,
+                prefetch: is_prefetch,
                 deepseek_key_source: req.deepseek_key_source,
             };
             let raw = synthesize_offline_resilient(data, &single_req, &clean, rate).await?;
             let (samples, sr) = tts_prosody::decode_wav_mono_f32(&raw)?;
             out.push((samples, sr, clean));
+        }
+        if is_prefetch_cancelled(is_prefetch, start_gen) {
+            return Err(anyhow!("预取已取消"));
         }
         out
     } else {
@@ -702,6 +733,7 @@ pub async fn synthesize_window(data: &Path, mut req: TtsWindowRequest) -> Result
                 text: text.clone(),
                 rate: Some(rate),
                 needs_key: req.needs_key,
+                prefetch: is_prefetch,
                 deepseek_key_source: req.deepseek_key_source,
             };
             let permit_sem = sem.clone();
@@ -1233,6 +1265,7 @@ mod tests {
             text: "测试".into(),
             rate: Some(1.0),
             needs_key: Some(false),
+            prefetch: false,
             deepseek_key_source: None,
         };
         let mut h_old = Sha256::new();
@@ -1276,6 +1309,7 @@ mod tests {
             texts: vec![],
             rate: Some(1.0),
             needs_key: Some(false),
+            prefetch: false,
             deepseek_key_source: None,
         };
         let k1 = window_cache_key(&req, &["甲乙".into(), "丙".into()], 1.0);
@@ -1296,6 +1330,7 @@ mod tests {
             texts: vec!["※".into(), "***".into()],
             rate: Some(1.0),
             needs_key: Some(true),
+            prefetch: false,
             deepseek_key_source: None,
         };
         let win = synthesize_window(tmp.path(), req).await.unwrap();
@@ -1323,6 +1358,7 @@ mod tests {
             text: "你好".into(),
             rate: Some(1.0),
             needs_key: Some(false),
+            prefetch: false,
             deepseek_key_source: None,
         };
         let k1 = cache_key(&base, "你好", 1.0);
@@ -1364,6 +1400,16 @@ mod tests {
     fn macos_lists_system_voices() {
         let voices = list_system_voices();
         assert!(!voices.is_empty());
+    }
+
+    #[test]
+    fn prefetch_generation_aborts_when_foreground_bumps() {
+        let start = TTS_GENERATION.load(Ordering::SeqCst);
+        assert!(!is_prefetch_cancelled(false, start));
+        assert!(!is_prefetch_cancelled(true, start));
+        TTS_GENERATION.fetch_add(1, Ordering::SeqCst);
+        assert!(is_prefetch_cancelled(true, start));
+        assert!(!is_prefetch_cancelled(false, start));
     }
 }
 

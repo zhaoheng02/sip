@@ -7,6 +7,8 @@ set -euo pipefail
 
 tools="$(mktemp -d "${RUNNER_TEMP:?}/sip-appimage-tools.XXXXXX")"
 cp scripts/neutts.py "$tools/neu-stage.py"
+cp scripts/mili_tts.py "$tools/mili_tts.py"
+cp ext/subcast-core/src/local_tts_models.json "$tools/local_tts_models.json"
 cd "$tools"
 
 # 公共摘要：https://github.com/AppImage/appimagetool/releases/expanded_assets/1.9.1
@@ -30,6 +32,7 @@ tool_dir="$(dirname "$0")"
 for arg in "$@"; do
   if [ -d "$arg" ]; then
     python3 -B "$tool_dir/neu-stage.py" --inject "$arg"
+    python3 -B "$tool_dir/mili_tts.py" --manifest "$tool_dir/local_tts_models.json" --inject "$arg"
     break
   fi
 done

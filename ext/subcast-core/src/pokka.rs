@@ -1,4 +1,4 @@
-//! [INPUT]: local_tts 核验Mini Web 或 Mini Q8 数据包。pokka-core 提供分词和 CPU 推理。
+//! [INPUT]: local_tts 核验Mini Web、Mini Q8 或完整版 Q8 数据包。pokka-core 提供分词和 CPU 推理。
 //! [OUTPUT]: synthesize 合并同语种短句，仅在未触发 EOS 时兜底静音截止，保留句内停顿与自然尾韵，返回 24 kHz 单声道 WAV。卸载时清除缓存。
 //! [POS]: 桌面与已配对扩展共享一份模型。播放器负责变速。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -128,7 +128,9 @@ fn trim_pokka_chunk(pcm: &[f32], sample_rate: usize) -> Vec<f32> {
 
 impl Engine {
     fn load(dir: PathBuf) -> Result<Self> {
-        let root = dir.join(if super::local_import::is_q8_dir(&dir) {
+        let root = dir.join(if dir.ends_with(super::FULL) {
+            "pokka-q8"
+        } else if super::local_import::is_q8_dir(&dir) {
             "pokka-mini-q8"
         } else {
             "pokka-mini-web"
@@ -192,12 +194,12 @@ impl Engine {
                 };
                 ensure!(
                     stop.is_some() || !hit_cap,
-                    "Pokka Mini 朗读未完成，请缩短句子"
+                    "Pokka 朗读未完成，请缩短句子"
                 );
                 let clip = trim_pokka_chunk(&pcm[..stop.unwrap_or(pcm.len())], sr);
                 ensure!(
                     !clip.is_empty() && clip.iter().all(|x| x.is_finite()),
-                    "Pokka Mini 音频无效"
+                    "Pokka 音频无效"
                 );
                 if !audio.is_empty() {
                     let gap = inter_chunk_pause_samples(&prev_chunk, sr);

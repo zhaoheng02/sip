@@ -384,6 +384,8 @@ impl RssDb {
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
                 range_updated_at: r.get(18)?,
+                note_updated_at: 0,
+                quote_zh_updated_at: 0,
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())

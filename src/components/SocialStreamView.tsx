@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (computed, effect, Image, List, openUrl, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta (incl. formatDisplaySocialHandle, extractArticleSocialPlainText), AdaptiveMediaGrid, SocialVideoPlayer, Icons, format, fonts, SipArt, SipButton, SipPixelFriend, SipTooltip
- * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, 知乎, and Reddit micro-posts with automatic bilingual translation, on-demand Weibo longtext/quote hydration, inline video playback, multi-link cards, unified fullscreen lightbox gallery (including quoted images), quote/poster bridge, and deep-read handoff
+ * [OUTPUT]: 按当前列表顺序标记上方未读项。 exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, 知乎, and Reddit micro-posts with automatic bilingual translation, on-demand Weibo longtext/quote hydration, inline video playback, multi-link cards, unified fullscreen lightbox gallery (including quoted images), quote/poster bridge, and deep-read handoff
  * [POS]: Full-width calm social stream workspace inside SipShell when activeChannel().mode === "social"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -36,6 +36,7 @@ import {
   streamFilter,
   streamLoading,
   toggleArticleBookmark,
+  markArticlesReadById,
   toggleArticleRead,
   translatedTitles,
   tryPromptSocialLogin,
@@ -763,6 +764,8 @@ export function SocialStreamView() {
                           activeChannelMode: activeChannel().mode,
                           isMac: isMacPlatform(),
                           canRetranslateTitle: canRetranslate,
+                          listedArticles: filteredPosts(),
+                          onMarkAboveRead: markArticlesReadById,
                           onToggleRead: () => void toggleArticleRead(a),
                           onToggleBookmark: () => void toggleArticleBookmark(a),
                           onOpenExternal: () => {

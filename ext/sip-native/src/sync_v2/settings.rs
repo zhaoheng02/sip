@@ -108,6 +108,105 @@ fn hash_key_value(val: &str) -> String {
     }
 }
 
+const KV_AI_CONFIG_HASH: &str = "sync_v2_ai_config_hash";
+const KV_AI_CONFIG_UPDATED_AT: &str = "sync_v2_ai_config_updated_at";
+const KV_QUICK_PROMPTS_STATE: &str = "sync_v2_quick_prompts_state";
+
+fn load_quick_prompts_state(state: &SipState) -> BTreeMap<String, ApiKeyStateEntry> {
+    state
+        .rss_db
+        .lock()
+        .get_kv(KV_QUICK_PROMPTS_STATE)
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_quick_prompts_state(state: &SipState, map: &BTreeMap<String, ApiKeyStateEntry>) {
+    if let Ok(raw) = serde_json::to_string(map) {
+        let _ = state.rss_db.lock().set_kv(KV_QUICK_PROMPTS_STATE, &raw);
+    }
+}
+
+fn hash_json_value(val: &Value) -> String {
+    let raw = serde_json::to_vec(val).unwrap_or_default();
+    sha256_bytes(&raw)
+}
+
+fn compute_ai_config_map(stored: &Value) -> BTreeMap<String, Value> {
+    let shared = subcast_core::ai_sync::shared_settings(stored);
+    let mut out = BTreeMap::new();
+    for (k, v) in shared {
+        if k == "quickPrompts" {
+            continue;
+        }
+        if k == "providers" {
+            if let Some(obj) = v.as_object() {
+                let filtered: serde_json::Map<String, Value> = obj
+                    .iter()
+                    .filter(|(id, def)| !is_local_only_provider(id, Some(def)))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                out.insert(k, Value::Object(filtered));
+            }
+        } else {
+            out.insert(k, v);
+        }
+    }
+    out
+}
+
+fn collect_local_quick_prompts(state: &SipState) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
+    let stored = media_ops::get_settings(&state.subcast).unwrap_or(Value::Null);
+    if let Some(arr) = stored.get("quickPrompts").and_then(Value::as_array) {
+        for raw in arr {
+            let Some(obj) = raw.as_object() else {
+                continue;
+            };
+            let id = obj.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            if id.is_empty() {
+                continue;
+            }
+            let mut item = obj.clone();
+            if !item.contains_key("scope") {
+                item.insert("scope".into(), json!("all"));
+            }
+            out.insert(id.to_string(), Value::Object(item));
+        }
+    }
+    let book_prompts: Vec<crate::book_db::BookQuickPrompt> = state
+        .book_db
+        .lock()
+        .get_kv("quick_prompts")
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    for p in book_prompts {
+        let id = p.id.trim();
+        let name = p.name.trim();
+        let prompt = p.prompt.trim();
+        if id.is_empty() || name.is_empty() || prompt.is_empty() {
+            continue;
+        }
+        let key = if id.starts_with("book:") {
+            id.to_string()
+        } else {
+            format!("book:{id}")
+        };
+        out.insert(
+            key,
+            json!({
+                "id": id,
+                "title": name,
+                "name": name,
+                "body": prompt,
+                "prompt": prompt,
+                "scope": "book",
+            }),
+        );
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn sync_v2_settings(
     state: &SipState,
@@ -123,6 +222,7 @@ pub(super) async fn sync_v2_settings(
     sync_app_settings: bool,
     sync_ai_cfg: bool,
     sync_api_keys: bool,
+    sync_quick_prompts: bool,
     ts: u64,
     force_scan: bool,
     report: &mut SyncV2Report,
@@ -133,6 +233,7 @@ pub(super) async fn sync_v2_settings(
         app_settings: BTreeMap::new(),
         ai_config: BTreeMap::new(),
         api_keys: BTreeMap::new(),
+        quick_prompts: BTreeMap::new(),
     };
     if sync_app_settings {
         let db = state.rss_db.lock();
@@ -154,29 +255,65 @@ pub(super) async fn sync_v2_settings(
     }
     if sync_ai_cfg {
         let stored = media_ops::get_settings(&state.subcast).unwrap_or(Value::Null);
-        let shared = subcast_core::ai_sync::shared_settings(&stored);
-        let ai_ts = state
-            .rss_db
-            .lock()
-            .get_kv("sync_v2_ai_config_updated_at")
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(0);
+        let ai_map = compute_ai_config_map(&stored);
+        let cur_hash = sha256_bytes(&serde_json::to_vec(&ai_map).unwrap_or_default());
+        let (prev_hash, mut ai_ts) = {
+            let db = state.rss_db.lock();
+            (
+                db.get_kv(KV_AI_CONFIG_HASH).unwrap_or_default(),
+                db.get_kv(KV_AI_CONFIG_UPDATED_AT)
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(0),
+            )
+        };
+        if cur_hash != prev_hash || (ai_ts == 0 && !ai_map.is_empty()) {
+            ai_ts = ts as i64;
+            let db = state.rss_db.lock();
+            let _ = db.set_kv(KV_AI_CONFIG_HASH, &cur_hash);
+            let _ = db.set_kv(KV_AI_CONFIG_UPDATED_AT, &ai_ts.to_string());
+        }
         let ai_hlc = Hlc::from_legacy_ms(ai_ts);
-        for (k, v) in shared {
-            if k == "providers" {
-                if let Some(obj) = v.as_object() {
-                    let filtered: serde_json::Map<String, Value> = obj
-                        .iter()
-                        .filter(|(id, def)| !is_local_only_provider(id, Some(def)))
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
-                    local
-                        .ai_config
-                        .insert(k, Lww::new(Value::Object(filtered), ai_hlc.clone()));
-                }
+        for (k, v) in ai_map {
+            local.ai_config.insert(k, Lww::new(v, ai_hlc.clone()));
+        }
+    }
+
+    let mut qp_state = load_quick_prompts_state(state);
+    if sync_quick_prompts {
+        let now_i64 = ts as i64;
+        let current_qp = collect_local_quick_prompts(state);
+        let all_ids: HashSet<String> = current_qp
+            .keys()
+            .chain(qp_state.keys())
+            .cloned()
+            .collect();
+        for qid in all_ids {
+            let cur_val = current_qp.get(&qid).cloned().unwrap_or(Value::Null);
+            let cur_hash = if cur_val.is_null() {
+                String::new()
             } else {
-                local.ai_config.insert(k, Lww::new(v, ai_hlc.clone()));
-            }
+                hash_json_value(&cur_val)
+            };
+            let prev = qp_state.get(&qid);
+            let updated_ms = match prev {
+                Some(entry) if entry.hash == cur_hash => entry.updated_ms,
+                _ => {
+                    if cur_hash.is_empty() && prev.is_none() {
+                        continue;
+                    }
+                    now_i64
+                }
+            };
+            qp_state.insert(
+                qid.clone(),
+                ApiKeyStateEntry {
+                    hash: cur_hash,
+                    updated_ms,
+                },
+            );
+            local
+                .quick_prompts
+                .insert(qid, Lww::new(cur_val, Hlc::from_legacy_ms(updated_ms)));
         }
     }
 
@@ -251,6 +388,9 @@ pub(super) async fn sync_v2_settings(
     merged.ai_config.retain(|k, _| sync_ai_cfg && k != "quickPrompts"
         && subcast_core::ai_sync::SHARED_KEYS.contains(&k.as_str()));
     merged.api_keys.retain(|k, _| sync_api_keys && is_syncable_key_account(k));
+    if !sync_quick_prompts {
+        merged.quick_prompts.clear();
+    }
     if got_remote {
         if sync_app_settings {
             let db = state.rss_db.lock();
@@ -308,11 +448,116 @@ pub(super) async fn sync_v2_settings(
                 if changed {
                     let raw = serde_json::to_string(&stored)?;
                     let _ = media_db::set_setting(&state.subcast.db.lock(), "app", &raw);
-                    let _ = state
-                        .rss_db
-                        .lock()
-                        .set_kv("sync_v2_ai_config_updated_at", &max_ts.to_string());
+                    let post_map = compute_ai_config_map(&stored);
+                    let post_hash = sha256_bytes(&serde_json::to_vec(&post_map).unwrap_or_default());
+                    let db = state.rss_db.lock();
+                    let _ = db.set_kv(KV_AI_CONFIG_HASH, &post_hash);
+                    let _ = db.set_kv(KV_AI_CONFIG_UPDATED_AT, &max_ts.to_string());
                     report.ai_config_synced = true;
+                }
+            }
+        }
+        if sync_quick_prompts && !merged.quick_prompts.is_empty() {
+            let mut next_subcast: Vec<Value> = Vec::new();
+            let mut next_books: Vec<crate::book_db::BookQuickPrompt> = Vec::new();
+            for (qid, lww) in &merged.quick_prompts {
+                if lww.value.is_null() {
+                    qp_state.insert(
+                        qid.clone(),
+                        ApiKeyStateEntry {
+                            hash: String::new(),
+                            updated_ms: lww.hlc.as_ms(),
+                        },
+                    );
+                    continue;
+                }
+                let Some(obj) = lww.value.as_object() else {
+                    continue;
+                };
+                let scope = obj.get("scope").and_then(Value::as_str).unwrap_or("all");
+                if scope == "book" || qid.starts_with("book:") {
+                    let raw_id = obj
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_else(|| qid.strip_prefix("book:").unwrap_or(qid))
+                        .trim();
+                    let name = obj
+                        .get("name")
+                        .or_else(|| obj.get("title"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let prompt = obj
+                        .get("prompt")
+                        .or_else(|| obj.get("body"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !raw_id.is_empty() && !name.is_empty() && !prompt.is_empty() {
+                        next_books.push(crate::book_db::BookQuickPrompt {
+                            id: raw_id.to_string(),
+                            name: name.to_string(),
+                            prompt: prompt.to_string(),
+                        });
+                    }
+                } else {
+                    next_subcast.push(lww.value.clone());
+                }
+                qp_state.insert(
+                    qid.clone(),
+                    ApiKeyStateEntry {
+                        hash: hash_json_value(&lww.value),
+                        updated_ms: lww.hlc.as_ms(),
+                    },
+                );
+            }
+            if merged.quick_prompts != local.quick_prompts {
+                let mut stored =
+                    media_ops::get_settings(&state.subcast).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = stored.as_object_mut() {
+                    let prev_sub = obj.get("quickPrompts").cloned().unwrap_or(Value::Null);
+                    // Preserve existing prompt order when the merged BTreeMap has the exact same set
+                    // so sync_v2 never ping-pongs against prompt_exchange's CRDT order list.
+                    let mut next_by_id: HashMap<String, Value> = HashMap::new();
+                    for item in &next_subcast {
+                        if let Some(id) = item.get("id").and_then(Value::as_str) {
+                            next_by_id.insert(id.to_string(), item.clone());
+                        }
+                    }
+                    let mut ordered_next: Vec<Value> = Vec::new();
+                    let mut seen_ids: HashSet<String> = HashSet::new();
+                    if let Some(prev_arr) = prev_sub.as_array() {
+                        for p in prev_arr {
+                            if let Some(id) = p.get("id").and_then(Value::as_str) {
+                                if let Some(v) = next_by_id.get(id) {
+                                    ordered_next.push(v.clone());
+                                    seen_ids.insert(id.to_string());
+                                }
+                            }
+                        }
+                    }
+                    for item in &next_subcast {
+                        if let Some(id) = item.get("id").and_then(Value::as_str) {
+                            if !seen_ids.contains(id) {
+                                ordered_next.push(item.clone());
+                            }
+                        }
+                    }
+                    let next_val = Value::Array(ordered_next);
+                    if prev_sub != next_val && !(next_subcast.is_empty() && prev_sub.is_null()) {
+                        obj.insert("quickPrompts".to_string(), next_val);
+                        if let Ok(raw) = serde_json::to_string(&stored) {
+                            let _ = media_db::set_setting(&state.subcast.db.lock(), "app", &raw);
+                            report.settings_synced = true;
+                        }
+                    }
+                }
+                let cur_books = state.book_db.lock().get_quick_prompts();
+                let cur_books_json = serde_json::to_value(&cur_books).unwrap_or(Value::Null);
+                let next_books_json = serde_json::to_value(&next_books).unwrap_or(Value::Null);
+                if cur_books_json != next_books_json && !next_books.is_empty() {
+                    let _ = state.book_db.lock().save_quick_prompts(Some(next_books));
+                    report.settings_synced = true;
                 }
             }
         }
@@ -356,6 +601,9 @@ pub(super) async fn sync_v2_settings(
     }
     if sync_api_keys {
         save_api_key_state(state, &key_state);
+    }
+    if sync_quick_prompts {
+        save_quick_prompts_state(state, &qp_state);
     }
 
     stage_gz_if_changed(

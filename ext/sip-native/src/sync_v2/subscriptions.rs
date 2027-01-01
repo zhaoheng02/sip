@@ -211,7 +211,52 @@ fn collect_local_subscriptions_domain(
         .into_iter()
         .map(|(k, v)| (k, Lww::new(v, org_hlc.clone())))
         .collect();
+    let del_opds = db.list_sync_tombstones("opds_source");
     drop(db);
+
+    let mut opds_sources = BTreeMap::new();
+    let local_opds: Vec<crate::book_plugins::OpdsCatalog> = state
+        .book_db
+        .lock()
+        .get_kv("book_opds_catalogs")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    for cat in local_opds {
+        let key = canonical_feed_key(&cat.url);
+        if key.is_empty() {
+            continue;
+        }
+        opds_sources.insert(
+            key.clone(),
+            SyncedOpdsSource {
+                key,
+                url: cat.url,
+                name: cat.name,
+                updated_hlc: Hlc::from_legacy_ms(cat.created_at),
+                deleted_hlc: Hlc::zero(),
+            },
+        );
+    }
+    for (url_or_key, del_ts) in del_opds {
+        let key = canonical_feed_key(&url_or_key);
+        if key.is_empty() {
+            continue;
+        }
+        let dh = Hlc::from_legacy_ms(del_ts);
+        opds_sources
+            .entry(key.clone())
+            .and_modify(|s| {
+                if dh > s.updated_hlc && dh > s.deleted_hlc {
+                    s.deleted_hlc = dh.clone();
+                }
+            })
+            .or_insert_with(|| SyncedOpdsSource {
+                key,
+                url: url_or_key,
+                deleted_hlc: dh,
+                ..Default::default()
+            });
+    }
 
     Ok(SubscriptionsDomain {
         version: PROTOCOL_VERSION,
@@ -223,6 +268,7 @@ fn collect_local_subscriptions_domain(
         media_show_groups,
         media_show_names,
         subscription_order,
+        opds_sources,
     })
 }
 
@@ -278,6 +324,12 @@ pub(super) async fn sync_v2_subscriptions(
             for f in merged.feeds.values() {
                 if !f.deleted_hlc.is_zero() && f.deleted_hlc >= f.updated_hlc {
                     let _ = db.record_sync_tombstone("feed_url", &f.url, f.deleted_hlc.as_ms());
+                    if let Some(local_feed) = local.feeds.get(&f.key) {
+                        if f.deleted_hlc > local_feed.updated_hlc {
+                            let _ = db.unsubscribe_synced(&local_feed.id, f.deleted_hlc.as_ms());
+                            applied += 1;
+                        }
+                    }
                     continue;
                 }
                 if f.url.trim().is_empty()
@@ -472,6 +524,10 @@ pub(super) async fn sync_v2_subscriptions(
                     .unwrap_or_default();
                 if !s.deleted_hlc.is_zero() && s.deleted_hlc >= s.updated_hlc {
                     if s.deleted_hlc > local_upd {
+                        if let Some(local_show) = matched_local {
+                            let _ = media_db::delete_show(&conn, &local_show.id, None);
+                            applied += 1;
+                        }
                         let target_url = matched_local
                             .map(|l| l.feed_url.as_str())
                             .or_else(|| {
@@ -539,6 +595,77 @@ pub(super) async fn sync_v2_subscriptions(
                 }
             }
         }
+        if scopes.subscriptions || scopes.books {
+            let mut opds_changed = false;
+            let mut opds_list: Vec<crate::book_plugins::OpdsCatalog> = state
+                .book_db
+                .lock()
+                .get_kv("book_opds_catalogs")
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let mut opds_tomb_ops: Vec<(String, Option<i64>)> = Vec::new();
+            for (key, src) in &merged.opds_sources {
+                if !src.deleted_hlc.is_zero() && src.deleted_hlc >= src.updated_hlc {
+                    opds_tomb_ops.push((key.clone(), Some(src.deleted_hlc.as_ms())));
+                    let before = opds_list.len();
+                    opds_list.retain(|c| {
+                        canonical_feed_key(&c.url) != *key || c.created_at > src.deleted_hlc.as_ms()
+                    });
+                    if opds_list.len() != before {
+                        opds_changed = true;
+                        applied += 1;
+                    }
+                } else if !src.url.trim().is_empty() {
+                    if let Some(existing) = opds_list
+                        .iter_mut()
+                        .find(|c| canonical_feed_key(&c.url) == *key)
+                    {
+                        if src.updated_hlc.as_ms() > existing.created_at {
+                            if !src.name.is_empty() && existing.name != src.name {
+                                existing.name = src.name.clone();
+                                opds_changed = true;
+                                applied += 1;
+                            }
+                            existing.created_at = src.updated_hlc.as_ms();
+                        }
+                    } else {
+                        opds_list.push(crate::book_plugins::OpdsCatalog {
+                            id: format!("opds-{}", &sha256_hex(key.as_bytes())[..12]),
+                            name: if src.name.is_empty() {
+                                src.url.clone()
+                            } else {
+                                src.name.clone()
+                            },
+                            url: src.url.clone(),
+                            username: String::new(),
+                            enabled: true,
+                            created_at: src.updated_hlc.as_ms(),
+                        });
+                        opds_changed = true;
+                        applied += 1;
+                    }
+                    opds_tomb_ops.push((key.clone(), None));
+                }
+            }
+            if opds_changed {
+                if let Ok(json) = serde_json::to_string(&opds_list) {
+                    let _ = state.book_db.lock().set_kv("book_opds_catalogs", &json);
+                }
+            }
+            if !opds_tomb_ops.is_empty() {
+                let db = state.rss_db.lock();
+                for (k, del_opt) in opds_tomb_ops {
+                    match del_opt {
+                        Some(ms) => {
+                            let _ = db.record_sync_tombstone("opds_source", &k, ms);
+                        }
+                        None => {
+                            let _ = db.clear_sync_tombstone("opds_source", &k);
+                        }
+                    }
+                }
+            }
+        }
         report.subscriptions_synced = applied;
     }
 
@@ -549,6 +676,9 @@ pub(super) async fn sync_v2_subscriptions(
         out_payload.folders.clear();
         out_payload.qiaomu_overrides.clear();
         out_payload.subscription_order.clear();
+    }
+    if !scopes.subscriptions && !scopes.books {
+        out_payload.opds_sources.clear();
     }
     if !scopes.media_shows {
         out_payload.media_shows.clear();

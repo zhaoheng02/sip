@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 旧版拖放可带 /C:/ 盘符前缀。接收应用内绝对路径、拖入的 file URL 和订阅根目录。
- * [OUTPUT]: 按系统下载位置解析导出目录。为 Kindle 列出可移动卷。提供跨平台文件名和防覆盖复制。双向转换路径与 URL，在文件管理器中定位文件，将本地文章送入系统回收站。
+ * [OUTPUT]: 按系统下载位置解析导出目录。提供原生另存为对话框及原子写入/复制辅助函数。为 Kindle 列出可移动卷。提供跨平台文件名和防覆盖复制。双向转换路径与 URL，在文件管理器中定位文件，将本地文章送入系统回收站。
  * [POS]: 从文章删除路由验证文件与记录的一致性。统一桌面文件边界。只对校验过的订阅文件执行回收，失败时不调用永久删除。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -208,6 +208,105 @@ pub(crate) fn save_named(
         }
     }
     anyhow::bail!("同名文件过多，请整理下载文件夹")
+}
+
+pub fn pick_save_file(prompt: &str, default_name: &str) -> Result<Option<PathBuf>> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"on run argv
+activate
+return POSIX path of (choose file name with prompt (item 1 of argv) default name (item 2 of argv) default location (path to downloads folder))
+end run"#;
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(script)
+            .arg(prompt)
+            .arg(default_name)
+            .output()?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("-128") || stderr.contains("canceled") || stderr.contains("cancelled") {
+                return Ok(None);
+            }
+            return Err(anyhow::anyhow!("打开另存为对话框失败：{}", stderr.trim()));
+        }
+        let raw = String::from_utf8_lossy(&out.stdout)
+            .trim_end_matches(&['\r', '\n'][..])
+            .trim()
+            .to_string();
+        if raw.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(raw)))
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let title = prompt.to_string();
+        let name = default_name.to_string();
+        let picked = std::thread::spawn(move || {
+            let mut dlg = rfd::FileDialog::new()
+                .set_title(&title)
+                .set_file_name(&name);
+            if let Some(downloads) = dirs::download_dir() {
+                dlg = dlg.set_directory(downloads);
+            }
+            dlg.save_file()
+        })
+        .join()
+        .map_err(|_| anyhow::anyhow!("打开另存为对话框失败"))?;
+        Ok(picked)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (prompt, default_name);
+        Err(anyhow::anyhow!("当前系统暂不支持原生另存为对话框"))
+    }
+}
+
+fn ensure_default_ext(target: &Path, default_ext: &str) -> PathBuf {
+    let clean_ext = default_ext.trim().trim_start_matches('.');
+    if target.extension().is_none() && !clean_ext.is_empty() {
+        let mut s = target.as_os_str().to_os_string();
+        s.push(".");
+        s.push(clean_ext);
+        PathBuf::from(s)
+    } else {
+        target.to_path_buf()
+    }
+}
+
+pub(crate) fn save_bytes_to_path(bytes: &[u8], target: &Path, default_ext: &str) -> Result<PathBuf> {
+    ensure!(target.is_absolute(), "保存路径必须是绝对路径");
+    let final_path = ensure_default_ext(target, default_ext);
+    let parent = final_path.parent().context("无效的保存目录")?;
+    fs::create_dir_all(parent).context("无法创建保存目录")?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::Write::write_all(&mut staged, bytes)?;
+    staged
+        .persist(&final_path)
+        .map_err(|e| anyhow::anyhow!("写入目标文件失败：{}", e.error))?;
+    Ok(final_path)
+}
+
+pub(crate) fn copy_file_to_path(src: &Path, target: &Path, default_ext: &str) -> Result<PathBuf> {
+    ensure!(src.is_file(), "源文件不存在：{}", src.display());
+    ensure!(target.is_absolute(), "保存路径必须是绝对路径");
+    let final_path = ensure_default_ext(target, default_ext);
+    if let (Ok(canon_src), Ok(canon_dst)) = (fs::canonicalize(src), fs::canonicalize(&final_path)) {
+        if canon_src == canon_dst {
+            return Ok(final_path);
+        }
+    }
+    let parent = final_path.parent().context("无效的保存目录")?;
+    fs::create_dir_all(parent).context("无法创建保存目录")?;
+    let mut reader = fs::File::open(src)?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut reader, &mut staged)?;
+    staged
+        .persist(&final_path)
+        .map_err(|e| anyhow::anyhow!("保存文件副本失败：{}", e.error))?;
+    Ok(final_path)
 }
 
 pub(crate) fn reveal(path: &Path) -> Result<()> {
@@ -600,6 +699,34 @@ mod tests {
         let before = items()?;
         move_fixture_to_trash(tmp.path(), &doc)?;
         assert!(items()? > before, "回收站内未检测到样本");
+        Ok(())
+    }
+
+    #[test]
+    fn save_bytes_to_path_appends_ext_and_overwrites() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target_no_ext = dir.path().join("paper-copy");
+        let saved = save_bytes_to_path(b"first", &target_no_ext, ".pdf")?;
+        assert_eq!(saved, dir.path().join("paper-copy.pdf"));
+        assert_eq!(fs::read(&saved)?, b"first");
+        let overwritten = save_bytes_to_path(b"second", &saved, "pdf")?;
+        assert_eq!(overwritten, saved);
+        assert_eq!(fs::read(&overwritten)?, b"second");
+        Ok(())
+    }
+
+    #[test]
+    fn copy_file_to_path_copies_appends_ext_and_handles_self() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("source.pdf");
+        fs::write(&src, b"%PDF-1.4 hello")?;
+        let dst_no_ext = dir.path().join("nested").join("saved-book");
+        let copied = copy_file_to_path(&src, &dst_no_ext, "pdf")?;
+        assert_eq!(copied, dir.path().join("nested").join("saved-book.pdf"));
+        assert_eq!(fs::read(&copied)?, b"%PDF-1.4 hello");
+        let same = copy_file_to_path(&src, &src, "pdf")?;
+        assert_eq!(same, src);
+        assert_eq!(fs::read(&src)?, b"%PDF-1.4 hello");
         Ok(())
     }
 }

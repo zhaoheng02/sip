@@ -1,6 +1,6 @@
 //! [INPUT]: Raw titles, filenames, URLs, episode identifiers, and relative paths.
-//! [OUTPUT]: Deterministic v2 layout constants, NFC normalization, canonical book/feed/episode keys, and safe relative-path validation.
-//! [POS]: Single source of truth for cross-platform path naming (eliminating macOS NFD vs Linux/Nextcloud NFC 404s and Windows reserved names).
+//! [OUTPUT]: Deterministic v2/v2.1 layout constants, NFC normalization, canonical book/article/feed/episode keys + aliases, YouTube/Bilibili extractors, and safe relative-path validation.
+//! [POS]: Single source of truth for cross-platform path naming (eliminating macOS NFD vs Linux/Nextcloud NFC 404s, ep_key mismatches, and Windows reserved names).
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 use anyhow::{ensure, Result};
@@ -18,6 +18,8 @@ pub const V2_TRANSCRIPTS_DIR: &str = "_sip/v2/blobs/transcripts";
 pub const V2_TRANSCRIPT_EDITS_DIR: &str = "_sip/v2/blobs/transcript_edits";
 pub const V2_CLIPS_DIR: &str = "_sip/v2/blobs/clips";
 pub const V2_MEDIA_DIR: &str = "_sip/v2/blobs/media";
+pub const V2_EPISODE_ARTIFACTS_DIR: &str = "_sip/v2/blobs/episode_artifacts";
+pub const V2_ARTICLE_ARTIFACTS_DIR: &str = "_sip/v2/blobs/article_artifacts";
 pub const V2_KEYS_DIR: &str = "_sip/v2/keys";
 
 pub const DOMAIN_BOOKS: &str = "books";
@@ -28,6 +30,9 @@ pub const DOMAIN_VOCAB: &str = "vocab";
 pub const DOMAIN_TRANSCRIPTS_INDEX: &str = "transcripts_index";
 pub const DOMAIN_CLIPS_INDEX: &str = "clips_index";
 pub const DOMAIN_FEED_ITEMS: &str = "feed_items";
+pub const DOMAIN_PINNED_ITEMS: &str = "pinned_items";
+pub const DOMAIN_EPISODE_ARTIFACTS: &str = "episode_artifacts";
+pub const DOMAIN_ARTICLE_ARTIFACTS: &str = "article_artifacts";
 pub const DOMAIN_MEMORY: &str = "memory";
 pub const DOMAIN_SETTINGS: &str = "settings";
 
@@ -82,6 +87,22 @@ pub fn clip_blob_path(content_hash: &str) -> String {
 pub fn media_blob_path(sha256: &str) -> String {
     let clean = sha256.trim().to_ascii_lowercase();
     format!("{V2_MEDIA_DIR}/{}.jpg", sanitize_key_segment(&clean))
+}
+
+pub fn episode_artifact_blob_path(ep_key_hash: &str) -> String {
+    let clean = ep_key_hash.trim().to_ascii_lowercase();
+    format!(
+        "{V2_EPISODE_ARTIFACTS_DIR}/{}.json.gz",
+        sanitize_key_segment(&clean)
+    )
+}
+
+pub fn article_artifact_blob_path(content_hash: &str) -> String {
+    let clean = content_hash.trim().to_ascii_lowercase();
+    format!(
+        "{V2_ARTICLE_ARTIFACTS_DIR}/{}.json.gz",
+        sanitize_key_segment(&clean)
+    )
 }
 
 pub fn key_bundle_path(bundle_id: &str) -> String {
@@ -323,6 +344,242 @@ pub fn normalize_media_url(raw: &str) -> String {
     }
 }
 
+/// Canonical entity key for a book based on its 64-hex SHA-256 content hash.
+pub fn canonical_book_key(sha256_64: &str) -> Option<String> {
+    let clean = sha256_64.trim().to_ascii_lowercase();
+    if is_valid_sha256(&clean) {
+        Some(format!("book:{clean}"))
+    } else {
+        None
+    }
+}
+
+/// Canonical entity key for an article/clip/X-bookmark.
+pub fn canonical_article_key(url: &str, fallback_id: &str) -> String {
+    let fed = canonical_feed_key(url);
+    if !fed.is_empty() {
+        fed
+    } else {
+        fallback_id.trim().to_string()
+    }
+}
+
+fn is_valid_yt_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Extract canonical 11-char YouTube video ID from URLs, prefixes (`yt:video:`, `yt:`), or bare IDs.
+pub fn extract_youtube_id(url_or_id: &str) -> Option<String> {
+    let trimmed = url_or_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("yt:video:")
+        .or_else(|| trimmed.strip_prefix("yt:"))
+    {
+        let seg = rest
+            .split(['?', '&', '#', '/'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if is_valid_yt_id(seg) {
+            return Some(seg.to_string());
+        }
+    }
+    if is_valid_yt_id(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("youtu.be/") {
+        let idx = low.find("youtu.be/")? + "youtu.be/".len();
+        let seg = trimmed[idx..]
+            .split(['?', '&', '#', '/'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if is_valid_yt_id(seg) {
+            return Some(seg.to_string());
+        }
+    }
+    if low.contains("youtube.com") || low.contains("youtube-nocookie.com") {
+        if let Some((_, q)) = trimmed.split_once('?') {
+            let q_no_frag = q.split('#').next().unwrap_or(q);
+            for kv in q_no_frag.split('&') {
+                if let Some(val) = kv.strip_prefix("v=").or_else(|| kv.strip_prefix("V=")) {
+                    let v = val.trim();
+                    if is_valid_yt_id(v) {
+                        return Some(v.to_string());
+                    }
+                }
+            }
+        }
+        for marker in ["/shorts/", "/embed/", "/live/", "/v/"] {
+            if let Some(idx) = low.find(marker) {
+                let seg = trimmed[idx + marker.len()..]
+                    .split(['?', '&', '#', '/'])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if is_valid_yt_id(seg) {
+                    return Some(seg.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_valid_bvid(id: &str) -> bool {
+    id.len() == 12
+        && id.starts_with("BV")
+        && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Extract canonical Bilibili BV ID (`BV` + 10 alnum chars) from URLs, `bili:` / `bili_` prefixes, or bare IDs.
+pub fn extract_bilibili_bvid(url_or_id: &str) -> Option<String> {
+    let trimmed = url_or_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for prefix in ["yt:bili_", "bili:", "bili_", "bilibili:"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let seg = rest
+                .split(['?', '&', '#', '/'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if is_valid_bvid(seg) {
+                return Some(seg.to_string());
+            }
+            if seg.len() == 12
+                && seg[..2].eq_ignore_ascii_case("bv")
+                && seg.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                return Some(format!("BV{}", &seg[2..]));
+            }
+        }
+    }
+    if is_valid_bvid(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("bilibili.com") || low.contains("b23.tv") {
+        let mut i = 0;
+        let bytes = trimmed.as_bytes();
+        while i + 12 <= bytes.len() {
+            if bytes[i] == b'B' && bytes[i + 1] == b'V' {
+                let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+                let next_ok = i + 12 == bytes.len() || !bytes[i + 12].is_ascii_alphanumeric();
+                if prev_ok
+                    && next_ok
+                    && bytes[i + 2..i + 12]
+                        .iter()
+                        .all(|b| b.is_ascii_alphanumeric())
+                {
+                    return Some(trimmed[i..i + 12].to_string());
+                }
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+fn normalized_guid_key(guid: &str) -> String {
+    let g = guid.trim();
+    if g.len() == 40 && g.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!("guid:{}", g.to_ascii_lowercase())
+    } else {
+        format!("guid:{}", sha1_hex(g.as_bytes()))
+    }
+}
+
+/// Unified primary episode key shared identically by Desktop and Mobile.
+/// Audio URL takes priority over `video_id` so a podcast episode keeps a stable primary key
+/// even if a YouTube mirror `video_id` is attached later.
+pub fn episode_key_from_parts(
+    audio_url: Option<&str>,
+    link_url: Option<&str>,
+    guid: Option<&str>,
+    video_id: Option<&str>,
+    local_sha256: Option<&str>,
+) -> Option<String> {
+    if let Some(audio) = audio_url.map(normalize_media_url).filter(|s| !s.is_empty()) {
+        return Some(format!("audio:{}", sha1_hex(audio.as_bytes())));
+    }
+    if let Some(bvid) = video_id
+        .and_then(extract_bilibili_bvid)
+        .or_else(|| link_url.and_then(extract_bilibili_bvid))
+    {
+        return Some(format!("bili:{bvid}"));
+    }
+    if let Some(yt) = video_id
+        .and_then(extract_youtube_id)
+        .or_else(|| link_url.and_then(extract_youtube_id))
+    {
+        return Some(format!("yt:{yt}"));
+    }
+    if let Some(g) = guid.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(normalized_guid_key(g));
+    }
+    if let Some(h) = local_sha256.map(str::trim).filter(|s| is_valid_sha256(s)) {
+        return Some(format!("local:{h}"));
+    }
+    None
+}
+
+/// Returns the primary episode key followed by all deduplicated legacy aliases
+/// (`yt:<video_id>`, `yt:bili_<bvid>`, `bili:<bvid>`, `audio:<sha1>`, `guid:<sha1>`, `local:<sha256>`)
+/// so snapshots created by older clients still match seamlessly.
+pub fn episode_key_aliases(
+    audio_url: Option<&str>,
+    link_url: Option<&str>,
+    guid: Option<&str>,
+    video_id: Option<&str>,
+    local_sha256: Option<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |k: String| {
+        if !k.is_empty() && !out.contains(&k) {
+            out.push(k);
+        }
+    };
+    if let Some(primary) = episode_key_from_parts(audio_url, link_url, guid, video_id, local_sha256)
+    {
+        push(primary);
+    }
+    if let Some(bvid) = video_id
+        .and_then(extract_bilibili_bvid)
+        .or_else(|| link_url.and_then(extract_bilibili_bvid))
+    {
+        push(format!("bili:{bvid}"));
+        push(format!("yt:bili_{bvid}"));
+    }
+    if let Some(yt) = video_id
+        .and_then(extract_youtube_id)
+        .or_else(|| link_url.and_then(extract_youtube_id))
+    {
+        push(format!("yt:{yt}"));
+    }
+    if let Some(v) = video_id.map(str::trim).filter(|s| !s.is_empty()) {
+        push(format!("yt:{}", sanitize_key_segment(v)));
+    }
+    if let Some(audio) = audio_url.map(normalize_media_url).filter(|s| !s.is_empty()) {
+        push(format!("audio:{}", sha1_hex(audio.as_bytes())));
+    }
+    if let Some(g) = guid.map(str::trim).filter(|s| !s.is_empty()) {
+        push(normalized_guid_key(g));
+    }
+    if let Some(h) = local_sha256.map(str::trim).filter(|s| is_valid_sha256(s)) {
+        push(format!("local:{h}"));
+    }
+    out
+}
+
 /// Shared episode key compatible with SubCast (`shared_cues.rs`) and mobile `sip-pocket`.
 pub fn canonical_episode_key(
     audio_url: Option<&str>,
@@ -337,10 +594,7 @@ pub fn canonical_episode_key(
         return Some(format!("audio:{}", sha1_hex(audio.as_bytes())));
     }
     if let Some(g) = guid.map(str::trim).filter(|s| !s.is_empty()) {
-        if g.len() == 40 && g.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Some(format!("guid:{}", g.to_ascii_lowercase()));
-        }
-        return Some(format!("guid:{}", sha1_hex(g.as_bytes())));
+        return Some(normalized_guid_key(g));
     }
     if let Some(h) = local_sha256.map(str::trim).filter(|s| is_valid_sha256(s)) {
         return Some(format!("local:{h}"));
@@ -391,6 +645,8 @@ pub fn is_v2_blob_path(rel_path: &str) -> bool {
         || rel_path.starts_with(&format!("{V2_TRANSCRIPT_EDITS_DIR}/"))
         || rel_path.starts_with(&format!("{V2_CLIPS_DIR}/"))
         || rel_path.starts_with(&format!("{V2_MEDIA_DIR}/"))
+        || rel_path.starts_with(&format!("{V2_EPISODE_ARTIFACTS_DIR}/"))
+        || rel_path.starts_with(&format!("{V2_ARTICLE_ARTIFACTS_DIR}/"))
 }
 
 pub fn is_v2_key_bundle_path(rel_path: &str) -> bool {

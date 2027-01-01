@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 分发书单读写与目录预览。book_source 提供书源和在线书接口。deriveImage 标识本轮看图创作请求。book_fonts 提供文件入库和移除。font_catalog 校验开源字体编号。本机工具检测区分前台请求与后台发现。desktop_files 校验并回收本地文章。回收失败时保留列表记录。换篇接收 issueDate。episode_query 解析节目分页请求。system_fonts 提供本机字体列表查询。study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, hn, hn_discussion, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
- * [OUTPUT]: 分发本机朗读模型探测、导入、下载、取消与删除。分发 NeuTTS 下载、进度、取消和导入。分发设备往返检查。目录查询传入当前自定义协议。分发实时转写查询。密钥迁移分为预览、备份、列表与恢复。小歪的本机留意和后台协作独立分发。分发本机断点和继续阅读列表。分发本机书目检索与书名扩展。接收或忽略经核对的播客问答。按问题查找其他会话。切换学习助理会话。分发书库插件、传书、术语、批注与读书笔记导出。Pinterest 搜索和关注列表由本机读取。/books/sources/ 分发书源与章节操作。Pinterest 只返回本机会话与窗口状态。/rss/article-fulltext 同时返回正文、视频与封面。按已确认的原句查另一篇文章。按编号定位划线原文。按编号练习本地划线，未指定时抽题。后台只取主动阅读与练习请求。新增 `/rss/folders/set-parent` 并在 `/bootstrap`、分组 CRUD 与 `/rss/opml/import` 返回 `folderParents`。/recommend/event 由推荐模块保存并刷新画像。/ai/refine-note 接收所选对话。社交登录区分主动读取并携带本次会话。/wechat/circuit-status 返回本机冷却秒数。/export/pdf 接受 pdfFonts。/recommend/daily-briefing 可按 deferTranslation 先返回本机中文。 /fonts/catalog/preview 预览。/fonts/catalog/add 导入。/mcp/self-test 检查实际连接。/discovery/query 按匹配偏移返回一页和总数。/system/windows-update-safe 检查安装目录。/system/windows-release 读取正式发布信息。/tts/system-voices 接受旧的 macos-voices 路由。/media/episode/download-options 返回画质和字幕能力。caption-preview 绘制字样。/saved/counts 分列有效文章和单集数。/rss/bookmark 校验原文并保存预览。最新列表支持 afterId。/media/episodes 支持全库标题与状态筛选。/agents/pool/shutdown 只清理本机 Agent。/rss/articles/batch-read 只接收文章 ID。精选同步返回入库后的未读数。`/rss/article` 在 markRead 为 false 时只预取正文。移除短摘要个人 RSS 的同步整源重拉阻塞以实现本地亚毫秒直出；`/rss/articles` 与节目列表均支持 `offset`+`hasMore` 分页；`/rss/personal/refresh` 与 `/social/refresh` 直接返回最新 `personalFeeds` 省去前端全量 `/bootstrap`。提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）、分组拖拽排序（`/rss/folders/reorder`）与订阅桶手动排序（`/rss/subscriptions/order`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
+ * [OUTPUT]: 分发朗读存储目录选择、本机朗读模型探测、导入、下载、取消与删除。分发 NeuTTS 下载、进度、取消和导入。分发设备往返检查。目录查询传入当前自定义协议。分发实时转写查询。密钥迁移分为预览、备份、列表与恢复。小歪的本机留意和后台协作独立分发。分发本机断点和继续阅读列表。分发本机书目检索与书名扩展。接收或忽略经核对的播客问答。按问题查找其他会话。切换学习助理会话。分发书库插件、传书、术语、批注与读书笔记导出。Pinterest 搜索和关注列表由本机读取。/books/sources/ 分发书源与章节操作。Pinterest 只返回本机会话与窗口状态。/rss/article-fulltext 同时返回正文、视频与封面。按已确认的原句查另一篇文章。按编号定位划线原文。按编号练习本地划线，未指定时抽题。后台只取主动阅读与练习请求。新增 `/rss/folders/set-parent` 并在 `/bootstrap`、分组 CRUD 与 `/rss/opml/import` 返回 `folderParents`。/recommend/event 由推荐模块保存并刷新画像。/ai/refine-note 接收所选对话。社交登录区分主动读取并携带本次会话。/wechat/circuit-status 返回本机冷却秒数。/export/pdf 接受 pdfFonts。/recommend/daily-briefing 可按 deferTranslation 先返回本机中文。 /fonts/catalog/preview 预览。/fonts/catalog/add 导入。/mcp/self-test 检查实际连接。/discovery/query 按匹配偏移返回一页和总数。/system/windows-update-safe 检查安装目录。/system/windows-release 读取正式发布信息。/tts/system-voices 接受旧的 macos-voices 路由。/media/episode/download-options 返回画质和字幕能力。caption-preview 绘制字样。/saved/counts 分列有效文章和单集数。/rss/bookmark 校验原文并保存预览。最新列表支持 afterId。/media/episodes 支持全库标题与状态筛选。/agents/pool/shutdown 只清理本机 Agent。/rss/articles/batch-read 只接收文章 ID。精选同步返回入库后的未读数。`/rss/article` 在 markRead 为 false 时只预取正文。移除短摘要个人 RSS 的同步整源重拉阻塞以实现本地亚毫秒直出；`/rss/articles` 与节目列表均支持 `offset`+`hasMore` 分页；`/rss/personal/refresh` 与 `/social/refresh` 直接返回最新 `personalFeeds` 省去前端全量 `/bootstrap`。提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）、分组拖拽排序（`/rss/folders/reorder`）与订阅桶手动排序（`/rss/subscriptions/order`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
  * [POS]: Single unified IPC router bridging TSX UI requests to Rust RSS/SubCast/AI modules
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -115,6 +115,18 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         }
         "/system/windows-update-safe" => json!(crate::desktop_release::can_replace_windows(&state)),
         "/system/windows-release" => state.rt.block_on(crate::desktop_release::latest_windows())?,
+        "/system/pick-save-file" => {
+            let prompt = payload
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("选择文件保存位置");
+            let default_name = payload
+                .get("defaultName")
+                .and_then(Value::as_str)
+                .unwrap_or("Sip-Export");
+            let path = crate::desktop_files::pick_save_file(prompt, default_name)?;
+            json!({ "path": path.map(|p| p.to_string_lossy().to_string()) })
+        }
         "/system/reveal-path" => {
             let raw = payload
                 .get("path")
@@ -1349,6 +1361,57 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             json!({ "ok": true })
         }
 
+        // ── Luminaries (群星闪耀时) ───────────────────────────────────────────
+        "/luminaries/list" => crate::luminaries::list(&state)?,
+        "/luminaries/detail" => crate::luminaries::detail(&state, &payload)?,
+        "/luminaries/follow" => crate::luminaries::set_follow(&state, &payload)?,
+        "/luminaries/create" => {
+            state.rt.block_on(crate::luminaries::create_custom(&state, &payload))?
+        }
+        "/luminaries/delete" => crate::luminaries::delete_custom(&state, &payload)?,
+        "/luminaries/refresh" => {
+            state.rt.block_on(crate::luminaries::refresh(&state, &payload))?
+        }
+        "/luminaries/add-item" => crate::luminaries::add_item(&state, &payload)?,
+        "/luminaries/remove-item" => crate::luminaries::remove_item(&state, &payload)?,
+        "/luminaries/sync-cloud" => state.rt.block_on(crate::luminaries::sync_cloud(&state))?,
+        "/luminaries/live-feed" => state.rt.block_on(crate::luminaries::live_feed(&state, &payload))?,
+        "/luminaries/books" => state.rt.block_on(crate::luminaries::books(&state, &payload))?,
+        "/luminaries/generate-wiki" => {
+            state.rt.block_on(crate::luminaries::generate_wiki(&state, &payload))?
+        }
+        "/luminaries/resolve-entity" => {
+            let query = payload
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(8) as usize;
+            state.rt.block_on(crate::luminary_wikidata::resolve_entity_candidates(
+                &state, query, limit,
+            ))?
+        }
+        "/luminaries/local-mentions" => {
+            crate::luminaries::local_mentions(&state, &payload)?
+        }
+        "/luminaries/archive/sync" => {
+            state.rt.block_on(crate::luminary_archive::sync(&state, &payload))?
+        }
+        "/luminaries/archive/episodes" => {
+            state.rt.block_on(crate::luminary_archive::query_episodes(&state, &payload))?
+        }
+        "/luminaries/archive/quotes" => {
+            state.rt.block_on(crate::luminary_archive::query_quotes(&state, &payload))?
+        }
+        "/luminaries/archive/predictions" => {
+            state.rt.block_on(crate::luminary_archive::query_predictions(&state, &payload))?
+        }
+        "/luminaries/archive/content" => {
+            state.rt.block_on(crate::luminary_archive::fetch_content(&state, &payload))?
+        }
+
         // ── Discovery Catalog ────────────────────────────────────────────────
         "/discovery/query" => {
             let collection = payload
@@ -2067,6 +2130,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             "folder": cfg!(any(target_os = "windows", target_os = "macos")),
             "cached": subcast_core::local_tts::local_import::cached(),
         }),
+        "/tts/model/storage" => media::select_tts_storage(&state, payload["reset"].as_bool().unwrap_or(false))?,
         "/tts/model/import" => media::import_tts_model(&state, payload["cache"].as_str().unwrap_or(""))?,
         "/tts/model/download" => media::start_tts_download(&state, payload["id"].as_str().unwrap_or(""))?,
         "/tts/model/delete" => media::delete_tts_model(&state, payload["id"].as_str().unwrap_or(""))?,
@@ -2312,7 +2376,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             ))?
         }
         "/settings/neutts-download" => {
-            subcast_core::neutts_download::start(&state.subcast.data)?;
+            media::start_neutts_download(&state)?;
             subcast_core::neutts_download::status()
         }
         "/settings/neutts-status" => subcast_core::neutts_download::status(),
@@ -2809,6 +2873,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             book_ai::export_book_reading_note(&state, id)?
         }
         "/books/export-note-file" => book_ai::export_book_reading_note_to_file(&state, &payload)?,
+        "/books/save-as" => book_tools::save_book_as(&state, &payload)?,
         "/books/export-csv" => crate::pdf_export::save_csv_to_downloads(&payload)?,
         "/books/glossary/get" => {
             let id = payload.get("bookId").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 bookId"))?;
@@ -3153,6 +3218,23 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let variant_id = payload.get("variantId").and_then(Value::as_str);
             state.rt.block_on(crate::plugins::run_catalog_import(
                 &state, id, item_id, file_name, format, variant_id,
+            ))?
+        }
+        "/plugins/catalog/download" => {
+            let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+            let item_id = payload.get("itemId").and_then(Value::as_str).unwrap_or("");
+            let file_name = payload.get("fileName").and_then(Value::as_str).unwrap_or("paper.pdf");
+            let format = payload.get("format").and_then(Value::as_str);
+            let variant_id = payload.get("variantId").and_then(Value::as_str);
+            let target_path = payload.get("targetPath").and_then(Value::as_str);
+            state.rt.block_on(crate::plugins::run_catalog_download(
+                &state,
+                id,
+                item_id,
+                file_name,
+                format,
+                variant_id,
+                target_path,
             ))?
         }
         "/plugins/feed/fetch" => {

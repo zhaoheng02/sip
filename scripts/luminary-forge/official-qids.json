@@ -1,0 +1,127 @@
+{
+  "schemaVersion": "1.0",
+  "verifiedAt": "2027-01-01T01:24:44Z",
+  "verifiedSource": "https://www.wikidata.org/w/api.php (wbgetentities sites=enwiki)",
+  "mappings": {
+    "sam-altman": {
+      "qid": "Q7407093",
+      "name": "山姆·奥特曼",
+      "nameEn": "Sam Altman",
+      "birthYear": 1985,
+      "deathYear": null,
+      "description": "American entrepreneur and investor (born 1985)"
+    },
+    "dario-amodei": {
+      "qid": "Q103335665",
+      "name": "达里奥·阿莫代伊",
+      "nameEn": "Dario Amodei",
+      "birthYear": 1983,
+      "deathYear": null,
+      "description": "CEO and co-founder of Anthropic"
+    },
+    "elon-musk": {
+      "qid": "Q317521",
+      "name": "埃隆·马斯克",
+      "nameEn": "Elon Musk",
+      "birthYear": 1971,
+      "deathYear": null,
+      "description": "businessman (born 1971)"
+    },
+    "jensen-huang": {
+      "qid": "Q305177",
+      "name": "黄仁勋",
+      "nameEn": "Jensen Huang",
+      "birthYear": 1963,
+      "deathYear": null,
+      "description": "Taiwanese-American entrepreneur and business executive; co-founder, President and CEO of Nvidia (born 1963)"
+    },
+    "paul-graham": {
+      "qid": "Q92650",
+      "name": "保罗·格雷厄姆",
+      "nameEn": "Paul Graham",
+      "birthYear": 1964,
+      "deathYear": null,
+      "description": "English-American programmer, venture capitalist, and essayist"
+    },
+    "zhang-yiming": {
+      "qid": "Q63306804",
+      "name": "张一鸣",
+      "nameEn": "Zhang Yiming",
+      "birthYear": 1983,
+      "deathYear": null,
+      "description": "Chinese technology entrepreneur"
+    },
+    "charlie-munger": {
+      "qid": "Q918630",
+      "name": "查理·芒格",
+      "nameEn": "Charlie Munger",
+      "birthYear": 1924,
+      "deathYear": 2023,
+      "description": "American businessman (1924–2023)"
+    },
+    "ray-dalio": {
+      "qid": "Q7297378",
+      "name": "瑞·达利欧",
+      "nameEn": "Ray Dalio",
+      "birthYear": 1949,
+      "deathYear": null,
+      "description": "American billionaire hedge fund manager"
+    },
+    "stephen-schwarzman": {
+      "qid": "Q552465",
+      "name": "苏世民",
+      "nameEn": "Stephen A. Schwarzman",
+      "birthYear": 1947,
+      "deathYear": null,
+      "description": "American businessman and investor"
+    },
+    "duan-yongping": {
+      "qid": "Q4169040",
+      "name": "段永平",
+      "nameEn": "Duan Yongping",
+      "birthYear": 1961,
+      "deathYear": null,
+      "description": "Chinese businessman"
+    },
+    "lee-kuan-yew": {
+      "qid": "Q131248",
+      "name": "李光耀",
+      "nameEn": "Lee Kuan Yew",
+      "birthYear": 1923,
+      "deathYear": 2015,
+      "description": "1st Prime Minister of the Republic of Singapore (1923–2015)"
+    },
+    "jocko-willink": {
+      "qid": "Q22935809",
+      "name": "约克·威林克",
+      "nameEn": "Jocko Willink",
+      "birthYear": 1971,
+      "deathYear": null,
+      "description": "American author"
+    },
+    "steve-jobs": {
+      "qid": "Q19837",
+      "name": "史蒂夫·乔布斯",
+      "nameEn": "Steve Jobs",
+      "birthYear": 1955,
+      "deathYear": 2011,
+      "description": "American entrepreneur; co-founder of Apple Inc. (1955–2011)"
+    },
+    "peter-thiel": {
+      "qid": "Q705525",
+      "name": "彼得·蒂尔",
+      "nameEn": "Peter Thiel",
+      "birthYear": 1967,
+      "deathYear": null,
+      "description": "German-American entrepreneur and venture capitalist (born 1967)"
+    },
+    "jeff-bezos": {
+      "qid": "Q312556",
+      "name": "杰夫·贝索斯",
+      "nameEn": "Jeff Bezos",
+      "birthYear": 1964,
+      "deathYear": null,
+      "description": "American business magnate (born 1964)"
+    }
+  }
+}

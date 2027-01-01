@@ -400,6 +400,8 @@ fn webdav_end_to_end_two_devices_merge_on_demand_and_discovery() {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         })
         .unwrap();
     state_a
@@ -532,6 +534,8 @@ fn webdav_end_to_end_two_devices_merge_on_demand_and_discovery() {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         })
         .unwrap();
     state_a.book_db.lock().mark_sync_dirty();
@@ -564,6 +568,8 @@ fn webdav_end_to_end_two_devices_merge_on_demand_and_discovery() {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         })
         .unwrap();
     state_b
@@ -824,6 +830,8 @@ fn full_app_two_devices_sync_all_domains_merge_and_tombstones() {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         })
         .unwrap();
 
@@ -1218,6 +1226,8 @@ fn all_domains_resubscribe_and_recreate_clear_tombstones() {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         })
         .unwrap();
         rss.upsert_known_word_raw("serendipity", now - 10_000).unwrap();
@@ -1330,6 +1340,8 @@ fn all_domains_resubscribe_and_recreate_clear_tombstones() {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         })
         .unwrap();
         rss.upsert_known_word_raw("serendipity", newer).unwrap();
@@ -1498,6 +1510,8 @@ fn single_side_recolor_survives_cross_device_app_sync_and_book_merge() {
         external_id: String::new(),
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     };
     let mut recolored_hl = base_hl.clone();
     recolored_hl.color = "sky".into();
@@ -1605,6 +1619,8 @@ fn single_side_recolor_survives_cross_device_app_sync_and_book_merge() {
         external_id: String::new(),
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     };
     state_a.rss_db.lock().insert_highlight(&art_hl).unwrap();
     state_a.rt.block_on(webdav_sync_now(&state_a, true)).unwrap();
@@ -2042,6 +2058,8 @@ fn applying_merged_state_keeps_changes_made_while_syncing() {
         external_id: String::new(),
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     };
     {
         let db = state.rss_db.lock();
@@ -3014,4 +3032,1131 @@ fn webdav_put_creates_missing_parent_dir_on_nextcloud_404() {
         );
         assert!(created.lock().contains("/dav/_sip/v2/blobs/clips"));
     });
+}
+
+#[test]
+fn sync_v2_comprehensive_overhaul_roundtrip() {
+    use crate::rss_db::{PersonalFeed, RssArticle, SyncedArticleMeta};
+    use sip_sync_core::*;
+    use subcast_core::{db as media_db, model as media_model, ops as media_ops};
+
+    let _guard = TEST_SYNC_LOCK.lock();
+    let sync_root = tempfile::tempdir().unwrap();
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let state_a = make_test_state(dir_a.path());
+    let state_b = make_test_state(dir_b.path());
+    let folder = sync_root.path().to_string_lossy().to_string();
+
+    let mut base_scopes = crate::app_sync::AppSyncScopes::default();
+    base_scopes.books = true;
+    base_scopes.subscriptions = true;
+    base_scopes.media_shows = true;
+    base_scopes.reading_state = true;
+    base_scopes.highlights = true;
+    base_scopes.vocab = true;
+    base_scopes.memory = true;
+    base_scopes.settings = true;
+    base_scopes.transcripts = true;
+    base_scopes.clips = true;
+    base_scopes.ai_config = true;
+    base_scopes.quick_prompts = true;
+    base_scopes.podcast_continuity = false;
+
+    for st in [&state_a, &state_b] {
+        webdav_save_config(
+            st,
+            &json!({
+                "enabled": true,
+                "mode": "folder",
+                "localFolder": folder,
+                "localFolderLabel": "TempSync",
+                "autoSync": true,
+                "onDemandDownload": true,
+                "scopes": base_scopes,
+            }),
+        )
+        .unwrap();
+    }
+
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // ── Seed shared podcast show + episodes for (1), (6), (9) ───────────────
+    let fav_audio_1 = "https://cdn.example.com/overhaul-fav1.mp3";
+    let fav_audio_2 = "https://cdn.example.com/overhaul-fav2.mp3";
+    let unsub_pod_url = "https://unsub.example.org/pod.xml";
+    let fav_key_1 = episode_key_from_parts(Some(fav_audio_1), None, None, None, None).unwrap();
+    let fav_key_2 = episode_key_from_parts(Some(fav_audio_2), None, None, None, None).unwrap();
+
+    for st in [&state_a, &state_b] {
+        let mut conn = st.subcast.db.lock();
+        media_db::upsert_show(
+            &conn,
+            &media_model::Show {
+                id: "show-fav-test".into(),
+                kind: "podcast".into(),
+                title: "Favorite Pod".into(),
+                feed_url: "https://pod.example.org/fav.xml".into(),
+                updated_at: now - 10_000,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        media_db::upsert_episodes(
+            &mut conn,
+            &[
+                media_model::Episode {
+                    id: "ep-fav-1".into(),
+                    show_id: "show-fav-test".into(),
+                    guid: "g-fav-1".into(),
+                    title: "Fav Ep 1".into(),
+                    published: Some(now - 9_000),
+                    duration: Some(300.0),
+                    audio_url: Some(fav_audio_1.into()),
+                    ..Default::default()
+                },
+                media_model::Episode {
+                    id: "ep-fav-2".into(),
+                    show_id: "show-fav-test".into(),
+                    guid: "g-fav-2".into(),
+                    title: "Fav Ep 2".into(),
+                    published: Some(now - 8_000),
+                    duration: Some(300.0),
+                    audio_url: Some(fav_audio_2.into()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+    }
+
+    // (1) Favorite both episodes on A AND set playback progress (must NOT sync when playback == false)
+    crate::media::toggle_episode_favorite(&state_a, "ep-fav-1", true).unwrap();
+    crate::media::toggle_episode_favorite(&state_a, "ep-fav-2", true).unwrap();
+    {
+        let conn = state_a.subcast.db.lock();
+        media_db::apply_sync_episode_raw(&conn, "ep-fav-1", 123.5, None, now - 5_000).unwrap();
+    }
+
+    // (2) Single-imported YouTube & Bilibili videos + transcripts on A
+    let yt_id = "dQw4w9WgXcQ";
+    let yt_link = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    let yt_key = episode_key_from_parts(None, Some(yt_link), None, Some(yt_id), None).unwrap();
+    let bili_id = "BV1xx411c7mD";
+    let bili_link = "https://www.bilibili.com/video/BV1xx411c7mD";
+    let bili_key = episode_key_from_parts(None, Some(bili_link), None, Some(bili_id), None).unwrap();
+    {
+        let mut conn = state_a.subcast.db.lock();
+        media_db::upsert_show(
+            &conn,
+            &media_model::Show {
+                id: media_model::SINGLE_SHOW_ID.into(),
+                kind: "single".into(),
+                title: "单集".into(),
+                feed_url: String::new(),
+                updated_at: now - 10_000,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        media_db::upsert_episodes(
+            &mut conn,
+            &[
+                media_model::Episode {
+                    id: "ep-yt-1".into(),
+                    show_id: media_model::SINGLE_SHOW_ID.into(),
+                    guid: format!("vid:{yt_id}"),
+                    title: "Single YouTube Video".into(),
+                    published: Some(now - 7_000),
+                    duration: Some(212.0),
+                    video_id: Some(yt_id.into()),
+                    link: Some(yt_link.into()),
+                    origin: media_model::ORIGIN_LINK.into(),
+                    platform: Some("youtube".into()),
+                    ..Default::default()
+                },
+                media_model::Episode {
+                    id: "ep-bili-1".into(),
+                    show_id: media_model::SINGLE_SHOW_ID.into(),
+                    guid: format!("vid:{bili_id}"),
+                    title: "Single Bilibili Video".into(),
+                    published: Some(now - 6_500),
+                    duration: Some(180.0),
+                    video_id: Some(bili_id.into()),
+                    link: Some(bili_link.into()),
+                    origin: media_model::ORIGIN_LINK.into(),
+                    platform: Some("bilibili".into()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        media_db::save_transcript(
+            &conn,
+            &media_model::Transcript {
+                episode_id: "ep-yt-1".into(),
+                source: "youtube".into(),
+                language: "en".into(),
+                segments: vec![media_model::Segment {
+                    start: 0.0,
+                    end: 4.0,
+                    text: "YouTube transcript line".into(),
+                    words: None,
+                    speaker: None,
+                }],
+            },
+        )
+        .unwrap();
+        media_db::apply_sync_blob_raw(
+            &conn,
+            "ep-yt-1",
+            "zh",
+            &serde_json::to_string(&vec!["YouTube 中文字幕"]).unwrap(),
+            now - 6_000,
+        )
+        .unwrap();
+        media_db::save_transcript(
+            &conn,
+            &media_model::Transcript {
+                episode_id: "ep-bili-1".into(),
+                source: "bilibili".into(),
+                language: "en".into(),
+                segments: vec![media_model::Segment {
+                    start: 0.0,
+                    end: 3.5,
+                    text: "Bilibili transcript line".into(),
+                    words: None,
+                    speaker: None,
+                }],
+            },
+        )
+        .unwrap();
+        media_db::apply_sync_blob_raw(
+            &conn,
+            "ep-bili-1",
+            "zh",
+            &serde_json::to_string(&vec!["Bilibili 中文字幕"]).unwrap(),
+            now - 5_500,
+        )
+        .unwrap();
+
+        // (10a) Episode artifacts on ep-yt-1
+        media_db::apply_sync_blob_raw(&conn, "ep-yt-1", "summary", "EP summary text", now - 5_000).unwrap();
+        media_db::apply_sync_blob_raw(&conn, "ep-yt-1", "deep-read", "# EP Deep Read", now - 5_000).unwrap();
+        media_db::apply_sync_blob_raw(
+            &conn,
+            "ep-yt-1",
+            "ai-chapters",
+            r#"[{"start":0,"title":"Intro"}]"#,
+            now - 5_000,
+        )
+        .unwrap();
+        media_db::apply_sync_blob_raw(&conn, "ep-yt-1", "notes-zh", "中文笔记内容", now - 5_000).unwrap();
+        media_db::apply_sync_blob_raw(
+            &conn,
+            "ep-yt-1",
+            "chat",
+            r#"[{"role":"user","content":"Summarize this video"}]"#,
+            now - 5_000,
+        )
+        .unwrap();
+    }
+
+    // (3) X bookmarks on A
+    let x_tid_keep = "1800000000000000001";
+    let x_tid_del = "1800000000000000002";
+    let x_aid_keep = crate::x_bookmarks::article_id_for_tweet(x_tid_keep);
+    let x_aid_del = crate::x_bookmarks::article_id_for_tweet(x_tid_del);
+
+    // (4) RSS bookmark vs Web clip on A
+    let rss_url = "https://blog.example.org/rss-post";
+    let rss_art_key = canonical_article_key(rss_url, "rss-bm-1");
+    let clip_url = "https://web.example.org/clipped-page";
+    let clip_art_key = canonical_article_key(clip_url, "clip-web-1");
+
+    // (6) Feed & media show to be unsubscribed via remote tombstones
+    let unsub_feed_url = "https://unsub.example.org/rss.xml";
+    let unsub_feed_key = canonical_feed_key(unsub_feed_url);
+    let unsub_show_key = canonical_feed_key(unsub_pod_url);
+
+    {
+        let mut db = state_a.rss_db.lock();
+        db.upsert_personal_feed(&PersonalFeed {
+            id: "pf-rss-1".into(),
+            title: "RSS Feed".into(),
+            url: "https://blog.example.org/feed.xml".into(),
+            feed_kind: "rss".into(),
+            updated_at: now - 10_000,
+            created_at: now - 10_000,
+            ..Default::default()
+        })
+        .unwrap();
+        db.upsert_personal_feed(&PersonalFeed {
+            id: "feed-unsub-1".into(),
+            title: "Unsub Me Feed".into(),
+            url: unsub_feed_url.into(),
+            feed_kind: "rss".into(),
+            updated_at: now - 10_000,
+            created_at: now - 10_000,
+            ..Default::default()
+        })
+        .unwrap();
+        db.upsert_articles(&[
+            RssArticle {
+                id: x_aid_keep.clone(),
+                source_id: "x:synced".into(),
+                source_name: "@alice".into(),
+                origin: crate::x_bookmarks::X_ORIGIN.into(),
+                title: "Keep X Bookmark".into(),
+                summary: "Keep summary".into(),
+                link: format!("https://x.com/alice/status/{x_tid_keep}"),
+                published_ts: now - 7_000,
+                content_html: Some("<p>Keep tweet</p>".into()),
+                ..Default::default()
+            },
+            RssArticle {
+                id: x_aid_del.clone(),
+                source_id: "x:synced".into(),
+                source_name: "@bob".into(),
+                origin: crate::x_bookmarks::X_ORIGIN.into(),
+                title: "Delete X Bookmark".into(),
+                summary: "Del summary".into(),
+                link: format!("https://x.com/bob/status/{x_tid_del}"),
+                published_ts: now - 7_000,
+                content_html: Some("<p>Delete tweet</p>".into()),
+                ..Default::default()
+            },
+            RssArticle {
+                id: "rss-bm-1".into(),
+                source_id: "pf-rss-1".into(),
+                source_name: "RSS Feed".into(),
+                origin: "personal".into(),
+                title: "RSS Bookmarked Post".into(),
+                summary: "RSS summary".into(),
+                link: rss_url.into(),
+                published_ts: now - 6_000,
+                content_html: Some("<p>RSS 正文</p>".into()),
+                ..Default::default()
+            },
+            RssArticle {
+                id: "clip-web-1".into(),
+                source_id: "local:clips".into(),
+                source_name: "剪藏".into(),
+                origin: "personal".into(),
+                title: "Web Clip Page".into(),
+                summary: "Clip summary".into(),
+                link: clip_url.into(),
+                published_ts: now - 5_500,
+                content_html: Some("<p>网页剪藏正文</p>".into()),
+                rewrite_body: Some("# 剪藏 Markdown".into()),
+                ..Default::default()
+            },
+        ])
+        .unwrap();
+        for (tid, aid, handle) in [
+            (x_tid_keep, &x_aid_keep, "@alice"),
+            (x_tid_del, &x_aid_del, "@bob"),
+        ] {
+            db.conn()
+                .execute(
+                    "INSERT OR IGNORE INTO x_bookmarks_meta(
+                        tweet_id, article_id, author_handle, author_name, source_channel, bookmarked_at, synced_at
+                     ) VALUES(?1, ?2, ?3, ?3, 'sync', ?4, ?4)",
+                    rusqlite::params![tid, aid, handle, now - 7_000],
+                )
+                .unwrap();
+        }
+        db.upsert_bookmark_raw("rss-bm-1", now - 5_000, None).unwrap();
+
+        // (5) Known word on A
+        db.upsert_known_word_raw("ephemeral", now - 5_000).unwrap();
+
+        // (10b) Article artifacts on rss-bm-1
+        db.update_article_versions("rss-bm-1", None, None, None, Some("中文全文翻译"))
+            .unwrap();
+        db.upsert_article_meta_raw(&SyncedArticleMeta {
+            article_id: "rss-bm-1".into(),
+            labels: vec!["ai".into(), "sync".into()],
+            doc_note: "Article doc note".into(),
+            triage_status: "keep".into(),
+            updated_at: now - 4_000,
+        })
+        .unwrap();
+        db.save_article_chat(
+            "rss-bm-1",
+            &[json!({"role": "user", "content": "Explain article"})],
+        )
+        .unwrap();
+    }
+    {
+        let conn = state_a.subcast.db.lock();
+        media_db::upsert_show(
+            &conn,
+            &media_model::Show {
+                id: "show-unsub-1".into(),
+                kind: "podcast".into(),
+                title: "Unsub Me Pod".into(),
+                feed_url: unsub_pod_url.into(),
+                updated_at: now - 10_000,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    // (7) Book with non-empty PDF markup + glossary + (10c) OPDS source on A
+    let book_a = add_sample_book(&state_a, "overhaul-markup.pdf", b"%PDF-1.4-OVERHAUL-TEST");
+    let stroke_payload = json!({
+        "strokes": [{
+            "id": "s1",
+            "page": 1,
+            "color": "#ff9900",
+            "width": 2,
+            "points": [{"x": 0.1, "y": 0.2}, {"x": 0.3, "y": 0.4}]
+        }],
+        "textBoxes": []
+    });
+    let opds_url = "https://opds.example.org/catalog.xml";
+    {
+        let db = state_a.book_db.lock();
+        db.save_pdf_markup_with_ts(&book_a.id, &stroke_payload, now - 5_000)
+            .unwrap();
+        db.save_book_glossary(
+            &book_a.id,
+            &[json!({"en": "transformer", "zh": "变换器", "updatedAt": now - 4_000})],
+        )
+        .unwrap();
+        db.set_kv(
+            "book_opds_catalogs",
+            &serde_json::to_string(&vec![crate::book_plugins::OpdsCatalog {
+                id: "opds-test-1".into(),
+                name: "Test OPDS".into(),
+                url: opds_url.into(),
+                username: String::new(),
+                enabled: true,
+                created_at: now - 3_000,
+            }])
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    // (8) AI config (no manual sync_v2_ai_config_updated_at) + unified quick_prompts on A
+    assert!(state_a
+        .rss_db
+        .lock()
+        .get_kv("sync_v2_ai_config_updated_at")
+        .is_none());
+    {
+        let conn = state_a.subcast.db.lock();
+        media_db::set_setting(
+            &conn,
+            "app",
+            &json!({
+                "defaultProvider": "openai",
+                "defaultModel": "gpt-4o-mini",
+                "quickPrompts": [{
+                    "id": "qp-global-1",
+                    "title": "总结",
+                    "body": "用三句话总结",
+                    "scope": "all"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    state_a
+        .book_db
+        .lock()
+        .save_quick_prompts(Some(vec![crate::book_db::BookQuickPrompt {
+            id: "qp-book-1".into(),
+            name: "译注".into(),
+            prompt: "解释术语".into(),
+        }]))
+        .unwrap();
+
+    // (9) 4-modality highlights on A (book, article, podcast, video)
+    {
+        let rss = state_a.rss_db.lock();
+        for (id, kind, source_id, source_url, quote, quote_zh, note, qzh_ts, note_ts, range_ts) in [
+            (
+                "hl-book-1",
+                "book",
+                book_a.id.as_str(),
+                format!("sip://book/{}", book_a.id),
+                "Book quote",
+                "",
+                "Book note",
+                now - 2_000,
+                now - 2_000,
+                now - 2_000,
+            ),
+            (
+                "hl-art-1",
+                "article",
+                "rss-bm-1",
+                rss_url.to_string(),
+                "Original article quote",
+                "人工精译中文",
+                "旧笔记",
+                now - 2_000,
+                now - 2_000,
+                now - 2_000,
+            ),
+            (
+                "hl-pod-1",
+                "podcast",
+                "ep-fav-1",
+                fav_audio_1.to_string(),
+                "Podcast quote",
+                "",
+                "Podcast note",
+                now - 2_000,
+                now - 2_000,
+                now - 2_000,
+            ),
+            (
+                "hl-vid-1",
+                "video",
+                "ep-yt-1",
+                yt_link.to_string(),
+                "Video quote",
+                "",
+                "Video note",
+                now - 2_000,
+                now - 2_000,
+                now - 2_000,
+            ),
+        ] {
+            rss.insert_highlight(&HighlightItem {
+                id: id.into(),
+                source_kind: kind.into(),
+                source_id: source_id.into(),
+                source_title: format!("Title {kind}"),
+                source_author: "Author".into(),
+                source_url,
+                quote_orig: quote.into(),
+                quote_zh: quote_zh.into(),
+                note: note.into(),
+                time_label: String::new(),
+                timestamp_sec: matches!(kind, "podcast" | "video").then_some(12.0),
+                created_at: now - 3_000,
+                color: "amber".into(),
+                tags: vec![],
+                anchor_json: if kind == "book" {
+                    r#"{"cfi":"epubcfi(/6/2!/4/2)"}"#.into()
+                } else {
+                    "{}".into()
+                },
+                position_order: 0.1,
+                external_id: String::new(),
+                color_updated_at: now - 2_000,
+                range_updated_at: range_ts,
+                note_updated_at: note_ts,
+                quote_zh_updated_at: qzh_ts,
+            })
+            .unwrap();
+        }
+    }
+
+    // ── First sync: A -> cloud -> B ──────────────────────────────────────────
+    state_a.rt.block_on(webdav_sync_now(&state_a, true)).unwrap();
+
+    // (8a) AI config updated_at automatically bumped above 0 on first sync
+    let ai_ts_1: i64 = state_a
+        .rss_db
+        .lock()
+        .get_kv("sync_v2_ai_config_updated_at")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(ai_ts_1 > 0, "sync_v2_ai_config_updated_at must be > 0 after sync");
+
+    // Edit local AI config without touching KV -> next sync auto-bumps timestamp
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    {
+        let conn = state_a.subcast.db.lock();
+        media_db::set_setting(
+            &conn,
+            "app",
+            &json!({
+                "defaultProvider": "openai",
+                "defaultModel": "gpt-4.1",
+                "quickPrompts": [{
+                    "id": "qp-global-1",
+                    "title": "总结",
+                    "body": "用三句话总结",
+                    "scope": "all"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    state_a.rt.block_on(webdav_sync_now(&state_a, true)).unwrap();
+    let ai_ts_2: i64 = state_a
+        .rss_db
+        .lock()
+        .get_kv("sync_v2_ai_config_updated_at")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        ai_ts_2 > ai_ts_1,
+        "editing local AI config must auto-bump sync_v2_ai_config_updated_at ({ai_ts_1} -> {ai_ts_2})"
+    );
+
+    // Inspect A's uploaded v2 domains directly
+    let dev_a = state_a.rss_db.lock().get_kv("sync_v2_device_id").unwrap();
+    let pinned_a: PinnedItemsDomain = decode_json_gz(
+        &std::fs::read(sync_root.path().join(device_domain_path(&dev_a, DOMAIN_PINNED_ITEMS))).unwrap(),
+        MAX_DECOMPRESSED_BYTES,
+    )
+    .unwrap();
+    assert_eq!(pinned_a.items[&yt_key].item.origin, "single_media");
+    assert_eq!(pinned_a.items[&yt_key].item.ep_key, yt_key);
+    assert_eq!(pinned_a.items[&bili_key].item.origin, "single_media");
+    assert_eq!(pinned_a.items[&bili_key].item.ep_key, bili_key);
+    assert_eq!(pinned_a.items[&x_aid_keep].item.origin, "x_bookmark");
+    assert_eq!(pinned_a.items[&x_aid_del].item.origin, "x_bookmark");
+    assert_eq!(pinned_a.items[&rss_art_key].item.origin, "bookmark");
+    assert_eq!(pinned_a.items[&clip_art_key].item.origin, "clip");
+
+    let tr_idx_a: TranscriptsIndexDomain = decode_json_gz(
+        &std::fs::read(sync_root.path().join(device_domain_path(&dev_a, DOMAIN_TRANSCRIPTS_INDEX)))
+            .unwrap(),
+        MAX_DECOMPRESSED_BYTES,
+    )
+    .unwrap();
+    assert!(tr_idx_a.entries.contains_key(&yt_key));
+    assert!(tr_idx_a.entries.contains_key(&bili_key));
+
+    let clips_idx_a: ClipsIndexDomain = decode_json_gz(
+        &std::fs::read(sync_root.path().join(device_domain_path(&dev_a, DOMAIN_CLIPS_INDEX)))
+            .unwrap(),
+        MAX_DECOMPRESSED_BYTES,
+    )
+    .unwrap();
+    assert!(
+        !clips_idx_a.entries.contains_key(&rss_art_key),
+        "RSS bookmark must NOT appear in clips_index"
+    );
+    let clip_ref = clips_idx_a
+        .entries
+        .get(&clip_art_key)
+        .expect("web clip MUST appear in clips_index");
+    let clip_blob: ClipBlob = decode_json_gz(
+        &std::fs::read(sync_root.path().join(&clip_ref.blob_path)).unwrap(),
+        MAX_DECOMPRESSED_BYTES,
+    )
+    .unwrap();
+    assert_eq!(clip_blob.origin, "clip");
+
+    // Sync B from cloud
+    state_b.rt.block_on(webdav_sync_now(&state_b, true)).unwrap();
+
+    let mut failures: Vec<String> = Vec::new();
+
+    // Check A's exported reading_state directly for diagnosis
+    let rs_a: ReadingStateDomain = decode_json_gz(
+        &std::fs::read(sync_root.path().join(device_domain_path(&dev_a, DOMAIN_READING_STATE))).unwrap(),
+        MAX_DECOMPRESSED_BYTES,
+    )
+    .unwrap();
+    if !rs_a.episodes.get(&fav_key_1).is_some_and(|e| e.is_saved) {
+        failures.push(format!("(1a) A reading_state missing saved ep-fav-1 ({fav_key_1}): {:?}", rs_a.episodes.get(&fav_key_1)));
+    }
+    if !rs_a.episodes.get(&fav_key_2).is_some_and(|e| e.is_saved) {
+        failures.push(format!("(1a) A reading_state missing saved ep-fav-2 ({fav_key_2}): {:?}", rs_a.episodes.get(&fav_key_2)));
+    }
+
+    // Verify (1) favorites synced to B even with podcast_continuity == false, while progress did NOT
+    let favs_b: BTreeSet<String> = media_ops::favorites_list(&state_b.subcast)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.id)
+        .collect();
+    if !favs_b.contains("ep-fav-1") || !favs_b.contains("ep-fav-2") {
+        failures.push(format!("(1b) B missing synced favorites for unplayed podcast episodes: favs_b={favs_b:?}"));
+    }
+    let prog_b: f64 = state_b
+        .subcast
+        .db
+        .lock()
+        .query_row("SELECT progress FROM episodes WHERE id='ep-fav-1'", [], |r| r.get(0))
+        .unwrap();
+    if prog_b != 0.0 {
+        failures.push(format!("(1c) playback progress synced despite podcast_continuity=false: {prog_b}"));
+    }
+
+    // Verify (2) single YT/Bilibili videos + transcripts + zh translations on B
+    {
+        let conn = state_b.subcast.db.lock();
+        let singles = media_db::list_episodes(&conn, Some(media_model::SINGLE_SHOW_ID), 100).unwrap();
+        let yt_ep = singles.iter().find(|e| e.video_id.as_deref() == Some(yt_id));
+        let bili_ep = singles.iter().find(|e| e.video_id.as_deref() == Some(bili_id));
+        match yt_ep {
+            None => failures.push("(2a) YT single missing on B".into()),
+            Some(ep) => {
+                match media_db::get_transcript(&conn, &ep.id).unwrap() {
+                    Some(tr) if tr.segments.first().is_some_and(|s| s.text == "YouTube transcript line") => {}
+                    other => failures.push(format!("(2b) YT transcript mismatch on B: {other:?}")),
+                }
+                if !media_db::get_blob(&conn, &ep.id, "zh").unwrap().unwrap_or_default().contains("YouTube 中文字幕") {
+                    failures.push("(2c) YT zh translation missing on B".into());
+                }
+                // Verify (10a) episode artifacts on B
+                if media_db::get_blob(&conn, &ep.id, "summary").unwrap().as_deref() != Some("EP summary text") {
+                    failures.push("(10a) ep-yt-1 summary missing on B".into());
+                }
+                if media_db::get_blob(&conn, &ep.id, "deep-read").unwrap().as_deref() != Some("# EP Deep Read") {
+                    failures.push("(10a) ep-yt-1 deep-read missing on B".into());
+                }
+                if !media_db::get_blob(&conn, &ep.id, "ai-chapters").unwrap().unwrap_or_default().contains("Intro") {
+                    failures.push("(10a) ep-yt-1 ai-chapters missing on B".into());
+                }
+                if media_db::get_blob(&conn, &ep.id, "notes-zh").unwrap().as_deref() != Some("中文笔记内容") {
+                    failures.push("(10a) ep-yt-1 notes-zh missing on B".into());
+                }
+                if !media_db::get_blob(&conn, &ep.id, "chat").unwrap().unwrap_or_default().contains("Summarize this video") {
+                    failures.push("(10a) ep-yt-1 chat missing on B".into());
+                }
+            }
+        }
+        match bili_ep {
+            None => failures.push("(2d) Bilibili single missing on B".into()),
+            Some(ep) => {
+                match media_db::get_transcript(&conn, &ep.id).unwrap() {
+                    Some(tr) if tr.segments.first().is_some_and(|s| s.text == "Bilibili transcript line") => {}
+                    other => failures.push(format!("(2e) Bilibili transcript mismatch on B: {other:?}")),
+                }
+                if !media_db::get_blob(&conn, &ep.id, "zh").unwrap().unwrap_or_default().contains("Bilibili 中文字幕") {
+                    failures.push("(2f) Bilibili zh translation missing on B".into());
+                }
+            }
+        }
+    }
+
+    // Verify (3) X bookmarks arrived on B
+    if state_b.rss_db.lock().get_article(&x_aid_keep).unwrap().is_none() {
+        failures.push("(3a) x_aid_keep missing on B".into());
+    }
+    if state_b.rss_db.lock().get_article(&x_aid_del).unwrap().is_none() {
+        failures.push("(3b) x_aid_del missing on B".into());
+    }
+
+    // Verify (4) web clip arrived on B under local:clips
+    let clip_b_opt = state_b.rss_db.lock().resolve_article_id_by_key_or_url(&clip_art_key, clip_url);
+    match clip_b_opt {
+        None => failures.push("(4a) web clip missing on B".into()),
+        Some(clip_b_id) => {
+            let sid = state_b.rss_db.lock().get_article(&clip_b_id).unwrap().unwrap().source_id;
+            if sid != "local:clips" {
+                failures.push(format!("(4b) web clip on B has wrong source_id: {sid}"));
+            }
+        }
+    }
+
+    // Verify (5a) known_word arrived on B
+    if !state_b.rss_db.lock().list_all_known_words_raw().unwrap().iter().any(|(w, _)| w == "ephemeral") {
+        failures.push("(5a) known_word ephemeral missing on B".into());
+    }
+
+    // Verify (6a) feed & media show arrived on B
+    if !state_b.rss_db.lock().list_personal_feeds().unwrap().iter().any(|f| f.url == unsub_feed_url) {
+        failures.push("(6a) unsub_feed_url missing on B".into());
+    }
+    if !media_db::list_shows(&state_b.subcast.db.lock()).unwrap().iter().any(|s| s.feed_url == unsub_pod_url) {
+        failures.push("(6a) unsub_pod_url missing on B".into());
+    }
+
+    // Verify (7a) PDF markup & glossary arrived on B
+    let book_b_opt = state_b.book_db.lock().find_by_hash(&book_a.file_hash).unwrap();
+    match book_b_opt {
+        None => failures.push("(7a) book_b missing on B".into()),
+        Some(book_b) => {
+            let stroke_len = state_b.book_db.lock().get_pdf_markup(&book_b.id)["strokes"].as_array().map(|a| a.len()).unwrap_or(0);
+            if stroke_len != 1 {
+                failures.push(format!("(7a) book_b PDF stroke count={stroke_len}, expected 1"));
+            }
+            if !state_b.book_db.lock().get_book_glossary(&book_b.id).iter().any(|g| g["en"] == "transformer" && g["zh"] == "变换器") {
+                failures.push("(7a) book_b glossary missing transformer".into());
+            }
+        }
+    }
+
+    // Verify (8b) AI config & unified quick_prompts arrived on B
+    let settings_b = media_ops::get_settings(&state_b.subcast).unwrap();
+    if settings_b["defaultModel"] != "gpt-4.1" {
+        failures.push(format!("(8b) B defaultModel={:?}, expected gpt-4.1", settings_b["defaultModel"]));
+    }
+    if !settings_b["quickPrompts"].as_array().is_some_and(|a| a.iter().any(|p| p["id"] == "qp-global-1")) {
+        failures.push(format!("(8b) B quickPrompts missing qp-global-1: {:?}", settings_b["quickPrompts"]));
+    }
+    if !state_b.book_db.lock().get_quick_prompts().iter().any(|p| p.id == "qp-book-1" && p.name == "译注") {
+        failures.push("(8b) B book quick_prompts missing qp-book-1".into());
+    }
+
+    // Verify (9a) all 4 modality highlights arrived on B
+    let hls_b = state_b.rss_db.lock().list_all_highlights(None).unwrap();
+    for id in ["hl-book-1", "hl-art-1", "hl-pod-1", "hl-vid-1"] {
+        if !hls_b.iter().any(|h| h.id == id) {
+            failures.push(format!("(9a) missing highlight {id} on B"));
+        }
+    }
+
+    // Verify (10b) article artifacts & (10c) OPDS sources arrived on B
+    let rss_b_opt = state_b.rss_db.lock().resolve_article_id_by_key_or_url(&rss_art_key, rss_url);
+    match rss_b_opt {
+        None => failures.push("(10b) rss article missing on B".into()),
+        Some(rss_b_id) => {
+            let rss_b_art = state_b.rss_db.lock().get_article(&rss_b_id).unwrap().unwrap();
+            if rss_b_art.translation_md.as_deref() != Some("中文全文翻译") {
+                failures.push(format!("(10b) rss translation_md mismatch: {:?}", rss_b_art.translation_md));
+            }
+            if !state_b.rss_db.lock().list_all_article_meta_raw().unwrap().iter().any(|m| {
+                m.article_id == rss_b_id && m.doc_note == "Article doc note" && m.triage_status == "keep" && m.labels == vec!["ai", "sync"]
+            }) {
+                failures.push("(10b) rss article_meta missing on B".into());
+            }
+            if !state_b.rss_db.lock().get_article_chat(&rss_b_id).iter().any(|t| t["content"] == "Explain article") {
+                let art_idx_a: ArticleArtifactsDomain = decode_json_gz(
+                    &std::fs::read(sync_root.path().join(device_domain_path(&dev_a, DOMAIN_ARTICLE_ARTIFACTS))).unwrap(),
+                    MAX_DECOMPRESSED_BYTES,
+                )
+                .unwrap();
+                let a_blob = art_idx_a.entries.get(&rss_art_key).map(|r| {
+                    decode_json_gz::<ArticleArtifactBlob>(
+                        &std::fs::read(sync_root.path().join(&r.blob_path)).unwrap(),
+                        MAX_DECOMPRESSED_BYTES,
+                    )
+                    .unwrap()
+                });
+                let a_raw_rows: Vec<(String, String)> = {
+                    let db = state_a.rss_db.lock();
+                    db.conn()
+                        .prepare("SELECT key, value FROM kv_settings WHERE key LIKE 'article_chat:%' AND TRIM(value) != '' AND TRIM(value) != '[]'")
+                        .unwrap()
+                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                        .unwrap()
+                        .flatten()
+                        .collect()
+                };
+                let b_chat = state_b.rss_db.lock().get_article_chat(&rss_b_id);
+                let a_chat = state_a.rss_db.lock().get_article_chat("rss-bm-1");
+                let a_own_hashes = state_a.rss_db.lock().get_kv("sync_v2_own_hashes").unwrap_or_default();
+                let b_has_art_chat_hash = a_own_hashes.contains("art_chat_hash");
+                failures.push(format!(
+                    "(10b) rss article_chat missing on B: rss_b_id={rss_b_id} a_chat={a_chat:?} a_raw_rows={a_raw_rows:?} has_art_chat_hash={b_has_art_chat_hash} b_chat={b_chat:?} a_blob_chats={:?}",
+                    a_blob.map(|b| b.chats)
+                ));
+            }
+        }
+    }
+    let opds_b: Vec<crate::book_plugins::OpdsCatalog> = state_b
+        .book_db
+        .lock()
+        .get_kv("book_opds_catalogs")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if !opds_b.iter().any(|c| c.url == opds_url && c.name == "Test OPDS") {
+        failures.push(format!("(10c) OPDS source missing on B: {opds_b:?}"));
+    }
+
+    // ── Phase 2: B tombstones (1) episode_favorite + (3) x_bookmark -> A ────
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    crate::media::toggle_episode_favorite(&state_b, "ep-fav-2", false).unwrap();
+    let del_ts = chrono::Utc::now().timestamp_millis() + 20_000;
+    {
+        let db = state_b.rss_db.lock();
+        db.conn()
+            .execute(
+                "INSERT INTO x_bookmark_tombstones(tweet_id, account_handle, author_handle, title_preview, url, deleted_at)
+                 VALUES(?1, 'default', '@bob', 'Delete X Bookmark', ?2, ?3)",
+                rusqlite::params![x_tid_del, format!("https://x.com/bob/status/{x_tid_del}"), del_ts],
+            )
+            .unwrap();
+        db.delete_bookmark_raw(&x_aid_del).unwrap();
+        db.conn()
+            .execute("DELETE FROM x_bookmarks_meta WHERE tweet_id = ?1", rusqlite::params![x_tid_del])
+            .unwrap();
+        db.conn()
+            .execute("DELETE FROM articles WHERE id = ?1", rusqlite::params![x_aid_del])
+            .unwrap();
+    }
+    state_b.rt.block_on(webdav_sync_now(&state_b, true)).unwrap();
+
+    // Verify (1) episode_favorite tombstone in B's reading_state
+    let dev_b = state_b.rss_db.lock().get_kv("sync_v2_device_id").unwrap();
+    let rs_b: ReadingStateDomain = decode_json_gz(
+        &std::fs::read(sync_root.path().join(device_domain_path(&dev_b, DOMAIN_READING_STATE))).unwrap(),
+        MAX_DECOMPRESSED_BYTES,
+    )
+    .unwrap();
+    if rs_b.episodes.get(&fav_key_2).is_none_or(|e| e.is_saved || e.saved_hlc.is_zero()) {
+        failures.push(format!("(1d) B reading_state missing unfavorite tombstone for ep-fav-2: {:?}", rs_b.episodes.get(&fav_key_2)));
+    }
+
+    // ── Phase 3: Inject synthetic Mobile manifest for (5), (6), (7), (9) ────
+    let mobile_id = "99999999999999999999999999999999";
+    let mob_ts = (now + 60_000) as u64;
+    let mob_hlc = Hlc::new(mob_ts, 0, mobile_id);
+    let mut mob_hashes = BTreeMap::new();
+    let mut mob_book_hashes = BTreeMap::new();
+
+    // (5) Mobile CanonicalFsrsCard + sparse fsrs_json + known_words deletion tombstone
+    let mut mob_vocab = VocabDomain {
+        version: PROTOCOL_VERSION,
+        updated_hlc: mob_hlc.clone(),
+        words: BTreeMap::new(),
+        known_words: BTreeMap::new(),
+    };
+    mob_vocab.words.insert(
+        "serendipity".into(),
+        SyncedVocabWord {
+            word: "serendipity".into(),
+            meaning: "意外发现".into(),
+            context: "Pure serendipity.".into(),
+            source_key: fav_key_1.clone(),
+            source_title: "Favorite Pod".into(),
+            reps: 4,
+            last_review_at: now - 1_000,
+            fsrs: Some(CanonicalFsrsCard {
+                due: now + 86_400_000,
+                stability: 12.5,
+                difficulty: 4.2,
+                elapsed_days: 3,
+                scheduled_days: 7,
+                learning_steps: 0,
+                reps: 4,
+                lapses: 1,
+                state: 2,
+                last_review: now - 1_000,
+                added: now - 259_200_000,
+            }),
+            // Sparse mobile-style JSON (not a full Desktop vocab::Word)
+            fsrs_json: json!({"word": "serendipity", "meaning": "意外发现"}),
+            updated_hlc: mob_hlc.clone(),
+            deleted_hlc: Hlc::zero(),
+        },
+    );
+    mob_vocab
+        .known_words
+        .insert("ephemeral".into(), Lww::new(false, mob_hlc.clone()));
+
+    // (6) Mobile unsubscribe tombstones for RSS feed + media show
+    let mut mob_subs = SubscriptionsDomain {
+        version: PROTOCOL_VERSION,
+        updated_hlc: mob_hlc.clone(),
+        ..Default::default()
+    };
+    mob_subs.feeds.insert(
+        unsub_feed_key.clone(),
+        SyncedFeed {
+            key: unsub_feed_key.clone(),
+            url: unsub_feed_url.into(),
+            updated_hlc: Hlc::new(mob_ts - 1_000, 0, mobile_id),
+            deleted_hlc: mob_hlc.clone(),
+            ..Default::default()
+        },
+    );
+    mob_subs.media_shows.insert(
+        unsub_show_key.clone(),
+        SyncedMediaShow {
+            key: unsub_show_key.clone(),
+            feed_url: unsub_pod_url.into(),
+            updated_hlc: Hlc::new(mob_ts - 1_000, 0, mobile_id),
+            deleted_hlc: mob_hlc.clone(),
+            ..Default::default()
+        },
+    );
+
+    // (7) Mobile BookNotesDomain with EMPTY pdf markup (zero HLC) + new glossary entry
+    let mut mob_notes = BookNotesDomain {
+        version: PROTOCOL_VERSION,
+        file_hash: book_a.file_hash.clone(),
+        updated_hlc: mob_hlc.clone(),
+        pdf_markup_hlc: Hlc::zero(),
+        ..Default::default()
+    };
+    mob_notes.pdf_annotations.insert(
+        "markup".into(),
+        Lww::new(json!({"strokes": [], "textBoxes": []}), Hlc::zero()),
+    );
+    mob_notes
+        .glossary
+        .insert("attention".into(), Lww::new("注意力".into(), mob_hlc.clone()));
+
+    // (9) Mobile highlight range resize with EMPTY quote_zh & ZERO quote_zh_hlc + updated note_hlc
+    let mut mob_hls = HighlightsDomain {
+        version: PROTOCOL_VERSION,
+        updated_hlc: mob_hlc.clone(),
+        items: BTreeMap::new(),
+    };
+    mob_hls.items.insert(
+        "hl-art-1".into(),
+        SyncedHighlight {
+            id: "hl-art-1".into(),
+            kind: "article".into(),
+            target_key: "rss-bm-1".into(),
+            source_url: rss_url.into(),
+            source_title: "RSS Bookmarked Post".into(),
+            source_author: "Author".into(),
+            quote_orig: "Expanded original quote".into(),
+            quote_zh: String::new(),
+            quote_zh_hlc: Hlc::zero(),
+            note: "移动端新笔记".into(),
+            note_hlc: mob_hlc.clone(),
+            color: "amber".into(),
+            color_hlc: Hlc::from_legacy_ms(now - 2_000),
+            range_hlc: mob_hlc.clone(),
+            created_at: now - 3_000,
+            updated_hlc: mob_hlc.clone(),
+            deleted_hlc: Hlc::zero(),
+            ..Default::default()
+        },
+    );
+
+    let cfg = load_config(&state_a.book_db.lock());
+    let client = build_transport(&cfg, "").unwrap();
+    state_a.rt.block_on(async {
+        client.ensure_dir(&device_dir(mobile_id)).await.unwrap();
+        let vgz = encode_json_gz(&mob_vocab).unwrap();
+        mob_hashes.insert(DOMAIN_VOCAB.into(), sha256_hex(&vgz));
+        client.put_bytes(&device_domain_path(mobile_id, DOMAIN_VOCAB), vgz, "application/gzip").await.unwrap();
+
+        let sgz = encode_json_gz(&mob_subs).unwrap();
+        mob_hashes.insert(DOMAIN_SUBSCRIPTIONS.into(), sha256_hex(&sgz));
+        client.put_bytes(&device_domain_path(mobile_id, DOMAIN_SUBSCRIPTIONS), sgz, "application/gzip").await.unwrap();
+
+        let hgz = encode_json_gz(&mob_hls).unwrap();
+        mob_hashes.insert(DOMAIN_HIGHLIGHTS.into(), sha256_hex(&hgz));
+        client.put_bytes(&device_domain_path(mobile_id, DOMAIN_HIGHLIGHTS), hgz, "application/gzip").await.unwrap();
+
+        let ngz = encode_json_gz(&mob_notes).unwrap();
+        mob_book_hashes.insert(book_a.file_hash.clone(), sha256_hex(&ngz));
+        client
+            .put_bytes(&device_book_notes_path(mobile_id, &book_a.file_hash), ngz, "application/gzip")
+            .await
+            .unwrap();
+
+        let manifest = DeviceManifest {
+            protocol_version: PROTOCOL_VERSION,
+            device_id: mobile_id.into(),
+            device_name: "Synthetic Mobile".into(),
+            platform: "ios".into(),
+            updated_hlc: mob_hlc,
+            domain_hashes: mob_hashes,
+            book_note_hashes: mob_book_hashes,
+            ..Default::default()
+        };
+        client
+            .put_bytes(
+                &device_manifest_path(mobile_id),
+                serde_json::to_vec(&manifest).unwrap(),
+                "application/json",
+            )
+            .await
+            .unwrap();
+    });
+
+    // Sync A (receives B's tombstones + Mobile's domains)
+    state_a.rt.block_on(webdav_sync_now(&state_a, true)).unwrap();
+
+    // Verify (1) unfavorite tombstone applied on A (ep-fav-2 removed, ep-fav-1 kept)
+    let favs_a: BTreeSet<String> = media_ops::favorites_list(&state_a.subcast)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.id)
+        .collect();
+    if !favs_a.contains("ep-fav-1") || favs_a.contains("ep-fav-2") {
+        failures.push(format!("(1e) A unfavorite tombstone mismatch: favs_a={favs_a:?}"));
+    }
+
+    // Verify (3) X bookmark tombstone applied on A (del removed, keep preserved)
+    if state_a.rss_db.lock().get_article(&x_aid_keep).unwrap().is_none() {
+        failures.push("(3c) x_aid_keep lost on A".into());
+    }
+    if state_a.rss_db.lock().get_article(&x_aid_del).unwrap().is_some() {
+        failures.push("(3d) x_aid_del not deleted on A".into());
+    }
+    let has_x_tomb: i64 = state_a
+        .rss_db
+        .lock()
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM x_bookmark_tombstones WHERE tweet_id = ?1",
+            rusqlite::params![x_tid_del],
+            |r| r.get(0),
+        )
+        .unwrap();
+    if has_x_tomb != 1 {
+        failures.push(format!("(3e) x_bookmark_tombstone missing on A: count={has_x_tomb}"));
+    }
+
+    // Verify (5) FSRS CanonicalFsrsCard imported from sparse Mobile payload + known_word deleted
+    let vbook_a = subcast_core::vocab::load_book(&state_a.subcast).unwrap();
+    match vbook_a.words.values().find(|w| w.word.eq_ignore_ascii_case("serendipity")) {
+        None => failures.push("(5b) serendipity missing from A vocab".into()),
+        Some(word) => {
+            if (word.card.stability - 12.5).abs() >= 1e-6
+                || (word.card.difficulty - 4.2).abs() >= 1e-6
+                || word.card.reps != 4
+                || word.card.lapses != 1
+                || word.card.state != 2
+                || word.card.scheduled_days != 7
+                || word.card.last_review != Some(now - 1_000)
+            {
+                failures.push(format!("(5b) serendipity FSRS mismatch: {:?}", word.card));
+            }
+        }
+    }
+    if state_a.rss_db.lock().list_all_known_words_raw().unwrap().iter().any(|(w, _)| w == "ephemeral") {
+        failures.push("(5c) known_word tombstone failed to remove ephemeral on A".into());
+    }
+
+    // Verify (6) remote unsubscribe removed feed & media show on A
+    if state_a.rss_db.lock().list_personal_feeds().unwrap().iter().any(|f| f.url == unsub_feed_url) {
+        failures.push("(6b) remote feed deletion tombstone failed to unsubscribe feed on A".into());
+    }
+    if media_db::list_shows(&state_a.subcast.db.lock()).unwrap().iter().any(|s| s.feed_url == unsub_pod_url) {
+        failures.push("(6b) remote media show deletion tombstone failed to remove show on A".into());
+    }
+
+    // Verify (7) empty PDF markup did NOT overwrite A's stroke + glossary merged
+    let stroke_len_a = state_a.book_db.lock().get_pdf_markup(&book_a.id)["strokes"].as_array().map(|a| a.len()).unwrap_or(0);
+    if stroke_len_a != 1 {
+        failures.push(format!("(7b) empty remote PDF markup overwrote A stroke count={stroke_len_a}"));
+    }
+    let glossary_a = state_a.book_db.lock().get_book_glossary(&book_a.id);
+    if !glossary_a.iter().any(|g| g["en"] == "transformer" && g["zh"] == "变换器")
+        || !glossary_a.iter().any(|g| g["en"] == "attention" && g["zh"] == "注意力")
+    {
+        failures.push(format!("(7c) glossary merge failed on A: {glossary_a:?}"));
+    }
+
+    // Verify (9) highlight range resize preserved Desktop manual quote_zh & propagated note_updated_at
+    let hl_art_opt = state_a.rss_db.lock().get_highlight("hl-art-1").unwrap();
+    match hl_art_opt {
+        None => failures.push("(9b) hl-art-1 missing on A".into()),
+        Some(hl_art_a) => {
+            if hl_art_a.quote_orig != "Expanded original quote" {
+                failures.push(format!("(9b) hl-art-1 quote_orig={:?}", hl_art_a.quote_orig));
+            }
+            if hl_art_a.quote_zh != "人工精译中文" {
+                failures.push(format!("(9c) hl-art-1 quote_zh erased/changed: {:?}", hl_art_a.quote_zh));
+            }
+            if hl_art_a.note != "移动端新笔记" || hl_art_a.note_updated_at != mob_ts as i64 {
+                failures.push(format!("(9d) hl-art-1 note/ts mismatch: note={:?} ts={} expected={}", hl_art_a.note, hl_art_a.note_updated_at, mob_ts));
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "sync_v2_comprehensive_overhaul_roundtrip failures ({}):\n- {}",
+        failures.len(),
+        failures.join("\n- ")
+    );
 }

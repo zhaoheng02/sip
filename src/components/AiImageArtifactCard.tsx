@@ -94,9 +94,9 @@ export function AiImageArtifactCard(props: AiImageArtifactCardProps) {
     <View class="rounded-xl border border-border/80 bg-card overflow-hidden my-1">
       {/* Header bar */}
       <View class="flex-row items-center justify-between gap-2 px-3 py-2 border-b border-border/50 bg-secondary/25">
-        <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+        <View class="flex-row items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
           <Ico icon={ImageIcon} size={13} class={SIP_ACCENT.icon} />
-          <Text class="text-[12px] font-semibold text-foreground line-clamp-1">
+          <Text class="flex-1 min-w-0 text-[12px] font-semibold text-foreground line-clamp-1">
             {props.image().title || "AI 生成图解"}
           </Text>
         </View>

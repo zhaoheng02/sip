@@ -36,6 +36,8 @@ export interface StartChatImageInput {
   title?: string;
   body?: string;
   kindLabel?: string;
+  conversationTurns?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
+  attachedQuote?: string | null;
   aspectRatio?: ImageAspectRatio;
   style?: ImageStylePresetId;
   /** True when launched from the "画图解" button or style redraw actions. */
@@ -166,12 +168,28 @@ export function useChatImageGen(getTargetKey?: () => string) {
       isInfographic: input.isInfographic,
       isDrawMode: input.isDrawMode,
     });
+    const styledPrompt = applyImageStyleToPrompt(basePrompt, effectiveStyle);
+    const finalPrompt = input.visualBrief || input.skipContextEnrich
+      ? styledPrompt
+      : enrichImagePromptWithContext(styledPrompt, {
+          title: input.title,
+          body: input.body,
+          kindLabel: input.kindLabel,
+          conversationTurns: input.conversationTurns,
+          attachedQuote: input.attachedQuote,
+        });
+    const wasContextEnriched = finalPrompt !== styledPrompt;
     const directPrompt =
+      !wasContextEnriched &&
       effectiveStyle === "auto" &&
       !input.visualBrief &&
       !input.isInfographic &&
       !isInfographicLikePrompt(rawPrompt) &&
-      Boolean(input.skipContextEnrich || input.isDrawMode || !input.body);
+      Boolean(
+        input.skipContextEnrich ||
+          input.isDrawMode ||
+          (!input.body && !input.attachedQuote && !input.conversationTurns?.length)
+      );
     const promptPreview = clipPromptPreview(rawPrompt, 24);
     const styleBadge =
       effectiveStyle !== "auto" ? `「${getImageStylePreset(effectiveStyle).label}」` : "";
@@ -219,15 +237,6 @@ export function useChatImageGen(getTargetKey?: () => string) {
     });
 
     try {
-      const styledPrompt = applyImageStyleToPrompt(basePrompt, effectiveStyle);
-      const finalPrompt = input.visualBrief || input.skipContextEnrich
-        ? styledPrompt
-        : enrichImagePromptWithContext(styledPrompt, {
-            title: input.title,
-            body: input.body,
-            kindLabel: input.kindLabel,
-          });
-
       const res = await sipApi.generateChatImage({
         prompt: finalPrompt,
         visualBrief: input.visualBrief,
@@ -245,7 +254,7 @@ export function useChatImageGen(getTargetKey?: () => string) {
       const artifactMarkdown = serializeImageArtifactBlock({
         id: `img-${Date.now().toString(36)}`,
         title: input.title?.trim() || undefined,
-        prompt: basePrompt,
+        prompt: wasContextEnriched ? finalPrompt : basePrompt,
         rawPrompt,
         revisedPrompt: res.revisedPrompt ?? undefined,
         fileUrl: res.fileUrl,

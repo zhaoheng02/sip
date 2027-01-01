@@ -266,6 +266,15 @@ mod tests {
 
         assert!(is_local_only_provider("cli-claude", None));
         assert!(is_local_only_provider("agent:codex", None));
+        assert!(is_local_only_provider("chatgpt", None));
+        assert!(is_local_only_provider(
+            "custom-chatgpt",
+            Some(&json!({"protocol": "chatgpt-siwc"}))
+        ));
+        assert!(is_local_only_provider(
+            "account-provider",
+            Some(&json!({"group": "account"}))
+        ));
         assert!(is_local_only_provider(
             "ollama",
             Some(&json!({"baseUrl": "http://127.0.0.1:11434/v1"}))
@@ -655,5 +664,188 @@ mod tests {
         assert!(vid.is_gif);
         assert_eq!(merged.quoted.as_ref().unwrap().text, "Quoted");
         assert_eq!(merged.link_card.as_ref().unwrap().title, "Example");
+    }
+
+    #[test]
+    fn canonical_episode_keys_and_aliases_match_youtube_bilibili_and_audio() {
+        let yt = extract_youtube_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s");
+        assert_eq!(yt.as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(
+            extract_youtube_id("https://youtu.be/dQw4w9WgXcQ"),
+            Some("dQw4w9WgXcQ".into())
+        );
+        assert_eq!(
+            extract_youtube_id("https://www.youtube.com/shorts/dQw4w9WgXcQ"),
+            Some("dQw4w9WgXcQ".into())
+        );
+
+        let bv = extract_bilibili_bvid("https://www.bilibili.com/video/BV1xx411c7mD/?p=1");
+        assert_eq!(bv.as_deref(), Some("BV1xx411c7mD"));
+        assert_eq!(
+            extract_bilibili_bvid("yt:bili_BV1xx411c7mD"),
+            Some("BV1xx411c7mD".into())
+        );
+
+        // Audio URL wins over video_id so podcast episode key stays immutable when video_id is attached later.
+        let pod_key = episode_key_from_parts(
+            Some("https://cdn.example.com/ep1.mp3?utm_source=rss"),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            Some("guid-1"),
+            Some("dQw4w9WgXcQ"),
+            None,
+        )
+        .unwrap();
+        assert!(pod_key.starts_with("audio:"));
+        let aliases = episode_key_aliases(
+            Some("https://cdn.example.com/ep1.mp3?utm_source=rss"),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            Some("guid-1"),
+            Some("dQw4w9WgXcQ"),
+            None,
+        );
+        assert!(aliases.contains(&pod_key));
+        assert!(aliases.contains(&"yt:dQw4w9WgXcQ".to_string()));
+
+        // Bilibili video without audio URL
+        let bili_key = episode_key_from_parts(
+            None,
+            Some("https://www.bilibili.com/video/BV1xx411c7mD"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(bili_key, "bili:BV1xx411c7mD");
+        let bili_aliases = episode_key_aliases(
+            None,
+            Some("https://www.bilibili.com/video/BV1xx411c7mD"),
+            None,
+            Some("bili_BV1xx411c7mD"),
+            None,
+        );
+        assert!(bili_aliases.contains(&"yt:bili_BV1xx411c7mD".to_string()));
+    }
+
+    #[test]
+    fn episode_favorites_pdf_guard_quote_zh_and_fsrs_merge_cleanly() {
+        let mut r1 = ReadingStateDomain::default();
+        r1.episodes.insert(
+            "yt:dQw4w9WgXcQ".into(),
+            SyncedEpisodeState {
+                ep_key: "yt:dQw4w9WgXcQ".into(),
+                progress_sec: 120.0,
+                is_saved: true,
+                saved_hlc: Hlc::new(200, 0, "mac"),
+                updated_hlc: Hlc::new(150, 0, "mac"),
+                ..Default::default()
+            },
+        );
+        let mut r2 = ReadingStateDomain::default();
+        r2.episodes.insert(
+            "yt:dQw4w9WgXcQ".into(),
+            SyncedEpisodeState {
+                ep_key: "yt:dQw4w9WgXcQ".into(),
+                progress_sec: 30.0,
+                is_saved: false,
+                saved_hlc: Hlc::new(300, 0, "ios"), // newer unfavorite wins
+                updated_hlc: Hlc::new(100, 0, "ios"), // older progress loses
+                ..Default::default()
+            },
+        );
+        let rm = merge_reading_state(&r1, &r2);
+        let ep = &rm.episodes["yt:dQw4w9WgXcQ"];
+        assert_eq!(ep.progress_sec, 120.0);
+        assert!(!ep.is_saved);
+
+        // Highlight resize with empty quote_zh and zero quote_zh_hlc must NOT erase desktop manual translation
+        let h_mac = SyncedHighlight {
+            id: "h1".into(),
+            quote_orig: "orig".into(),
+            quote_zh: "手动译文".into(),
+            quote_zh_hlc: Hlc::new(100, 0, "mac"),
+            range_hlc: Hlc::new(100, 0, "mac"),
+            updated_hlc: Hlc::new(100, 0, "mac"),
+            ..Default::default()
+        };
+        let h_ios = SyncedHighlight {
+            id: "h1".into(),
+            quote_orig: "orig resized".into(),
+            quote_zh: "".into(),
+            quote_zh_hlc: Hlc::zero(),
+            range_hlc: Hlc::new(200, 0, "ios"),
+            updated_hlc: Hlc::new(200, 0, "ios"),
+            ..Default::default()
+        };
+        let hm = merge_highlight(&h_mac, &h_ios);
+        assert_eq!(hm.quote_orig, "orig resized");
+        assert_eq!(hm.quote_zh, "手动译文");
+
+        // Empty legacy PDF markup must NOT wipe real strokes
+        let mut bn_a = BookNotesDomain {
+            file_hash: "h".into(),
+            pdf_markup_hlc: Hlc::new(100, 0, "mac"),
+            ..Default::default()
+        };
+        bn_a.pdf_annotations.insert(
+            "markup".into(),
+            Lww::new(json!({"strokes": [[1,2]], "textBoxes": []}), Hlc::new(100, 0, "mac")),
+        );
+        let mut bn_b = BookNotesDomain {
+            file_hash: "h".into(),
+            pdf_markup_hlc: Hlc::zero(),
+            ..Default::default()
+        };
+        bn_b.pdf_annotations.insert(
+            "markup".into(),
+            Lww::new(json!({"strokes": [], "textBoxes": []}), Hlc::new(999, 0, "mac2")),
+        );
+        let bnm = merge_book_notes(&bn_a, &bn_b);
+        assert_eq!(
+            bnm.pdf_annotations["markup"].value["strokes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // CanonicalFsrsCard survives merge with empty/None peer
+        let mut va = VocabDomain::default();
+        va.words.insert(
+            "hello".into(),
+            SyncedVocabWord {
+                word: "hello".into(),
+                reps: 3,
+                last_review_at: 200,
+                fsrs: Some(CanonicalFsrsCard {
+                    reps: 3,
+                    stability: 4.5,
+                    difficulty: 5.2,
+                    last_review: 200,
+                    due: 5000,
+                    ..Default::default()
+                }),
+                updated_hlc: Hlc::new(200, 0, "mac"),
+                ..Default::default()
+            },
+        );
+        let mut vb = VocabDomain::default();
+        vb.words.insert(
+            "hello".into(),
+            SyncedVocabWord {
+                word: "hello".into(),
+                reps: 0,
+                last_review_at: 300,
+                fsrs: None,
+                updated_hlc: Hlc::new(300, 0, "ios"),
+                ..Default::default()
+            },
+        );
+        let vm = merge_vocab(&va, &vb);
+        assert_eq!(vm.words["hello"].fsrs.as_ref().unwrap().stability, 4.5);
+
+        // New blob path checks
+        let sha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        assert!(is_v2_blob_path(&episode_artifact_blob_path(sha)));
+        assert!(is_v2_blob_path(&article_artifact_blob_path(sha)));
     }
 }

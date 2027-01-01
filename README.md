@@ -11,7 +11,7 @@
 </p>
 <p align="center">
   <a href="https://sip.qiaomu.ai/"><strong>官网 · Website</strong></a>　·　
-  <!-- sip:version --><a href="https://github.com/joeseesun/sip/releases/tag/v0.5.16">v0.5.16</a><!-- /sip:version -->　·　
+  <!-- sip:version --><a href="https://github.com/joeseesun/sip/releases/tag/v0.5.17">v0.5.17</a><!-- /sip:version -->　·　
   <a href="#feeds">订阅源</a>　·　
   <a href="#features">核心能力</a>　·　
   <a href="#tour">功能导览</a>　·　
@@ -23,8 +23,8 @@
 </p>
 <p align="center">
   <strong>下载 · Download</strong>　
-  <a href="https://github.com/joeseesun/sip/releases/download/v0.5.16/Sip-macos-arm64.dmg"><strong>macOS Apple Silicon ↓</strong></a>　·　
-  <a href="https://github.com/joeseesun/sip/releases/download/v0.5.16/Sip-macos-x86_64.dmg"><strong>macOS Intel ↓</strong></a>　·　
+  <a href="https://github.com/joeseesun/sip/releases/download/v0.5.17/Sip-macos-arm64.dmg"><strong>macOS Apple Silicon ↓</strong></a>　·　
+  <a href="https://github.com/joeseesun/sip/releases/download/v0.5.17/Sip-macos-x86_64.dmg"><strong>macOS Intel ↓</strong></a>　·　
   <a href="https://sip.qiaomu.ai/download/#windows"><strong>Windows x64 ↓</strong></a>　·　
   <a href="https://sip.qiaomu.ai/download/#linux"><strong>Linux x64 预览版 ↓</strong></a>　·　
   <a href="https://sip.qiaomu.ai/download/#homebrew"><strong>Homebrew</strong></a>　·　
@@ -38,7 +38,7 @@
 
 <!-- sip:notes -->
 
-[更新记录 · Release notes · v0.5.16](https://github.com/joeseesun/sip/releases/tag/v0.5.16) · [安装包校验 · SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.5.16)
+[更新记录 · Release notes · v0.5.17](https://github.com/joeseesun/sip/releases/tag/v0.5.17) · [安装包校验 · SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.5.17)
 
 <!-- /sip:notes -->
 
@@ -257,12 +257,12 @@ Sip 是一款基于 **Native Shell（NSH 0.11.1）+ Rust** 的原生桌面 AI �
 brew install --cask joeseesun/tap/sip
 ```
 
-- **macOS（推荐，macOS 14+）**：在「关于本机」查看芯片类型，M 系列选 [Apple Silicon](https://github.com/joeseesun/sip/releases/download/v0.5.16/Sip-macos-arm64.dmg)，Intel 处理器选 [Intel](https://github.com/joeseesun/sip/releases/download/v0.5.16/Sip-macos-x86_64.dmg)。打开 DMG，把 Sip 拖进「应用程序」。安装包已完成 Developer ID 签名与 Apple 公证。
+- **macOS（推荐，macOS 14+）**：在「关于本机」查看芯片类型，M 系列选 [Apple Silicon](https://github.com/joeseesun/sip/releases/download/v0.5.17/Sip-macos-arm64.dmg)，Intel 处理器选 [Intel](https://github.com/joeseesun/sip/releases/download/v0.5.17/Sip-macos-x86_64.dmg)。打开 DMG，把 Sip 拖进「应用程序」。安装包已完成 Developer ID 签名与 Apple 公证。
 - **Windows（x86_64）**：前往 [Windows 下载页](https://sip.qiaomu.ai/download/#windows) 核对 SHA-256 并下载 `Sip-*-windows-x86_64.zip`，退出旧版后将整个压缩包解压到新目录，打开 `Sip.exe`。如果「设置 → 关于与更新」中有自动下载开关，Sip 默认在后台下载正式版，优先使用增量包，退出时安装，也可立即重启。没有开关的旧版需先手动升级一次。请将程序放在可写的独立文件夹中，个人文件存到别处。
 - **Linux x64 预览版**　[下载 tar.gz 并核对 SHA-256](https://sip.qiaomu.ai/download/#linux)。在 Ubuntu 24.04 x64 上验证了启动和剪藏接口。需要 GTK 4、WebKitGTK 6.0 及 GStreamer 音视频解码插件（如 `gst-libav`、`gst-plugins-bad` 等）。解压后进入 `Sip` 目录执行 `./Sip`。Linux 用户请手动下载新版本。macOS 专属的讲解视频渲染等功能在其他系统上不可用。完整依赖、视频硬解调优与稳定性排障见 [Linux 指南](docs/LINUX.md)。
 <!-- sip:appimage -->
 
-- **Linux x64 AppImage** · [下载 · Download](https://github.com/joeseesun/sip/releases/download/v0.5.16/Sip-0.5.16-linux-x86_64.AppImage) · [SHA-256](https://github.com/joeseesun/sip/releases/download/v0.5.16/Sip-0.5.16-linux-x86_64.AppImage.sha256)
+- **Linux x64 AppImage** · [下载 · Download](https://github.com/joeseesun/sip/releases/download/v0.5.17/Sip-0.5.17-linux-x86_64.AppImage) · [SHA-256](https://github.com/joeseesun/sip/releases/download/v0.5.17/Sip-0.5.17-linux-x86_64.AppImage.sha256)
 
 <!-- /sip:appimage -->
 - **iOS（iPhone / iPad · TestFlight 公测）**：需要 iOS 15.0+。先在 App Store 安装 [Apple TestFlight](https://apps.apple.com/app/testflight/id899247664)，再用手机扫描下方二维码或点击 [加入 iOS TestFlight 公测](https://testflight.apple.com/join/33MzMYcD) 安装，后续更新由 TestFlight 自动推送。
@@ -351,7 +351,12 @@ bash scripts/dev.sh
 
 看到阅读窗口后，打开「电子书架」检查示例书。开发运行默认使用日常数据目录，需要隔离时先设置 `SIP_DATA_DIR` 和 `SUBCAST_DATA_DIR`。部分集成测试需要联网。
 
-在「设置 → 语音与朗读 → 朗读与音色」中，Sip 会检查 Hugging Face 缓存中与内置清单版本一致的 Pokka Mini（Web、Q8）和 MiliTTS。支持 `HF_HUB_CACHE` 和 `HF_HOME`。Windows 和 macOS 也可点「从文件夹导入」，选择模型快照目录或其中的 `pokka-mini-web`、`pokka-mini-q8` 文件夹。MiliTTS 需同时包含 `mili-yomi-zh` 和 `mili-tts-zh`。导入会校验文件并在 Sip 中保存独立副本，之后点模型名启用。删除副本不会清空外部缓存。NeuTTS 仍使用完整的 `.sipvoice` 包。
+在「设置 → 语音与朗读 → 朗读与音色」中，Sip 会检查 Hugging Face 缓存中与内置清单版本一致的模型，支持 `HF_HUB_CACHE` 和 `HF_HOME`。只有点击导入或下载后才会安装。
+
+- **Pokka 和 MiliTTS**：MiliTTS（v0.3.1 中英双语，`mili-tts-zh-en` 共享主干 + 三音色 `.film.gguf` 适配器 + `mili-yomi-zh` `Q8_0`，约 8.1 MiB）随安装包内置，开箱即可离线朗读。Pokka Q8 完整版可以和 Pokka Mini（Web 或 Q8）同时安装、分别选择。Windows 和 macOS 也可点「从文件夹导入」，选择模型快照或 `pokka-q8`、`pokka-mini-web`、`pokka-mini-q8` 子目录。如果手动覆盖 MiliTTS，需同时包含 `mili-yomi-zh` 和 `mili-tts-zh-en`。导入后点模型名启用。
+- **NeuTTS Mini 1**：如果本机已有匹配的 GGUF 权重，按钮会显示预计还需下载的大小。点击后校验权重，从官方包补齐缺失部分，校验整包后安装。损坏的权重会重新下载。服务器忽略分段请求时会下载整包。也可以直接导入完整的 `.sipvoice` 文件。
+- **存储位置**：Windows 和 macOS 可点「更改模型目录」。Sip 在所选位置使用专属的 `Sip-TTS` 子目录。切换目录或恢复默认目录只更改当前使用的位置，原模型保留在原处，切换回去即可继续使用。
+- **磁盘占用**：从同一文件系统的 Hugging Face 缓存导入 Pokka 或 MiliTTS 时，Sip 优先通过硬链接共享大权重，安装前校验文件。请勿原地修改共享权重。删除 Sip 中的模型会保留外部缓存。跨盘、不支持硬链接或从文件夹手动导入时会复制文件。
 
 Apple Silicon 本机安装可启用 [M5 五音色](assets/m5/README.md)。首次安装会另行下载并校验模型。之后可在「朗读」中切换音色，离线听书。
 
@@ -430,7 +435,7 @@ Sip 自有代码使用 [AGPL-3.0-only](LICENSE)。第三方组件、字体、书
 
 ## English
 
-**Sip brings RSS, podcasts, videos, social feeds, local Markdown folders, and ebooks onto one native desktop reading desk.** [Visit the website](https://sip.qiaomu.ai/) or download the notarized macOS DMG for [Apple Silicon](https://github.com/joeseesun/sip/releases/download/v0.5.16/Sip-macos-arm64.dmg) (macOS 14+) or [Intel](https://github.com/joeseesun/sip/releases/download/v0.5.16/Sip-macos-x86_64.dmg), or grab the latest **Windows x86_64** build from [GitHub Releases](https://github.com/joeseesun/sip/releases/latest). Drag Sip to Applications on Mac. All six bundled starter books work offline with no AI key required.
+**Sip brings RSS, podcasts, videos, social feeds, local Markdown folders, and ebooks onto one native desktop reading desk.** [Visit the website](https://sip.qiaomu.ai/) or download the notarized macOS DMG for [Apple Silicon](https://github.com/joeseesun/sip/releases/download/v0.5.17/Sip-macos-arm64.dmg) (macOS 14+) or [Intel](https://github.com/joeseesun/sip/releases/download/v0.5.17/Sip-macos-x86_64.dmg), or grab the latest **Windows x86_64** build from [GitHub Releases](https://github.com/joeseesun/sip/releases/latest). Drag Sip to Applications on Mac. All six bundled starter books work offline with no AI key required.
 
 **Install.** On macOS 14+, run `brew install --cask joeseesun/tap/sip`. For [Windows x64](https://sip.qiaomu.ai/en/download/#windows) and [Ubuntu 24.04 x64 preview](https://sip.qiaomu.ai/en/download/#linux), verify SHA-256 and extract the archive. Run `Sip.exe` or `./Sip`. On Linux, install GStreamer codec plugins (`gst-libav` / `gst-plugins-bad` / `gst-plugins-ugly`) for YouTube/HLS/MP4 playback — see the [Linux runtime, video hardware decode & stability guide](docs/LINUX.md). Linux updates are manual. On Windows, keep Sip in a dedicated writable folder, separate from personal files. Builds with the automatic download switch in Settings download stable updates in the background, prefer smaller patches when available, and install on exit or restart. Older builds need one manual upgrade first.
 

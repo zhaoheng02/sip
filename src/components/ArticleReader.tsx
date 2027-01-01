@@ -2757,6 +2757,7 @@ export function ArticleReader(props: {
     turnIdx?: number;
     style: InfographicStyleId;
     ratio: ImageAspectRatio;
+    skipContextEnrich?: boolean;
   } | null>(null);
 
   async function runArticleImageGen(
@@ -2766,13 +2767,21 @@ export function ArticleReader(props: {
     overrideRatio?: ImageAspectRatio,
     rawPrompt?: string,
     overrideStyle?: InfographicStyleId,
-    opts?: { isInfographic?: boolean; isDrawMode?: boolean; persistRatio?: boolean; visualBrief?: boolean }
+    opts?: {
+      isInfographic?: boolean;
+      isDrawMode?: boolean;
+      persistRatio?: boolean;
+      visualBrief?: boolean;
+      attachedQuote?: string | null;
+      skipContextEnrich?: boolean;
+    }
   ) {
     if (!promptText.trim() || articleImageGen.busy()) return;
     if (overrideRatio && opts?.persistRatio !== false) articleImageGen.setRatio(overrideRatio);
     const art = activeArticle();
     const originArticleId = art?.id ?? "";
     const targetKey = `article:${originArticleId}`;
+    const prevTurns = [...articleChat()];
     if (turnIdx !== undefined) aiDrawingTurnIdx.set(turnIdx);
     if (!opts?.visualBrief) {
       appendPersistedArticleTurn(originArticleId, {
@@ -2790,6 +2799,9 @@ export function ArticleReader(props: {
         title: displayTitle() || art?.title || "",
         body: art?.contentHtml || art?.summary || "",
         kindLabel: "文章",
+        conversationTurns: prevTurns,
+        attachedQuote: opts?.attachedQuote,
+        skipContextEnrich: opts?.skipContextEnrich,
         aspectRatio: overrideRatio,
         style: overrideStyle,
         visualBrief: opts?.visualBrief,
@@ -2824,7 +2836,8 @@ export function ArticleReader(props: {
   }
 
   function openArticleImageRedraw(image: AiImageArtifactData) {
-    const basePrompt = image.rawPrompt || image.prompt || `《${displayTitle()}》核心视觉图解`;
+    const rawPrompt = image.rawPrompt || image.prompt || `《${displayTitle()}》核心视觉图解`;
+    const basePrompt = image.prompt || rawPrompt;
     const style =
       image.style && image.style !== "auto"
         ? normalizeInfographicStyle(image.style)
@@ -2832,9 +2845,10 @@ export function ArticleReader(props: {
     imageSetupTarget.set({
       mode: "redraw",
       prompt: basePrompt,
-      rawPrompt: basePrompt,
+      rawPrompt,
       style,
       ratio: image.aspectRatio,
+      skipContextEnrich: Boolean(image.prompt && image.rawPrompt && image.prompt !== image.rawPrompt),
     });
   }
 
@@ -2915,9 +2929,10 @@ export function ArticleReader(props: {
       return;
     }
     if (explicitImageRequest) {
-      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(q) || q);
-      await runArticleImageGen(promptText, q, undefined, undefined, q, undefined, {
+      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(expanded) || expanded);
+      await runArticleImageGen(promptText, q, undefined, undefined, expanded, undefined, {
         isDrawMode: aiChatMode() === "draw",
+        attachedQuote: attached,
       });
       return;
     }
@@ -6310,7 +6325,11 @@ export function ArticleReader(props: {
                       ratio,
                       target.rawPrompt,
                       style,
-                      { isInfographic: true, persistRatio: saveAsDefault }
+                      {
+                        isInfographic: true,
+                        persistRatio: saveAsDefault,
+                        skipContextEnrich: target.skipContextEnrich,
+                      }
                     );
                   }}
                 />

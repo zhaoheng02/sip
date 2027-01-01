@@ -104,6 +104,8 @@ fn seed_highlights(db: &RssDb, count: usize) -> Result<()> {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         })?;
     }
     Ok(())

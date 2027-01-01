@@ -1695,7 +1695,7 @@ export function GlobalMiniPlayer(props: { walking: () => boolean }) {
                     accessibilityLabel="切换朗读音色"
                     tooltip={
                       <SipTooltip
-                        label={() => `切换音色与引擎 · ${formatTtsVoiceLabel(sipTts.profile().engine, sipTts.profile().voice, systemVoices())}`}
+                        label={() => `切换音色与引擎 · ${formatTtsVoiceLabel(sipTts.profile().engine, sipTts.profile().voice, systemVoices(), sipTts.profile().model)}`}
                         placement="top"
                         disabled={() => controlsTooltipDisabled() || voiceOpen()}
                       />

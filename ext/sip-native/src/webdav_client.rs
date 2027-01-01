@@ -46,6 +46,51 @@ pub struct DetectedCloudFolder {
     pub path: String,
     pub exists: bool,
     pub book_count: usize,
+    #[serde(default)]
+    pub device_count: usize,
+    #[serde(default)]
+    pub has_sync_data: bool,
+    #[serde(default)]
+    pub latest_mtime_ms: i64,
+}
+
+pub const MIGRATION_MARKER_FILE: &str = "_sip_migrated.json";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncRootScore {
+    pub migrated: bool,
+    pub device_count: usize,
+    pub has_sync_index: bool,
+    pub has_subscriptions: bool,
+    pub book_count: usize,
+    pub latest_mtime_ms: i64,
+}
+
+impl SyncRootScore {
+    pub fn has_sip_data(&self) -> bool {
+        !self.migrated
+            && (self.device_count > 0
+                || self.has_sync_index
+                || self.has_subscriptions
+                || self.book_count > 0)
+    }
+
+    pub fn has_sync_metadata(&self) -> bool {
+        !self.migrated && (self.device_count > 0 || self.has_sync_index || self.has_subscriptions)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IcloudMigrationResult {
+    pub target_dir: String,
+    pub target_label: String,
+    pub merged_roots: Vec<String>,
+    pub merged_names: Vec<String>,
+    pub books_merged: usize,
+    pub files_merged: usize,
+    pub switched_current_folder: bool,
+    pub summary: String,
 }
 
 #[derive(Clone)]
@@ -231,6 +276,25 @@ fn normalize_icloud_entry_name(raw: &str) -> (&str, bool) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn is_windows_cloud_placeholder(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    let attrs = meta.file_attributes();
+    (attrs
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+        != 0
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_windows_cloud_placeholder(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn is_book_rel_path(rel_path: &str) -> bool {
     let lower = rel_path.to_ascii_lowercase();
     lower.ends_with(".epub")
@@ -395,11 +459,13 @@ impl LocalSyncClient {
             {
                 continue;
             }
-            let (clean_name, is_placeholder) = normalize_icloud_entry_name(&raw_name);
+            let (clean_name, is_icloud_placeholder) = normalize_icloud_entry_name(&raw_name);
             if clean_name.is_empty() {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
+            let is_placeholder = is_icloud_placeholder
+                || (meta.is_file() && is_windows_cloud_placeholder(&meta));
             if let Some((_, existing_ph)) = by_name.get(clean_name) {
                 if !existing_ph && is_placeholder {
                     continue;
@@ -447,6 +513,18 @@ impl LocalSyncClient {
         let p = self.resolve_rel(rel_path);
         if let Ok(meta) = std::fs::metadata(&p) {
             if meta.is_file() {
+                if is_windows_cloud_placeholder(&meta) {
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    return Ok(Some(WebDavHead {
+                        etag: Some(format!("\"icloud-ph-{mtime}\"")),
+                        content_length: None,
+                    }));
+                }
                 return Ok(Some(WebDavHead {
                     etag: Some(Self::meta_etag(&meta)),
                     content_length: Some(meta.len() as i64),
@@ -512,6 +590,9 @@ impl LocalSyncClient {
             return Err(anyhow!("iCloud 正在下载同步文件，请稍后重试"));
         }
         let meta = std::fs::metadata(&p)?;
+        if is_windows_cloud_placeholder(&meta) {
+            return Err(anyhow!("云盘正在下载同步文件，请稍后重试"));
+        }
         let bytes = std::fs::read(&p)?;
         Ok(Some((bytes, Some(Self::meta_etag(&meta)))))
     }
@@ -611,10 +692,13 @@ impl LocalSyncClient {
         if !p.is_file() {
             return Err(anyhow!("iCloud 正在下载同步文件，请稍后重试"));
         }
+        let meta = std::fs::metadata(&p)?;
+        if is_windows_cloud_placeholder(&meta) {
+            return Err(anyhow!("云盘正在下载同步文件，请稍后重试"));
+        }
         let tmp_path = dest_path.with_extension("sip_tmp");
         std::fs::copy(&p, &tmp_path)?;
         std::fs::rename(&tmp_path, dest_path)?;
-        let meta = std::fs::metadata(&p)?;
         Ok(Some(Some(Self::meta_etag(&meta))))
     }
 }
@@ -779,36 +863,231 @@ impl SyncTransport {
     }
 }
 
+fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+fn file_or_placeholder_mtime(path: &Path) -> Option<i64> {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.is_file() {
+            return Some(mtime_ms(&meta));
+        }
+    }
+    if let Some(ph) = placeholder_path_for(path) {
+        if let Ok(meta) = std::fs::metadata(ph) {
+            if meta.is_file() {
+                return Some(mtime_ms(&meta));
+            }
+        }
+    }
+    None
+}
+
 fn count_books_in_dir(dir: &Path) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
     };
-    rd.flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
-            !name.starts_with('.')
-                && e.path().is_file()
-                && e.path()
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .and_then(crate::book_db::supported_book_format)
-                    .is_some()
-        })
-        .count()
+    let mut names = std::collections::HashSet::new();
+    for e in rd.flatten() {
+        let raw = e.file_name().to_string_lossy().to_string();
+        let (clean, _is_ph) = normalize_icloud_entry_name(&raw);
+        if clean.is_empty()
+            || clean.starts_with('.')
+            || clean.starts_with("_sip_tmp_")
+            || clean.starts_with(".sip-tmp-")
+        {
+            continue;
+        }
+        let is_file = e.metadata().map(|m| m.is_file()).unwrap_or(false);
+        if !is_file {
+            continue;
+        }
+        if Path::new(clean)
+            .extension()
+            .and_then(|s| s.to_str())
+            .and_then(crate::book_db::supported_book_format)
+            .is_some()
+        {
+            names.insert(clean.to_string());
+        }
+    }
+    names.len()
+}
+
+pub fn score_sync_root(dir: &Path) -> SyncRootScore {
+    if !dir.is_dir() {
+        return SyncRootScore::default();
+    }
+    if dir.join(MIGRATION_MARKER_FILE).is_file() {
+        return SyncRootScore {
+            migrated: true,
+            ..Default::default()
+        };
+    }
+    let mut score = SyncRootScore::default();
+    if let Some(ms) = file_or_placeholder_mtime(&dir.join("_sip/index.json")) {
+        score.has_sync_index = true;
+        score.latest_mtime_ms = score.latest_mtime_ms.max(ms);
+    }
+    if let Some(ms) = file_or_placeholder_mtime(&dir.join("_sip/sync/subscriptions.json")) {
+        score.has_subscriptions = true;
+        score.latest_mtime_ms = score.latest_mtime_ms.max(ms);
+    }
+    let devices_dir = dir.join("_sip/v2/devices");
+    if let Ok(rd) = std::fs::read_dir(&devices_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.is_empty() || name.starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
+            }
+            score.device_count += 1;
+            if let Ok(meta) = entry.metadata() {
+                score.latest_mtime_ms = score.latest_mtime_ms.max(mtime_ms(&meta));
+            }
+            if let Ok(sub_rd) = std::fs::read_dir(entry.path()) {
+                for sub in sub_rd.flatten() {
+                    if let Ok(meta) = sub.metadata() {
+                        score.latest_mtime_ms = score.latest_mtime_ms.max(mtime_ms(&meta));
+                    }
+                }
+            }
+        }
+    }
+    let mut book_names = std::collections::HashSet::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let raw = entry.file_name().to_string_lossy().to_string();
+            let (clean, _) = normalize_icloud_entry_name(&raw);
+            if clean.is_empty()
+                || clean.starts_with('.')
+                || clean.starts_with("_sip_tmp_")
+                || clean.starts_with(".sip-tmp-")
+            {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            if Path::new(clean)
+                .extension()
+                .and_then(|s| s.to_str())
+                .and_then(crate::book_db::supported_book_format)
+                .is_some()
+            {
+                book_names.insert(clean.to_string());
+                score.latest_mtime_ms = score.latest_mtime_ms.max(mtime_ms(&meta));
+            }
+        }
+    }
+    score.book_count = book_names.len();
+    score
 }
 
 pub const ICLOUD_CONTAINER_DIR: &str = "iCloud~ai~qiaomu~sip";
+pub const ICLOUD_CONTAINER_LABEL: &str = "iCloud · Sip（专属容器）";
+
+fn has_non_empty_dir(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name == ".DS_Store" || name.starts_with("_sip_tmp_") || name.starts_with(".sip-tmp-") {
+            continue;
+        }
+        if let Ok(ft) = e.file_type() {
+            if ft.is_file() {
+                return true;
+            }
+            if ft.is_dir() && has_non_empty_dir(&e.path()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn dir_has_legacy_sip_data(dir: &Path) -> bool {
+    let score = score_sync_root(dir);
+    if score.migrated {
+        return false;
+    }
+    score.has_sip_data()
+        || has_non_empty_dir(&dir.join("_sip/v2/blobs"))
+        || has_non_empty_dir(&dir.join("_sip/v2/keys"))
+        || has_non_empty_dir(&dir.join("_sip/state"))
+        || has_non_empty_dir(&dir.join("_sip"))
+}
+
+pub(crate) fn pick_preferred_sync_subdir(base: &Path, include_legacy_zh: bool) -> PathBuf {
+    let mut candidates: Vec<(PathBuf, u8)> = vec![
+        (base.join("Sip"), 2),
+        (base.join("SipBooks"), 1),
+    ];
+    if include_legacy_zh {
+        candidates.push((base.join("细品"), 0));
+    }
+
+    let mut best: Option<((bool, bool, bool, usize, usize, i64, u8), PathBuf)> = None;
+    for (path, prio) in candidates {
+        if !path.is_dir() {
+            continue;
+        }
+        let score = score_sync_root(&path);
+        if score.migrated {
+            continue;
+        }
+        // For legacy Chinese folder `细品`, only treat it as a Sip root if it holds Sip data.
+        if prio == 0 && !score.has_sip_data() {
+            continue;
+        }
+        let has_data = score.has_sip_data();
+        let has_sip_dir_only = !has_data && path.join("_sip").is_dir();
+        let has_meta = score.has_sync_metadata();
+        let key = (
+            has_data,
+            has_sip_dir_only,
+            has_meta,
+            score.device_count,
+            score.book_count,
+            score.latest_mtime_ms,
+            prio,
+        );
+        if best.as_ref().map(|(k, _)| key > *k).unwrap_or(true) {
+            best = Some((key, path));
+        }
+    }
+
+    best.map(|(_, p)| p).unwrap_or_else(|| base.join("Sip"))
+}
 
 pub(crate) fn pick_preferred_icloud_docs_target(cloud_docs: &Path) -> PathBuf {
-    let sip_dir = cloud_docs.join("Sip");
-    let legacy_dir = cloud_docs.join("SipBooks");
-    if sip_dir.join("_sip").is_dir() || count_books_in_dir(&sip_dir) > 0 || sip_dir.is_dir() {
-        return sip_dir;
-    }
-    if legacy_dir.is_dir() {
-        return legacy_dir;
-    }
-    sip_dir
+    pick_preferred_sync_subdir(cloud_docs, true)
 }
 
 fn push_detected_folder(
@@ -823,14 +1102,58 @@ fn push_detected_folder(
         return;
     }
     let exists = target.is_dir();
-    let book_count = if exists { count_books_in_dir(&target) } else { 0 };
+    let score = if exists {
+        score_sync_root(&target)
+    } else {
+        SyncRootScore::default()
+    };
+    if score.migrated {
+        return;
+    }
     found.push(DetectedCloudFolder {
         id: id.to_string(),
         label: label.to_string(),
         path: path_str,
         exists,
-        book_count,
+        book_count: score.book_count,
+        device_count: score.device_count,
+        has_sync_data: score.has_sync_metadata(),
+        latest_mtime_ms: score.latest_mtime_ms,
     });
+}
+
+fn rank_detected_cloud_folders(found: &mut [DetectedCloudFolder]) {
+    found.sort_by(|a, b| {
+        let key = |f: &DetectedCloudFolder| {
+            let populated = f.has_sync_data || f.device_count > 0 || f.book_count > 0;
+            let is_container = f.id == "icloud_container";
+            let provider_prio: u8 = match f.id.as_str() {
+                "icloud_container" => 4,
+                "icloud" => 3,
+                "icloud_legacy_zh" => 2,
+                _ => 1,
+            };
+            (
+                populated,
+                is_container,
+                f.device_count,
+                f.has_sync_data,
+                f.book_count,
+                f.latest_mtime_ms,
+                provider_prio,
+            )
+        };
+        key(b).cmp(&key(a))
+    });
+}
+
+fn icloud_docs_label_for(target: &Path) -> String {
+    match target.file_name().and_then(|s| s.to_str()) {
+        Some("SipBooks") => "iCloud 云盘 / SipBooks".to_string(),
+        Some("细品") => "iCloud 云盘 / 细品".to_string(),
+        Some("Sip") => "iCloud 云盘 / Sip".to_string(),
+        _ => "iCloud 云盘".to_string(),
+    }
 }
 
 pub fn detect_cloud_folders() -> Vec<DetectedCloudFolder> {
@@ -848,36 +1171,38 @@ pub fn detect_cloud_folders() -> Vec<DetectedCloudFolder> {
             &mut found,
             &mut seen_paths,
             "icloud_container",
-            "iCloud 云盘 · Sip（专属容器）",
+            ICLOUD_CONTAINER_LABEL,
             container_root.join("Documents"),
         );
     }
 
-    // 2. macOS iCloud Drive shared folder (prefer existing Sip / legacy SipBooks, default Sip)
+    // 2. macOS iCloud Drive shared folder (prefer populated Sip / SipBooks / 细品, default Sip)
     let cloud_docs = mobile_docs.join("com~apple~CloudDocs");
     if cloud_docs.is_dir() {
-        push_detected_folder(
-            &mut found,
-            &mut seen_paths,
-            "icloud",
-            "iCloud 云盘",
-            pick_preferred_icloud_docs_target(&cloud_docs),
-        );
+        let preferred = pick_preferred_icloud_docs_target(&cloud_docs);
+        let label = icloud_docs_label_for(&preferred);
+        push_detected_folder(&mut found, &mut seen_paths, "icloud", &label, preferred);
+
+        let zh_legacy = cloud_docs.join("细品");
+        if zh_legacy.is_dir() {
+            let zh_score = score_sync_root(&zh_legacy);
+            if !zh_score.migrated && zh_score.has_sip_data() {
+                push_detected_folder(
+                    &mut found,
+                    &mut seen_paths,
+                    "icloud_legacy_zh",
+                    "iCloud 云盘 / 细品",
+                    zh_legacy,
+                );
+            }
+        }
     }
 
     let mut push_candidate = |id: &str, label: &str, base: PathBuf| {
         if !base.is_dir() {
             return;
         }
-        let sip_dir = base.join("Sip");
-        let legacy_dir = base.join("SipBooks");
-        let target = if legacy_dir.is_dir() && !sip_dir.is_dir() {
-            legacy_dir
-        } else if sip_dir.is_dir() {
-            sip_dir
-        } else {
-            legacy_dir
-        };
+        let target = pick_preferred_sync_subdir(&base, false);
         push_detected_folder(&mut found, &mut seen_paths, id, label, target);
     };
 
@@ -953,7 +1278,376 @@ pub fn detect_cloud_folders() -> Vec<DetectedCloudFolder> {
         }
     }
 
+    rank_detected_cloud_folders(&mut found);
     found
+}
+
+fn atomic_copy_file(src: &Path, dst: &Path, use_icloud_coord: bool) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg(target_os = "macos")]
+    if use_icloud_coord {
+        let tmp_src = std::env::temp_dir().join(format!(
+            "sip-icloud-migrate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let copy_res = macos_icloud_ffi::read_to(src, &tmp_src, 30_000)
+            .and_then(|ok| {
+                if !ok {
+                    return Err(anyhow!("源文件不存在：{}", src.display()));
+                }
+                macos_icloud_ffi::write_from(&tmp_src, dst)
+            });
+        let _ = std::fs::remove_file(&tmp_src);
+        return copy_res;
+    }
+    let _ = use_icloud_coord;
+    let tmp = LocalSyncClient::make_staging_path(dst);
+    std::fs::copy(src, &tmp)?;
+    std::fs::rename(&tmp, dst)?;
+    Ok(())
+}
+
+fn atomic_write_bytes(dst: &Path, bytes: &[u8], use_icloud_coord: bool) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg(target_os = "macos")]
+    if use_icloud_coord {
+        let tmp_src = std::env::temp_dir().join(format!(
+            "sip-icloud-marker-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&tmp_src, bytes)?;
+        let res = macos_icloud_ffi::write_from(&tmp_src, dst);
+        let _ = std::fs::remove_file(&tmp_src);
+        return res;
+    }
+    let _ = use_icloud_coord;
+    let tmp = LocalSyncClient::make_staging_path(dst);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dst)?;
+    Ok(())
+}
+
+fn paths_match_folder(current: &str, target: &Path) -> bool {
+    let trimmed = current.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+        dirs::home_dir()
+            .map(|h| h.join(rest))
+            .unwrap_or_else(|| PathBuf::from(trimmed))
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if expanded == target {
+        return true;
+    }
+    match (std::fs::canonicalize(&expanded), std::fs::canonicalize(target)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn choose_disambiguated_book_dest(container_docs: &Path, file_name: &str, hash: &str) -> PathBuf {
+    let candidate = container_docs.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let p = Path::new(file_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("book");
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("epub");
+    let short_hash = &hash[..6.min(hash.len())];
+    let hashed = container_docs.join(format!("{stem}-{short_hash}.{ext}"));
+    if !hashed.exists() {
+        return hashed;
+    }
+    let mut i = 2usize;
+    loop {
+        let numbered = container_docs.join(format!("{stem}-{short_hash}-{i}.{ext}"));
+        if !numbered.exists() {
+            return numbered;
+        }
+        i += 1;
+    }
+}
+
+fn copy_sip_subtree_lossless(
+    src_dir: &Path,
+    dst_dir: &Path,
+    use_icloud_coord: bool,
+    files_merged: &mut usize,
+    had_placeholder: &mut bool,
+) -> Result<()> {
+    if !src_dir.is_dir() {
+        return Ok(());
+    }
+    let rd = std::fs::read_dir(src_dir)?;
+    for entry in rd.flatten() {
+        let raw_name = entry.file_name().to_string_lossy().to_string();
+        if raw_name.is_empty()
+            || raw_name == ".DS_Store"
+            || raw_name.starts_with("_sip_tmp_")
+            || raw_name.starts_with(".sip-tmp-")
+        {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let (_, is_icloud_ph) = normalize_icloud_entry_name(&raw_name);
+        let src_path = entry.path();
+        if is_icloud_ph {
+            *had_placeholder = true;
+            continue;
+        }
+        let dst_path = dst_dir.join(&raw_name);
+        if ft.is_dir() {
+            copy_sip_subtree_lossless(
+                &src_path,
+                &dst_path,
+                use_icloud_coord,
+                files_merged,
+                had_placeholder,
+            )?;
+            continue;
+        }
+        if !ft.is_file() {
+            continue;
+        }
+        let src_meta = entry.metadata()?;
+        if is_windows_cloud_placeholder(&src_meta) {
+            *had_placeholder = true;
+            continue;
+        }
+        if !dst_path.exists() {
+            atomic_copy_file(&src_path, &dst_path, use_icloud_coord)?;
+            *files_merged += 1;
+            continue;
+        }
+        let dst_meta = std::fs::metadata(&dst_path)?;
+        if !dst_meta.is_file() {
+            continue;
+        }
+        let same_content = if src_meta.len() == dst_meta.len() {
+            matches!((sha256_file(&src_path), sha256_file(&dst_path)), (Ok(a), Ok(b)) if a == b)
+        } else {
+            false
+        };
+        if same_content {
+            continue;
+        }
+        // On conflict for same path, keep newer by mtime.
+        if mtime_ms(&src_meta) > mtime_ms(&dst_meta) {
+            atomic_copy_file(&src_path, &dst_path, use_icloud_coord)?;
+            *files_merged += 1;
+        }
+    }
+    Ok(())
+}
+
+pub fn reconcile_legacy_icloud_roots_into_container(
+    current_local_folder: &str,
+) -> Result<Option<IcloudMigrationResult>> {
+    let Some(home) = dirs::home_dir() else {
+        return Ok(None);
+    };
+    let mobile_docs = home.join("Library/Mobile Documents");
+    reconcile_legacy_icloud_roots_into_container_at(&mobile_docs, current_local_folder)
+}
+
+pub fn reconcile_legacy_icloud_roots_into_container_at(
+    mobile_docs_root: &Path,
+    current_local_folder: &str,
+) -> Result<Option<IcloudMigrationResult>> {
+    let container_docs = mobile_docs_root.join(ICLOUD_CONTAINER_DIR).join("Documents");
+    if !container_docs.is_dir() {
+        return Ok(None);
+    }
+    let cloud_docs = mobile_docs_root.join("com~apple~CloudDocs");
+    if !cloud_docs.is_dir() {
+        return Ok(None);
+    }
+
+    let legacy_candidates = [
+        ("SipBooks", cloud_docs.join("SipBooks")),
+        ("Sip", cloud_docs.join("Sip")),
+        ("细品", cloud_docs.join("细品")),
+    ];
+
+    let eligible: Vec<(&str, PathBuf)> = legacy_candidates
+        .into_iter()
+        .filter(|(_, p)| {
+            if !p.is_dir() || p.join(MIGRATION_MARKER_FILE).is_file() {
+                return false;
+            }
+            if let (Ok(a), Ok(b)) = (std::fs::canonicalize(p), std::fs::canonicalize(&container_docs))
+            {
+                if a == b {
+                    return false;
+                }
+            }
+            dir_has_legacy_sip_data(p)
+        })
+        .collect();
+
+    if eligible.is_empty() {
+        return Ok(None);
+    }
+
+    let use_icloud_coord = is_icloud_folder_path(&container_docs);
+
+    // Pre-index existing books in container by SHA-256 to avoid duplicate copies.
+    let mut container_hashes = std::collections::HashSet::<String>::new();
+    if let Ok(rd) = std::fs::read_dir(&container_docs) {
+        for entry in rd.flatten() {
+            let raw_name = entry.file_name().to_string_lossy().to_string();
+            let (clean, is_ph) = normalize_icloud_entry_name(&raw_name);
+            if is_ph
+                || clean.starts_with('.')
+                || clean.starts_with("_sip_tmp_")
+                || clean.starts_with(".sip-tmp-")
+            {
+                continue;
+            }
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|s| s.to_str())
+                    .and_then(crate::book_db::supported_book_format)
+                    .is_some()
+            {
+                if let Ok(h) = sha256_file(&p) {
+                    container_hashes.insert(h);
+                }
+            }
+        }
+    }
+
+    let mut total_books_merged = 0usize;
+    let mut total_files_merged = 0usize;
+    let mut merged_roots = Vec::new();
+    let mut merged_names = Vec::new();
+    let mut switched_current_folder = false;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    for (name, legacy_dir) in eligible {
+        let mut books_merged = 0usize;
+        let mut files_merged = 0usize;
+        let mut had_placeholder = false;
+
+        // 1. Losslessly copy books not already present by SHA-256.
+        if let Ok(rd) = std::fs::read_dir(&legacy_dir) {
+            for entry in rd.flatten() {
+                let raw_name = entry.file_name().to_string_lossy().to_string();
+                if raw_name.is_empty()
+                    || raw_name == ".DS_Store"
+                    || raw_name.starts_with("_sip_tmp_")
+                    || raw_name.starts_with(".sip-tmp-")
+                {
+                    continue;
+                }
+                let Ok(ft) = entry.file_type() else { continue };
+                if ft.is_symlink() || !ft.is_file() {
+                    continue;
+                }
+                let (clean_name, is_icloud_ph) = normalize_icloud_entry_name(&raw_name);
+                if Path::new(clean_name)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .and_then(crate::book_db::supported_book_format)
+                    .is_none()
+                {
+                    continue;
+                }
+                if is_icloud_ph {
+                    had_placeholder = true;
+                    continue;
+                }
+                let src_path = entry.path();
+                let meta = entry.metadata()?;
+                if is_windows_cloud_placeholder(&meta) {
+                    had_placeholder = true;
+                    continue;
+                }
+                let hash = sha256_file(&src_path)?;
+                if container_hashes.contains(&hash) {
+                    continue;
+                }
+                let dst_path = choose_disambiguated_book_dest(&container_docs, clean_name, &hash);
+                atomic_copy_file(&src_path, &dst_path, use_icloud_coord)?;
+                container_hashes.insert(hash);
+                books_merged += 1;
+            }
+        }
+
+        // 2. Losslessly copy _sip sync subtrees (skip identical; newer mtime wins on conflict).
+        for sub in ["_sip/v2/devices", "_sip/v2/blobs", "_sip/v2/keys", "_sip/state"] {
+            copy_sip_subtree_lossless(
+                &legacy_dir.join(sub),
+                &container_docs.join(sub),
+                use_icloud_coord,
+                &mut files_merged,
+                &mut had_placeholder,
+            )?;
+        }
+
+        // Only write completion marker if every file in this legacy root was materialized & copied cleanly.
+        if had_placeholder {
+            continue;
+        }
+        let marker = serde_json::json!({
+            "migratedAt": now_ms,
+            "target": format!("{ICLOUD_CONTAINER_DIR}/Documents"),
+            "booksMerged": books_merged,
+            "filesMerged": files_merged,
+        });
+        let marker_bytes = serde_json::to_vec_pretty(&marker)?;
+        atomic_write_bytes(
+            &legacy_dir.join(MIGRATION_MARKER_FILE),
+            &marker_bytes,
+            use_icloud_coord,
+        )?;
+
+        if paths_match_folder(current_local_folder, &legacy_dir) {
+            switched_current_folder = true;
+        }
+        total_books_merged += books_merged;
+        total_files_merged += files_merged;
+        merged_roots.push(legacy_dir.to_string_lossy().to_string());
+        merged_names.push(name.to_string());
+    }
+
+    if merged_roots.is_empty() {
+        return Ok(None);
+    }
+
+    let summary = format!(
+        "已自动合流旧目录 {} 至 iCloud 专属目录 Sip",
+        merged_names.join("、")
+    );
+    Ok(Some(IcloudMigrationResult {
+        target_dir: container_docs.to_string_lossy().to_string(),
+        target_label: ICLOUD_CONTAINER_LABEL.to_string(),
+        merged_roots,
+        merged_names,
+        books_merged: total_books_merged,
+        files_merged: total_files_merged,
+        switched_current_folder,
+        summary,
+    }))
 }
 
 #[derive(Clone)]
@@ -1772,6 +2466,212 @@ mod icloud_unit_tests {
 
         std::fs::create_dir_all(docs.join("Sip/_sip")).unwrap();
         assert_eq!(pick_preferred_icloud_docs_target(docs), docs.join("Sip"));
+    }
+
+    #[test]
+    fn score_sync_root_ignores_migrated_and_counts_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let empty = score_sync_root(root);
+        assert!(!empty.migrated);
+        assert!(!empty.has_sip_data());
+        assert_eq!(empty.device_count, 0);
+        assert_eq!(empty.book_count, 0);
+
+        std::fs::create_dir_all(root.join("_sip/v2/devices/dev-a")).unwrap();
+        std::fs::write(root.join("_sip/v2/devices/dev-a/state.json"), b"{}").unwrap();
+        std::fs::create_dir_all(root.join("_sip/sync")).unwrap();
+        std::fs::write(root.join("_sip/index.json"), b"{}").unwrap();
+        std::fs::write(root.join("_sip/sync/subscriptions.json"), b"{}").unwrap();
+        std::fs::write(root.join("novel.epub"), b"EPUB").unwrap();
+
+        let scored = score_sync_root(root);
+        assert!(!scored.migrated);
+        assert!(scored.has_sip_data());
+        assert_eq!(scored.device_count, 1);
+        assert!(scored.has_sync_index);
+        assert!(scored.has_subscriptions);
+        assert_eq!(scored.book_count, 1);
+        assert!(scored.latest_mtime_ms > 0);
+
+        std::fs::write(root.join(MIGRATION_MARKER_FILE), b"{}").unwrap();
+        let migrated = score_sync_root(root);
+        assert!(migrated.migrated);
+        assert!(!migrated.has_sip_data());
+    }
+
+    #[test]
+    fn empty_sip_never_shadows_populated_sipbooks_and_ranks_correctly() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        // Brand-new base defaults to Sip, not SipBooks.
+        assert_eq!(pick_preferred_sync_subdir(base, false), base.join("Sip"));
+
+        // Empty Sip/ and empty Sip/_sip/ must not shadow populated SipBooks/.
+        std::fs::create_dir_all(base.join("Sip/_sip")).unwrap();
+        std::fs::create_dir_all(base.join("SipBooks")).unwrap();
+        std::fs::write(base.join("SipBooks/history.epub"), b"EPUB").unwrap();
+        assert_eq!(
+            pick_preferred_sync_subdir(base, false),
+            base.join("SipBooks")
+        );
+
+        // Migrated SipBooks/ is skipped.
+        std::fs::write(base.join("SipBooks").join(MIGRATION_MARKER_FILE), b"{}").unwrap();
+        assert_eq!(pick_preferred_sync_subdir(base, false), base.join("Sip"));
+
+        // Legacy Chinese folder `细品` is only detected when populated and unmigrated.
+        let docs = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(docs.path().join("细品")).unwrap();
+        assert_eq!(
+            pick_preferred_icloud_docs_target(docs.path()),
+            docs.path().join("Sip")
+        );
+        std::fs::write(docs.path().join("细品/essay.pdf"), b"PDF").unwrap();
+        assert_eq!(
+            pick_preferred_icloud_docs_target(docs.path()),
+            docs.path().join("细品")
+        );
+
+        // Ranking: empty icloud_container must NOT outrank populated CloudDocs/SipBooks.
+        let mut folders = vec![
+            DetectedCloudFolder {
+                id: "icloud_container".into(),
+                label: ICLOUD_CONTAINER_LABEL.into(),
+                path: "/tmp/c".into(),
+                exists: true,
+                book_count: 0,
+                device_count: 0,
+                has_sync_data: false,
+                latest_mtime_ms: 0,
+            },
+            DetectedCloudFolder {
+                id: "icloud".into(),
+                label: "iCloud 云盘 / SipBooks".into(),
+                path: "/tmp/sb".into(),
+                exists: true,
+                book_count: 2,
+                device_count: 1,
+                has_sync_data: true,
+                latest_mtime_ms: 100,
+            },
+        ];
+        rank_detected_cloud_folders(&mut folders);
+        assert_eq!(folders[0].id, "icloud");
+
+        // Ranking: among populated roots, prefer icloud_container.
+        folders[1].has_sync_data = true;
+        folders[1].device_count = 1;
+        rank_detected_cloud_folders(&mut folders);
+        assert_eq!(folders[0].id, "icloud_container");
+    }
+
+    #[test]
+    fn reconcile_legacy_icloud_roots_merges_losslessly_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mobile_docs = dir.path();
+
+        // Missing container -> Ok(None).
+        assert!(reconcile_legacy_icloud_roots_into_container_at(mobile_docs, "").unwrap().is_none());
+
+        let container = mobile_docs.join(ICLOUD_CONTAINER_DIR).join("Documents");
+        let legacy_sb = mobile_docs.join("com~apple~CloudDocs/SipBooks");
+        let legacy_zh = mobile_docs.join("com~apple~CloudDocs/细品");
+        std::fs::create_dir_all(container.join("_sip/v2/devices/dev1")).unwrap();
+        std::fs::create_dir_all(legacy_sb.join("_sip/v2/devices/dev1")).unwrap();
+        std::fs::create_dir_all(legacy_sb.join("_sip/v2/devices/dev2")).unwrap();
+        std::fs::create_dir_all(legacy_sb.join("_sip/v2/blobs")).unwrap();
+        std::fs::create_dir_all(legacy_sb.join("_sip/v2/keys")).unwrap();
+        std::fs::create_dir_all(legacy_sb.join("_sip/state")).unwrap();
+        std::fs::create_dir_all(&legacy_zh).unwrap();
+
+        // Books: identical, colliding with different content, legacy-only, and legacy Chinese folder.
+        std::fs::write(container.join("same.epub"), b"SAME").unwrap();
+        std::fs::write(legacy_sb.join("same.epub"), b"SAME").unwrap();
+        std::fs::write(container.join("collide.epub"), b"CONTAINER_VER").unwrap();
+        std::fs::write(legacy_sb.join("collide.epub"), b"LEGACY_VER").unwrap();
+        std::fs::write(legacy_sb.join("only_legacy.pdf"), b"PDF").unwrap();
+        std::fs::write(legacy_zh.join("zh.epub"), b"ZH").unwrap();
+
+        // Conflict mtime ordering: legacy shared.json is newer, container keep_newer.json is newer.
+        std::fs::write(container.join("_sip/v2/devices/dev1/shared.json"), b"{\"v\":\"old\"}").unwrap();
+        std::fs::write(legacy_sb.join("_sip/v2/devices/dev1/keep_newer.json"), b"{\"v\":\"old\"}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(legacy_sb.join("_sip/v2/devices/dev1/shared.json"), b"{\"v\":\"new\"}").unwrap();
+        std::fs::write(container.join("_sip/v2/devices/dev1/keep_newer.json"), b"{\"v\":\"new\"}").unwrap();
+
+        std::fs::write(legacy_sb.join("_sip/v2/devices/dev2/meta.json"), b"{\"d\":2}").unwrap();
+        std::fs::write(legacy_sb.join("_sip/v2/blobs/b1.bin"), b"BLOB").unwrap();
+        std::fs::write(legacy_sb.join("_sip/v2/keys/k1.json"), b"KEY").unwrap();
+        std::fs::write(legacy_sb.join("_sip/state/s1.json"), b"STATE").unwrap();
+
+        let res = reconcile_legacy_icloud_roots_into_container_at(
+            mobile_docs,
+            &legacy_sb.to_string_lossy(),
+        )
+        .unwrap()
+        .expect("should merge legacy roots");
+
+        assert!(res.switched_current_folder);
+        assert_eq!(res.target_label, ICLOUD_CONTAINER_LABEL);
+        assert_eq!(res.books_merged, 3); // collide disambiguated + only_legacy.pdf + zh.epub
+        assert_eq!(res.files_merged, 5); // shared.json + dev2/meta.json + b1.bin + k1.json + s1.json
+        assert!(res.summary.contains("已自动合流旧目录"));
+
+        // Verify book contents & non-duplication of identical book.
+        assert_eq!(std::fs::read(container.join("same.epub")).unwrap(), b"SAME");
+        let same_matches = std::fs::read_dir(&container)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("same"))
+            .count();
+        assert_eq!(same_matches, 1);
+        assert_eq!(std::fs::read(container.join("collide.epub")).unwrap(), b"CONTAINER_VER");
+        let disambiguated: Vec<_> = std::fs::read_dir(&container)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("collide-"))
+            .collect();
+        assert_eq!(disambiguated.len(), 1);
+        assert_eq!(std::fs::read(disambiguated[0].path()).unwrap(), b"LEGACY_VER");
+        assert_eq!(std::fs::read(container.join("only_legacy.pdf")).unwrap(), b"PDF");
+        assert_eq!(std::fs::read(container.join("zh.epub")).unwrap(), b"ZH");
+
+        // Verify _sip subtree merge and mtime conflict resolution.
+        assert_eq!(
+            std::fs::read(container.join("_sip/v2/devices/dev1/shared.json")).unwrap(),
+            b"{\"v\":\"new\"}"
+        );
+        assert_eq!(
+            std::fs::read(container.join("_sip/v2/devices/dev1/keep_newer.json")).unwrap(),
+            b"{\"v\":\"new\"}"
+        );
+        assert_eq!(
+            std::fs::read(container.join("_sip/v2/devices/dev2/meta.json")).unwrap(),
+            b"{\"d\":2}"
+        );
+        assert_eq!(std::fs::read(container.join("_sip/v2/blobs/b1.bin")).unwrap(), b"BLOB");
+        assert_eq!(std::fs::read(container.join("_sip/v2/keys/k1.json")).unwrap(), b"KEY");
+        assert_eq!(std::fs::read(container.join("_sip/state/s1.json")).unwrap(), b"STATE");
+
+        // Verify lossless: original legacy files still intact & markers written.
+        assert!(legacy_sb.join("only_legacy.pdf").is_file());
+        assert!(legacy_zh.join("zh.epub").is_file());
+        let sb_marker: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(legacy_sb.join(MIGRATION_MARKER_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(sb_marker["target"], "iCloud~ai~qiaomu~sip/Documents");
+        assert_eq!(sb_marker["booksMerged"], 2);
+        assert_eq!(sb_marker["filesMerged"], 5);
+        assert!(legacy_zh.join(MIGRATION_MARKER_FILE).is_file());
+
+        // Second run is a no-op (idempotent).
+        assert!(reconcile_legacy_icloud_roots_into_container_at(
+            mobile_docs,
+            &container.to_string_lossy(),
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[cfg(target_os = "macos")]

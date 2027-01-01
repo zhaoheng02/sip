@@ -1043,6 +1043,8 @@ pub fn import_library_file(state: &SipState, path_str: &str) -> Result<Value> {
                 external_id: String::new(),
                 color_updated_at: 0,
                 range_updated_at: 0,
+                note_updated_at: 0,
+                quote_zh_updated_at: 0,
             });
             highlights_added += 1;
         }
@@ -1496,6 +1498,8 @@ mod tests {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         };
         let articles: Vec<RssArticle> = (0..620)
             .map(|i| RssArticle {

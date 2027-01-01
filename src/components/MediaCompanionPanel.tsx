@@ -595,6 +595,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     turnIdx?: number;
     style: InfographicStyleId;
     ratio: ImageAspectRatio;
+    skipContextEnrich?: boolean;
   } | null>(null);
 
   async function runMediaImageGen(
@@ -604,12 +605,19 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     overrideRatio?: ImageAspectRatio,
     rawPrompt?: string,
     overrideStyle?: InfographicStyleId,
-    opts?: { isInfographic?: boolean; isDrawMode?: boolean; persistRatio?: boolean }
+    opts?: {
+      isInfographic?: boolean;
+      isDrawMode?: boolean;
+      persistRatio?: boolean;
+      attachedQuote?: string | null;
+      skipContextEnrich?: boolean;
+    }
   ) {
     if (!promptText.trim() || mediaImageGen.busy()) return;
     if (overrideRatio && opts?.persistRatio !== false) mediaImageGen.setRatio(overrideRatio);
     const d = props.detail();
     const epId = d.episode.id;
+    const prevTurns = resetNextChat() ? [] : [...combinedMediaChat()];
     if (turnIdx !== undefined) aiDrawingTurnIdx.set(turnIdx);
     appendPersistedMediaTurn(epId, {
       role: "user",
@@ -629,6 +637,9 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
         title: d.episode.title,
         body: d.guide || transcriptPreview,
         kindLabel: "节目",
+        conversationTurns: prevTurns,
+        attachedQuote: opts?.attachedQuote,
+        skipContextEnrich: opts?.skipContextEnrich,
         aspectRatio: overrideRatio,
         style: overrideStyle,
         isInfographic: opts?.isInfographic,
@@ -658,7 +669,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   }
 
   function openMediaImageRedraw(image: AiImageArtifactData) {
-    const basePrompt = image.rawPrompt || image.prompt || `《${props.detail().episode.title}》核心视觉图解`;
+    const rawPrompt = image.rawPrompt || image.prompt || `《${props.detail().episode.title}》核心视觉图解`;
+    const basePrompt = image.prompt || rawPrompt;
     const style =
       image.style && image.style !== "auto"
         ? normalizeInfographicStyle(image.style)
@@ -666,9 +678,10 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     imageSetupTarget.set({
       mode: "redraw",
       prompt: basePrompt,
-      rawPrompt: basePrompt,
+      rawPrompt,
       style,
       ratio: image.aspectRatio,
+      skipContextEnrich: Boolean(image.prompt && image.rawPrompt && image.prompt !== image.rawPrompt),
     });
   }
 
@@ -732,9 +745,10 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       intent.mode === "direct" ||
       Boolean(parseImageCommand(q));
     if (explicitImageRequest) {
-      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(q) || q);
-      await runMediaImageGen(promptText, q, undefined, undefined, q, undefined, {
+      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(expanded) || expanded);
+      await runMediaImageGen(promptText, q, undefined, undefined, expanded, undefined, {
         isDrawMode: aiChatMode() === "draw",
+        attachedQuote: attached,
       });
       return;
     }
@@ -2799,7 +2813,11 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                 ratio,
                 target.rawPrompt,
                 style,
-                { isInfographic: true, persistRatio: saveAsDefault }
+                {
+                  isInfographic: true,
+                  persistRatio: saveAsDefault,
+                  skipContextEnrich: target.skipContextEnrich,
+                }
               );
             }}
           />

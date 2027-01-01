@@ -159,7 +159,7 @@ export function TtsTransportBar(props: TtsTransportBarProps) {
 
   const voiceLabel = () => {
     const prof = sipTts.profile();
-    return formatTtsVoiceLabel(prof.engine, prof.voice, systemVoices());
+    return formatTtsVoiceLabel(prof.engine, prof.voice, systemVoices(), prof.model);
   };
 
   const previewFraction = () => {

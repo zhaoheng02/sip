@@ -43,7 +43,7 @@ test("省略的主题只取最近回答，选文优先，长文保留结论", ()
     { role: "user" as const, id: "q", content: "讨论的主题", createdAt: 2 },
     { role: "assistant" as const, id: "a", content: "<think>隐私</think>首段" + "中".repeat(3500) + "最后的结论", createdAt: 3 },
   ];
-  for (const prompt of [text, "做一个图片展示吧", "把上面的做成图片", "用一张图展示", "做成一張圖", "把这个做成图", "做成一张图，16:9", "画一张信息图", "Turn this into an image", "この内容を画像にして"]) {
+  for (const prompt of [text, "做一个图片展示吧", "把上面的做成图片", "用一张图展示", "做成一張圖", "把这个做成图", "做成一张图，16:9", "画一张信息图", "生成一张图片解释", "画一张图解释一下", "Turn this into an image", "この内容を画像にして"]) {
     const source = assistantImageSource(prompt, null, messages, false) || "";
     expect(source).toContain("讨论的主题");
     expect(source).toContain("首段");

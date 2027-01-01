@@ -74,6 +74,8 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import { requestSubscriptionRemoval } from "./SubscriptionRemoveDialog";
+import { followedLuminaries, openLuminaryProfile, toggleFollowLuminary } from "../store/luminaries";
+import { LuminaryAvatar } from "./LuminaryModals";
 import {
   isSidebarKeyHidden,
   isSidebarModuleVisible,
@@ -161,6 +163,7 @@ export interface SidebarSubscriptionsProps {
 
 export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
   const qiaomuCollectionOpen = signal(false);
+  const luminariesGroupOpen = signal(true);
   const expandedDivider = signal<string | null>(null);
   const opmlDragOver = signal(false);
 
@@ -1626,6 +1629,89 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       }
     >
       {/* Minimal 2-Action Section Header: + (Add) & ··· (More: Sort / Manage / Folders / Local) */}
+      <If when={!sidebarEditMode() && followedLuminaries().length > 0}>
+        <View testID="sidebar-luminaries-section" class="gap-0.5 pb-1.5 mb-1 border-b border-border/50">
+          <View
+            testID="sidebar-luminaries-toggle"
+            role="button"
+            onPress={() => luminariesGroupOpen.set(!luminariesGroupOpen())}
+            style={{ cursor: "pointer", minHeight: 24 }}
+            class="flex-row items-center justify-between px-2 py-0.5 rounded-md hover:bg-black/[0.03] dark:hover:bg-white/[0.05]"
+          >
+            <View class="flex-row items-center gap-1 min-w-0">
+              <Ico
+                icon={luminariesGroupOpen() ? ChevronDown : ChevronRight}
+                size={11}
+                class="text-muted-foreground"
+              />
+              <Text class="text-[11px] font-semibold tracking-wider text-muted-foreground">
+                {t("luminaries.sidebarGroup")}
+              </Text>
+            </View>
+            <Text class="text-[10.5px] tabular-nums text-muted-foreground">
+              {followedLuminaries().length}
+            </Text>
+          </View>
+          <If when={luminariesGroupOpen()}>
+            <Each of={followedLuminaries()}>
+              {(person) => {
+                const isSelected = () => {
+                  const ch = activeChannel();
+                  return ch.mode === "luminary" && ch.personId === person().id;
+                };
+                return (
+                  <View
+                    testID={`sidebar-luminary-${person().id}`}
+                    role="button"
+                    accessibilityLabel={person().name}
+                    accessibilityState={{ selected: isSelected() }}
+                    onPress={() => void openLuminaryProfile(person().id, person().name)}
+                    onContextMenu={(e) =>
+                      void Menu.popup(
+                        [
+                          {
+                            label: t("luminaries.browseAll"),
+                            onSelect: () => openDiscoverPage("luminaries"),
+                          },
+                          { type: "separator" },
+                          {
+                            label: t("luminaries.unfollow"),
+                            onSelect: () => void toggleFollowLuminary(person().id),
+                          },
+                        ],
+                        e.pagePosition,
+                      )
+                    }
+                    style={{ cursor: "pointer", minHeight: 28, paddingLeft: 10 }}
+                    class={
+                      isSelected()
+                        ? "flex-row items-center gap-2 rounded-lg bg-sip-dot/[0.065] dark:bg-sip-dot/[0.13] pr-2.5 py-1 active:opacity-80"
+                        : "flex-row items-center gap-2 rounded-lg pr-2.5 py-1 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-80"
+                    }
+                  >
+                    <LuminaryAvatar
+                      id={person().id}
+                      name={person().name}
+                      avatarUrl={person().avatarUrl}
+                      size={18}
+                    />
+                    <Text
+                      class={
+                        isSelected()
+                          ? "text-[13px] font-semibold text-foreground line-clamp-1 flex-1 min-w-0"
+                          : "text-[13px] font-medium text-foreground/80 line-clamp-1 flex-1 min-w-0"
+                      }
+                    >
+                      {person().name}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </If>
+        </View>
+      </If>
+
       <View class="flex-row items-center justify-between px-2 pb-1">
         <View class="flex-row items-center gap-1.5 min-w-0">
           <Text class="text-[11px] font-semibold tracking-wider text-muted-foreground">{t("nav.subscriptions")}</Text>

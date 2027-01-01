@@ -206,6 +206,10 @@ pub struct HighlightItem {
     pub color_updated_at: i64,
     #[serde(default)]
     pub range_updated_at: i64,
+    #[serde(default)]
+    pub note_updated_at: i64,
+    #[serde(default)]
+    pub quote_zh_updated_at: i64,
 }
 
 fn default_true() -> bool { true }
@@ -943,6 +947,8 @@ impl RssDb {
             "ALTER TABLE highlights ADD COLUMN deleted_at INTEGER",
             "ALTER TABLE highlights ADD COLUMN color_updated_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE highlights ADD COLUMN range_updated_at INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE highlights ADD COLUMN note_updated_at INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE highlights ADD COLUMN quote_zh_updated_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE qiaomu_sources ADD COLUMN custom_name TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE qiaomu_sources ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE qiaomu_sources ADD COLUMN subscribed INTEGER NOT NULL DEFAULT 1",
@@ -3142,9 +3148,12 @@ impl RssDb {
                 "INSERT OR REPLACE INTO read_state(article_id, read_at) VALUES(?1, ?2)",
                 params![id, now],
             )?;
+            let _ = self.clear_sync_tombstone("read_state", id);
         } else {
+            let now = chrono::Utc::now().timestamp_millis();
             self.conn
                 .execute("DELETE FROM read_state WHERE article_id = ?1", params![id])?;
+            let _ = self.record_sync_tombstone("read_state", id, now);
         }
         Ok(())
     }
@@ -3413,8 +3422,9 @@ impl RssDb {
             "INSERT OR REPLACE INTO highlights(
                 id, source_kind, source_id, source_title, source_author, source_url,
                 quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
-                color, tags_json, anchor_json, position_order, external_id, deleted_at, color_updated_at, range_updated_at
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?18,?19)",
+                color, tags_json, anchor_json, position_order, external_id, deleted_at,
+                color_updated_at, range_updated_at, note_updated_at, quote_zh_updated_at
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,?18,?19,?20,?21)",
             params![
                 h.id,
                 h.source_kind,
@@ -3434,7 +3444,9 @@ impl RssDb {
                 h.position_order,
                 h.external_id,
                 h.color_updated_at,
-                h.range_updated_at
+                h.range_updated_at,
+                h.note_updated_at,
+                h.quote_zh_updated_at
             ],
         )?;
         let _ = self.clear_sync_tombstone("highlight", &h.id);
@@ -3501,7 +3513,8 @@ impl RssDb {
                     quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
                     COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
                     COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, ''),
-                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0)
+                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0),
+                    COALESCE(note_updated_at, 0), COALESCE(quote_zh_updated_at, 0)
              FROM highlights WHERE deleted_at IS NULL",
         );
         let mut bind: Vec<String> = Vec::new();
@@ -3556,6 +3569,8 @@ impl RssDb {
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
                 range_updated_at: r.get(18)?,
+                note_updated_at: r.get(19)?,
+                quote_zh_updated_at: r.get(20)?,
             })
         })?;
         let mut items: Vec<HighlightItem> = Vec::new();
@@ -3653,7 +3668,9 @@ impl RssDb {
                 position_order: 0.0,
                 external_id: String::new(),
                 color_updated_at: 0,
-        range_updated_at: 0,
+                range_updated_at: 0,
+                note_updated_at: updated_at,
+                quote_zh_updated_at: 0,
             })
         })?;
         let mut items = Vec::new();
@@ -3701,7 +3718,8 @@ impl RssDb {
                     quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
                     COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
                     COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, ''),
-                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0)
+                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0),
+                    COALESCE(note_updated_at, 0), COALESCE(quote_zh_updated_at, 0)
              FROM highlights WHERE deleted_at IS NULL
              ORDER BY created_at DESC LIMIT ?1",
         )?;
@@ -3728,6 +3746,8 @@ impl RssDb {
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
                 range_updated_at: r.get(18)?,
+                note_updated_at: r.get(19)?,
+                quote_zh_updated_at: r.get(20)?,
             })
         })?;
         Ok(rows.flatten().collect())
@@ -3768,7 +3788,8 @@ impl RssDb {
                     quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
                     COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
                     COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, ''),
-                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0)
+                    COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0),
+                    COALESCE(note_updated_at, 0), COALESCE(quote_zh_updated_at, 0)
              FROM highlights
              WHERE deleted_at IS NULL AND (",
         );
@@ -3811,6 +3832,8 @@ impl RssDb {
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
                 range_updated_at: r.get(18)?,
+                note_updated_at: r.get(19)?,
+                quote_zh_updated_at: r.get(20)?,
             })
         })?;
         Ok(rows.flatten().collect())
@@ -3841,7 +3864,8 @@ impl RssDb {
                     h.quote_orig, h.quote_zh, h.note, h.time_label, h.timestamp_sec, h.created_at,
                     COALESCE(h.color, 'amber'), COALESCE(h.tags_json, '[]'),
                     COALESCE(h.anchor_json, '{}'), COALESCE(h.position_order, 0), COALESCE(h.external_id, ''),
-                    COALESCE(h.color_updated_at, 0), COALESCE(h.range_updated_at, 0)
+                    COALESCE(h.color_updated_at, 0), COALESCE(h.range_updated_at, 0),
+                    COALESCE(h.note_updated_at, 0), COALESCE(h.quote_zh_updated_at, 0)
              FROM highlights h
              JOIN highlights_fts f ON f.highlight_id = h.id
              WHERE highlights_fts MATCH ?1 AND h.deleted_at IS NULL
@@ -3871,6 +3895,8 @@ impl RssDb {
                 external_id: r.get(16)?,
                 color_updated_at: r.get(17)?,
                 range_updated_at: r.get(18)?,
+                note_updated_at: r.get(19)?,
+                quote_zh_updated_at: r.get(20)?,
             })
         })?;
         Ok(rows.flatten().collect())
@@ -4246,7 +4272,8 @@ impl RssDb {
                         quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
                         COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
                         COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, ''),
-                        COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0)
+                        COALESCE(color_updated_at, 0), COALESCE(range_updated_at, 0),
+                        COALESCE(note_updated_at, 0), COALESCE(quote_zh_updated_at, 0)
                  FROM highlights WHERE id = ?1 AND deleted_at IS NULL",
             )?
             .query_row(
@@ -4273,7 +4300,9 @@ impl RssDb {
                         position_order: r.get(15)?,
                         external_id: r.get(16)?,
                         color_updated_at: r.get(17)?,
-                range_updated_at: r.get(18)?,
+                        range_updated_at: r.get(18)?,
+                        note_updated_at: r.get(19)?,
+                        quote_zh_updated_at: r.get(20)?,
                     })
                 },
             )
@@ -4282,6 +4311,7 @@ impl RssDb {
     }
 
     pub fn update_highlight_note(&self, id: &str, note: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
         let existing_color: String = self
             .conn
             .query_row(
@@ -4293,8 +4323,12 @@ impl RssDb {
             .unwrap_or_else(|| "amber".to_string());
         let (norm_color, clean_note) = clean_highlight_color_and_note(&existing_color, note);
         self.conn.execute(
-            "UPDATE highlights SET note = ?2, color = ?3 WHERE id = ?1",
-            params![id, clean_note, norm_color],
+            "UPDATE highlights
+             SET note = ?2,
+                 color = ?3,
+                 note_updated_at = MAX(COALESCE(note_updated_at, 0) + 1, ?4)
+             WHERE id = ?1",
+            params![id, clean_note, norm_color, now],
         )?;
         Ok(())
     }
@@ -4357,6 +4391,7 @@ impl RssDb {
             .get_highlight(id)?
             .ok_or_else(|| anyhow::anyhow!("未找到划线: {id}"))?;
         let next_zh = quote_zh.map(str::trim).unwrap_or(&existing.quote_zh);
+        let zh_changed = quote_zh.is_some() && next_zh != existing.quote_zh;
         let next_anchor = anchor_json
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(if existing.anchor_json.is_empty() {
@@ -4375,9 +4410,10 @@ impl RssDb {
                  anchor_json = ?4,
                  position_order = ?5,
                  source_url = ?6,
-                 range_updated_at = MAX(COALESCE(range_updated_at, 0) + 1, ?7)
+                 range_updated_at = MAX(COALESCE(range_updated_at, 0) + 1, ?7),
+                 quote_zh_updated_at = CASE WHEN ?8 THEN MAX(COALESCE(quote_zh_updated_at, 0) + 1, ?7) ELSE COALESCE(quote_zh_updated_at, 0) END
              WHERE id = ?1 AND deleted_at IS NULL",
-            params![id, clean_orig, next_zh, next_anchor, next_pos, next_url, now],
+            params![id, clean_orig, next_zh, next_anchor, next_pos, next_url, now, zh_changed],
         )?;
         anyhow::ensure!(updated > 0, "未找到划线: {id}");
         self.get_highlight(id)?
@@ -5112,6 +5148,51 @@ impl RssDb {
         Ok(changed)
     }
 
+    pub fn delete_read_state_raw(&self, article_id: &str) -> Result<usize> {
+        let n = self
+            .conn
+            .execute("DELETE FROM read_state WHERE article_id = ?1", params![article_id])?;
+        Ok(n)
+    }
+
+    pub fn list_recent_article_progress(
+        &self,
+        min_ts: i64,
+        limit: usize,
+    ) -> Result<Vec<(String, f64, i64)>> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT item_id, progress, visited_at FROM visit_history
+             WHERE kind = 'article' AND progress > 0.0 AND visited_at >= ?1
+             ORDER BY visited_at DESC
+             LIMIT ?2",
+        ) else {
+            return Ok(Vec::new());
+        };
+        let rows = stmt.query_map(params![min_ts, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_article_progress_raw(
+        &self,
+        article_id: &str,
+        progress: f64,
+        visited_at: i64,
+    ) -> Result<usize> {
+        let p = progress.clamp(0.0, 1.0);
+        let n = self
+            .conn
+            .execute(
+                "UPDATE visit_history
+                 SET progress = ?2, visited_at = MAX(visited_at, ?3)
+                 WHERE kind = 'article' AND item_id = ?1",
+                params![article_id, p, visited_at],
+            )
+            .unwrap_or(0);
+        Ok(n)
+    }
+
     pub fn list_all_bookmarks_raw(&self) -> Result<Vec<(String, i64, Option<String>)>> {
         let mut stmt = self
             .conn
@@ -5749,6 +5830,8 @@ fn fts5_trigram_search_readonly_pool_and_batch_highlights() -> Result<()> {
         external_id: String::new(),
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     })?;
     db.insert_highlight(&HighlightItem {
         id: "hl-book".into(),
@@ -5770,6 +5853,8 @@ fn fts5_trigram_search_readonly_pool_and_batch_highlights() -> Result<()> {
         external_id: String::new(),
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     })?;
 
     let ro = RssDb::open_readonly(&path)?;
@@ -5902,6 +5987,8 @@ fn two_char_cjk_ascii_and_mixed_queries_recall_body_and_use_fts_narrowing() -> R
         external_id: String::new(),
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     })?;
 
     // 1. 2-char CJK body-only recall ("路亚" is ONLY in content_html, not title/summary)
@@ -6622,6 +6709,8 @@ fn update_highlight_color_normalizes_preserves_note_and_rejects_missing_id() -> 
         external_id: String::new(),
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     };
     db.insert_highlight(&hl)?;
 

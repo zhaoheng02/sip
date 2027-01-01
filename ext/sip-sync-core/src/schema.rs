@@ -181,6 +181,12 @@ pub struct BookNotesDomain {
     pub chats: BTreeMap<String, SyncedBookChat>,
     #[serde(default)]
     pub draft_text: Lww<String>,
+    /// Per-book glossary terms (`term -> definition`) merged independently via LWW.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub glossary: BTreeMap<String, Lww<String>>,
+    /// Dedicated write-time HLC for PDF ink/textbox markup (never borrows `last_read_at`).
+    #[serde(default)]
+    pub pdf_markup_hlc: Hlc,
     /// Opaque per-book PDF annotation payload (normalized coords / ink JSON) keyed by page or id.
     #[serde(default)]
     pub pdf_annotations: BTreeMap<String, Lww<Value>>,
@@ -257,6 +263,24 @@ pub struct SubscriptionsDomain {
     /// Bucket key -> ordered list of source ids (LWW per bucket).
     #[serde(default)]
     pub subscription_order: BTreeMap<String, Lww<Vec<String>>>,
+    /// Custom OPDS book catalog sources keyed by canonical URL.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub opds_sources: BTreeMap<String, SyncedOpdsSource>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedOpdsSource {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub updated_hlc: Hlc,
+    #[serde(default)]
+    pub deleted_hlc: Hlc,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -416,6 +440,12 @@ pub struct SyncedEpisodeState {
     #[serde(default)]
     pub completed: bool,
     #[serde(default)]
+    pub is_saved: bool,
+    #[serde(default)]
+    pub saved_hlc: Hlc,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub audio_pins: BTreeMap<u32, Lww<bool>>,
+    #[serde(default)]
     pub updated_hlc: Hlc,
 }
 
@@ -443,6 +473,8 @@ pub struct SyncedHighlight {
     /// Article canonical URL/id, book SHA-256, or episode key.
     #[serde(default)]
     pub target_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_url: String,
     #[serde(default)]
     pub source_title: String,
     #[serde(default)]
@@ -451,6 +483,8 @@ pub struct SyncedHighlight {
     pub quote_orig: String,
     #[serde(default)]
     pub quote_zh: String,
+    #[serde(default)]
+    pub quote_zh_hlc: Hlc,
     #[serde(default)]
     pub note: String,
     #[serde(default)]
@@ -502,6 +536,33 @@ pub struct VocabDomain {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CanonicalFsrsCard {
+    #[serde(default)]
+    pub due: i64,
+    #[serde(default)]
+    pub stability: f64,
+    #[serde(default)]
+    pub difficulty: f64,
+    #[serde(default)]
+    pub elapsed_days: i64,
+    #[serde(default)]
+    pub scheduled_days: i64,
+    #[serde(default)]
+    pub learning_steps: u32,
+    #[serde(default)]
+    pub reps: i64,
+    #[serde(default)]
+    pub lapses: i64,
+    #[serde(default)]
+    pub state: u8,
+    #[serde(default)]
+    pub last_review: i64,
+    #[serde(default)]
+    pub added: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncedVocabWord {
     #[serde(default)]
     pub word: String,
@@ -517,6 +578,8 @@ pub struct SyncedVocabWord {
     pub reps: i64,
     #[serde(default)]
     pub last_review_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fsrs: Option<CanonicalFsrsCard>,
     #[serde(default)]
     pub fsrs_json: Value,
     #[serde(default)]
@@ -705,6 +768,10 @@ pub struct ClipBlob {
     pub markdown: String,
     #[serde(default)]
     pub html: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub translation_md: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
     #[serde(default)]
     pub cover_url: String,
     #[serde(default)]
@@ -760,6 +827,9 @@ pub struct SettingsDomain {
     /// Never includes sync credentials, cookies, or OAuth sessions.
     #[serde(default)]
     pub api_keys: BTreeMap<String, Lww<String>>,
+    /// Unified quick prompts (`subcast` + `book_kv`) keyed by prompt id, with optional `scope`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub quick_prompts: BTreeMap<String, Lww<Value>>,
 }
 
 // ── 10. Encrypted API Key Bundle ─────────────────────────────────────────────
@@ -880,6 +950,15 @@ pub struct SyncedFeedItem {
     #[serde(default)]
     pub published_at: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ep_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub podcast_guid: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub video_id: String,
+    /// "feed" | "bookmark" | "clip" | "x_bookmark" | "single_media" | "highlight_parent"
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_html: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rewrite_md: String,
@@ -898,6 +977,135 @@ pub struct SyncedFeedItem {
     pub media_blobs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_json: Option<Value>,
+    #[serde(default)]
+    pub updated_hlc: Hlc,
+}
+
+// ── 12. Pinned User Items (Zero-Eviction Referential Integrity) ──────────────
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedItemsDomain {
+    #[serde(default = "default_protocol_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub updated_hlc: Hlc,
+    /// Keyed by canonical entity key (`ep_key`, `canonical_article_key`, or `x:<id>`).
+    #[serde(default)]
+    pub items: BTreeMap<String, SyncedPinnedItem>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedPinnedItem {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub item: SyncedFeedItem,
+    #[serde(default)]
+    pub pinned_hlc: Hlc,
+    #[serde(default)]
+    pub deleted_hlc: Hlc,
+}
+
+// ── 13. Episode AI Artifacts (Podcasts & Videos) ─────────────────────────────
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeArtifactsDomain {
+    #[serde(default = "default_protocol_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub updated_hlc: Hlc,
+    /// Keyed by canonical `ep_key`.
+    #[serde(default)]
+    pub entries: BTreeMap<String, SyncedEpisodeArtifactRef>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedEpisodeArtifactRef {
+    #[serde(default)]
+    pub ep_key: String,
+    #[serde(default)]
+    pub blob_path: String,
+    #[serde(default)]
+    pub blob_hash: String,
+    #[serde(default)]
+    pub updated_hlc: Hlc,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeArtifactBlob {
+    #[serde(default = "default_protocol_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub ep_key: String,
+    #[serde(default)]
+    pub summary: Lww<String>,
+    #[serde(default)]
+    pub deep_read: Lww<String>,
+    #[serde(default)]
+    pub chapters: Lww<Value>,
+    #[serde(default)]
+    pub notes_zh: Lww<String>,
+    #[serde(default)]
+    pub chats: BTreeMap<String, SyncedBookChat>,
+    #[serde(default)]
+    pub updated_hlc: Hlc,
+}
+
+// ── 14. Article Artifacts (Translations, Notes, Labels, Chats) ───────────────
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleArtifactsDomain {
+    #[serde(default = "default_protocol_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub updated_hlc: Hlc,
+    /// Keyed by canonical article key.
+    #[serde(default)]
+    pub entries: BTreeMap<String, SyncedArticleArtifactRef>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedArticleArtifactRef {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub blob_path: String,
+    #[serde(default)]
+    pub blob_hash: String,
+    #[serde(default)]
+    pub updated_hlc: Hlc,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleArtifactBlob {
+    #[serde(default = "default_protocol_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub translation_md: Lww<String>,
+    #[serde(default)]
+    pub bilingual_blocks: Lww<Value>,
+    #[serde(default)]
+    pub doc_note: Lww<String>,
+    #[serde(default)]
+    pub labels: Lww<Vec<String>>,
+    #[serde(default)]
+    pub triage_status: Lww<String>,
+    #[serde(default)]
+    pub chats: BTreeMap<String, SyncedBookChat>,
     #[serde(default)]
     pub updated_hlc: Hlc,
 }

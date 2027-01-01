@@ -453,14 +453,14 @@ pub fn run_catalog_action(
     Ok(res)
 }
 
-pub async fn run_catalog_import(
+async fn fetch_catalog_download_bytes(
     state: &SipState,
     plugin_id: &str,
     item_id: &str,
     file_name: &str,
     format: Option<&str>,
     variant_id: Option<&str>,
-) -> Result<Value> {
+) -> Result<(Vec<u8>, String)> {
     let rec = resolve_enabled_record(state, plugin_id)?;
     let resolved = run_plugin_action(
         state,
@@ -501,17 +501,6 @@ pub async fn run_catalog_import(
         .and_then(Value::as_str)
         .unwrap_or(file_name)
         .replace(['/', '\\', '\0'], "_");
-    let job_dir = state
-        .data_dir
-        .join("plugin-downloads")
-        .join(format!("cat-{}", chrono::Utc::now().timestamp_millis()));
-    std::fs::create_dir_all(&job_dir)?;
-    let dest = job_dir.join(if safe_name.trim().is_empty() {
-        "book.epub"
-    } else {
-        safe_name.trim()
-    });
-
     let client = Client::builder().timeout(Duration::from_secs(90)).build()?;
     let resp = client.get(parsed_url).headers(headers).send().await?;
     ensure!(
@@ -524,6 +513,72 @@ pub async fn run_catalog_import(
         bytes.len() <= 200 * 1024 * 1024,
         "下载文件超过 200 MB 上限"
     );
+    Ok((bytes.to_vec(), safe_name))
+}
+
+pub async fn run_catalog_download(
+    state: &SipState,
+    plugin_id: &str,
+    item_id: &str,
+    file_name: &str,
+    format: Option<&str>,
+    variant_id: Option<&str>,
+    target_path: Option<&str>,
+) -> Result<Value> {
+    let (bytes, safe_name) =
+        fetch_catalog_download_bytes(state, plugin_id, item_id, file_name, format, variant_id)
+            .await?;
+    let ext = Path::new(&safe_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            format
+                .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "pdf".to_string());
+    let dest = if let Some(raw_target) = target_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let target = crate::desktop_files::local_path(raw_target)?;
+        crate::desktop_files::save_bytes_to_path(&bytes, &target, &ext)?
+    } else {
+        let downloads = crate::desktop_files::export_folder("", "")?;
+        let raw_stem = Path::new(&safe_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(file_name);
+        let stem = crate::desktop_files::safe_stem(raw_stem, "Sip-Paper", 80);
+        crate::desktop_files::save_named(bytes.as_slice(), &downloads, &stem, &ext)?
+    };
+    Ok(json!({
+        "ok": true,
+        "path": dest.to_string_lossy(),
+        "bytes": bytes.len(),
+    }))
+}
+
+pub async fn run_catalog_import(
+    state: &SipState,
+    plugin_id: &str,
+    item_id: &str,
+    file_name: &str,
+    format: Option<&str>,
+    variant_id: Option<&str>,
+) -> Result<Value> {
+    let (bytes, safe_name) =
+        fetch_catalog_download_bytes(state, plugin_id, item_id, file_name, format, variant_id)
+            .await?;
+    let job_dir = state
+        .data_dir
+        .join("plugin-downloads")
+        .join(format!("cat-{}", chrono::Utc::now().timestamp_millis()));
+    std::fs::create_dir_all(&job_dir)?;
+    let dest = job_dir.join(if safe_name.trim().is_empty() {
+        "book.epub"
+    } else {
+        safe_name.trim()
+    });
     std::fs::write(&dest, &bytes)?;
 
     let imported = import_book_from_path(state, &dest.to_string_lossy(), false);
@@ -791,6 +846,8 @@ pub(super) fn build_inbound_highlight(
         external_id,
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     })
 }
 

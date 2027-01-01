@@ -337,12 +337,12 @@ dependencies = [
 [[package]]
 name = "chibi-core"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=114bf3142e45d5c21ad97385ec8c7d8a7a0c151d#114bf3142e45d5c21ad97385ec8c7d8a7a0c151d"
+source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=f0da3a1bb62d09ccec84401378bc63c64692b373#f0da3a1bb62d09ccec84401378bc63c64692b373"
 
 [[package]]
 name = "chibi-tts"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=114bf3142e45d5c21ad97385ec8c7d8a7a0c151d#114bf3142e45d5c21ad97385ec8c7d8a7a0c151d"
+source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=f0da3a1bb62d09ccec84401378bc63c64692b373#f0da3a1bb62d09ccec84401378bc63c64692b373"
 dependencies = [
  "chibi-core",
  "wasm-bindgen",
@@ -665,6 +665,17 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "en_frontend"
+version = "0.1.0"
+source = "git+https://github.com/kevinzhow/mili-tts.git?rev=72c36fb7873e4e01b6928cb77bc3e277a4cde4f3#72c36fb7873e4e01b6928cb77bc3e277a4cde4f3"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "encoding_rs"
@@ -2621,6 +2632,7 @@ dependencies = [
  "cosmic-text",
  "cpal",
  "dirs",
+ "en_frontend",
  "flate2",
  "futures-util",
  "hex",
@@ -4200,7 +4212,7 @@ dependencies = [
 [[package]]
 name = "zh_frontend"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/mili-tts.git?rev=a99a6c7405bf063d47b5ae8d4765e6f239dc392d#a99a6c7405bf063d47b5ae8d4765e6f239dc392d"
+source = "git+https://github.com/kevinzhow/mili-tts.git?rev=72c36fb7873e4e01b6928cb77bc3e277a4cde4f3#72c36fb7873e4e01b6928cb77bc3e277a4cde4f3"
 dependencies = [
  "chibi-core",
  "jieba-rs",

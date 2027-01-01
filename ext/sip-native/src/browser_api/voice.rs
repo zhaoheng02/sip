@@ -1,5 +1,5 @@
 //! [INPUT]: 已授权的插件传入媒体链接、单声道采样或短句。
-//! [OUTPUT]: 把可用的 NeuTTS 列在首位。首推 NeuTTS。配对扩展共用固定下载源和安装进度。 返回本机模型、任务回执、时间轴或 WAV。听写不入库。
+//! [OUTPUT]: 只向扩展展示它认识的模型。把可用的 NeuTTS 列在首位。首推 NeuTTS。配对扩展共用固定下载源和安装进度。 返回本机模型、任务回执、时间轴或 WAV。听写不入库。
 //! [POS]: 网页转写复用媒体任务。短录音与朗读直连本机引擎。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 use super::{Reply, SipState, StatusCode, json_reply};
@@ -45,10 +45,12 @@ fn catalog(state: &SipState) -> Value {
         })
         .collect();
     let mut tts = local_tts::status(data);
+    // Older extensions render unknown model IDs as Kokoro.
+    tts.models.retain(|m| m.id != "pokka-full");
     if subcast_core::neutts::supported() {
         tts.supported = true;
         tts.models.insert(0, local_tts::ModelState {
-            id: "neutts".into(), installed: subcast_core::neutts::available(data), bytes: subcast_core::neutts::BYTES,
+            id: "neutts".into(), installed: subcast_core::neutts::available(data), bundled: false, bytes: subcast_core::neutts::BYTES,
         });
     }
     let mut downloads: Vec<_> = state
@@ -73,7 +75,7 @@ fn catalog(state: &SipState) -> Value {
 fn install(state: &Arc<SipState>, id: &str) -> Result<Value> {
     let _guard = DOWNLOAD.lock();
     if id == "neutts" {
-        subcast_core::neutts_download::start(&state.subcast.data)?;
+        media::start_neutts_download(state)?;
         return Ok(json!({"ok":true}));
     }
     let tts = local_tts::supported_model(id);

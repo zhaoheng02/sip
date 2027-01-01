@@ -32,7 +32,7 @@ Copyright © 2026 向阳乔木。Sip 自有代码按 [AGPL-3.0-only](LICENSE) �
 
 ## MiliTTS
 
-本机离线中文朗读引擎 MiliTTS（`zh_frontend` 及按需下载的 `mili-yomi-zh`、`mili-tts-zh` 权重）来自 [kevinzhow/mili-tts](https://github.com/kevinzhow/mili-tts)，推理核心 `chibi-core` / `chibi-tts` 来自 [chibi_tts_flutter](https://github.com/kevinzhow/chibi_tts_flutter)（基于 [chibi-runtime](https://github.com/simulacra-inc/chibi-runtime)），均采用 Apache License 2.0 许可。
+本机离线中英双语朗读引擎 MiliTTS v0.3.1（`zh_frontend`、`en_frontend` 及随应用内置的 `mili-yomi-zh` `Q8_0`、`mili-tts-zh-en` 冻结主干与三音色 `.film.gguf` 适配器）来自 [kevinzhow/mili-tts](https://github.com/kevinzhow/mili-tts)，推理核心 `chibi-core` / `chibi-tts` 来自 [chibi_tts_flutter](https://github.com/kevinzhow/chibi_tts_flutter)（基于 [chibi-runtime](https://github.com/simulacra-inc/chibi-runtime)），均采用 Apache License 2.0 许可。
 
 ## NeuTTS Mini 1
 

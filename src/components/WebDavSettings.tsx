@@ -174,9 +174,67 @@ function presetLabel(id: string): string {
 
 function shortenPath(p: string): string {
   return p
-    .replace(/^\/Users\/[^/]+\/Library\/Mobile Documents\/iCloud~ai~qiaomu~sip\/Documents\/?/, "iCloud 云盘 / Sip")
-    .replace(/^\/Users\/[^/]+\/Library\/Mobile Documents\/com~apple~CloudDocs/, "iCloud 云盘")
+    .replace(
+      /^(?:\/Users\/[^/]+|~)\/Library\/Mobile Documents\/iCloud~ai~qiaomu~sip\/Documents\/?$/,
+      "iCloud · Sip（专属容器）"
+    )
+    .replace(
+      /^(?:\/Users\/[^/]+|~)\/Library\/Mobile Documents\/iCloud~ai~qiaomu~sip\/Documents\//,
+      "iCloud · Sip（专属容器） / "
+    )
+    .replace(
+      /^(?:\/Users\/[^/]+|~)\/Library\/Mobile Documents\/com~apple~CloudDocs\/SipBooks\/?$/,
+      "iCloud 云盘 / SipBooks"
+    )
+    .replace(
+      /^(?:\/Users\/[^/]+|~)\/Library\/Mobile Documents\/com~apple~CloudDocs\/Sip\/?$/,
+      "iCloud 云盘 / Sip"
+    )
+    .replace(
+      /^(?:\/Users\/[^/]+|~)\/Library\/Mobile Documents\/com~apple~CloudDocs\/细品\/?$/,
+      "iCloud 云盘 / 细品"
+    )
+    .replace(
+      /^(?:\/Users\/[^/]+|~)\/Library\/Mobile Documents\/com~apple~CloudDocs/,
+      "iCloud 云盘"
+    )
     .replace(/^\/Users\/[^/]+/, "~");
+}
+
+type DiscoveredWebDavRoom = {
+  name: string;
+  marked: boolean;
+  hasSync?: boolean;
+  bookCount?: number;
+};
+
+function detectedFolderRank(f: DetectedCloudFolder): [number, number, number, number] {
+  const ext = f as DetectedCloudFolder & { hasSyncData?: boolean; deviceCount?: number };
+  const hasSync = ext.hasSyncData ? 1 : 0;
+  const devices = ext.deviceCount ?? 0;
+  const books = f.bookCount ?? 0;
+  const populated = hasSync > 0 || devices > 0 || books > 0 ? 1 : 0;
+  const isContainer = f.id === "icloud_container" ? 1 : 0;
+  return [populated, isContainer, devices, books];
+}
+
+function pickBestDetectedFolder(folders: DetectedCloudFolder[]): DetectedCloudFolder | null {
+  if (folders.length === 0) return null;
+  let best = folders[0];
+  let bestRank = detectedFolderRank(best);
+  for (let i = 1; i < folders.length; i += 1) {
+    const cand = folders[i];
+    const rank = detectedFolderRank(cand);
+    for (let k = 0; k < rank.length; k += 1) {
+      if (rank[k] > bestRank[k]) {
+        best = cand;
+        bestRank = rank;
+        break;
+      }
+      if (rank[k] < bestRank[k]) break;
+    }
+  }
+  return best;
 }
 
 function formatSyncTime(ts: number): string {
@@ -261,7 +319,7 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
   const url = signal(NUTSTORE_DAV_URL);
   const showNutstoreUrl = signal(false);
   const remoteDir = signal("/Sip");
-  const rooms = signal<{ name: string; marked: boolean }[] | null>(null);
+  const rooms = signal<DiscoveredWebDavRoom[] | null>(null);
   const username = signal("");
   const password = signal("");
   const enabled = signal(true);
@@ -297,8 +355,9 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
       localFolder.set(st.config.localFolder);
       localFolderLabel.set(st.config.localFolderLabel || "云盘文件夹");
     } else if (detected.length > 0) {
-      localFolder.set(detected[0].path);
-      localFolderLabel.set(detected[0].label);
+      const best = pickBestDetectedFolder(detected)!;
+      localFolder.set(best.path);
+      localFolderLabel.set(best.label);
     } else {
       localFolder.set("");
       localFolderLabel.set("");
@@ -496,7 +555,7 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
           password: password() || undefined,
         };
         const found = await sipApi.discoverWebDav(draft);
-        const candidates = found.rooms ?? [];
+        const candidates = (found.rooms ?? []) as DiscoveredWebDavRoom[];
         if (candidates.length === 0) {
           remoteDir.set("/Sip");
           await saveAndSyncTarget("/Sip");
@@ -507,6 +566,23 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
           remoteDir.set(target);
           await saveAndSyncTarget(target);
           return;
+        }
+        const hasRichMeta = candidates.some(
+          (r) => typeof r.bookCount === "number" || typeof r.hasSync === "boolean"
+        );
+        if (hasRichMeta) {
+          const populated = candidates.filter(
+            (r) =>
+              r.hasSync === true ||
+              (r.bookCount ?? 0) > 0 ||
+              (r.hasSync === undefined && r.marked)
+          );
+          if (populated.length === 1) {
+            const target = `/${populated[0].name}`;
+            remoteDir.set(target);
+            await saveAndSyncTarget(target);
+            return;
+          }
         }
         rooms.set(candidates);
         dialogFeedback.set(null);
@@ -655,7 +731,9 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
     const st = webDavStatus();
     if (!st) return "";
     if (st.config.mode === "folder") {
-      return st.config.localFolderLabel || shortenPath(st.config.localFolder);
+      return st.config.localFolder
+        ? shortenPath(st.config.localFolder)
+        : st.config.localFolderLabel || "云盘文件夹";
     }
     return `${presetLabel(st.config.preset)} · ${st.config.remoteDir || "/Sip"}`;
   };
@@ -1248,7 +1326,13 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
                           </Text>
                         </View>
                         <Text class="text-[11.5px] text-muted-foreground">
-                          {room().marked ? "已有 Sip 资料" : "空目录"}
+                          {room().hasSync || room().marked
+                            ? (room().bookCount ?? 0) > 0
+                              ? `已有 Sip 资料 · ${room().bookCount} 本书`
+                              : "已有 Sip 资料"
+                            : (room().bookCount ?? 0) > 0
+                              ? `发现 ${room().bookCount} 本书`
+                              : "空目录"}
                         </Text>
                       </View>
                     )}

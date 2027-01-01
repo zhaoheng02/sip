@@ -129,7 +129,7 @@ fn diagnose_windows_replace_in(raw_root: &Path, data_dirs: &[&Path]) -> std::res
             continue;
         }
         let known = if kind.is_dir() {
-            matches!(lower.as_str(), "nsh" | "neutts")
+            matches!(lower.as_str(), "nsh" | "neutts" | "mili-tts")
         } else {
             matches!(
                 lower.as_str(),
@@ -206,6 +206,7 @@ mod tests {
         let app = temp.path().join("Sip 测试");
         std::fs::create_dir_all(app.join("nsh/assets"))?;
         std::fs::create_dir_all(app.join("NeuTTS"))?;
+        std::fs::create_dir_all(app.join("mili-tts"))?;
         for file in [
             "Sip.exe",
             "nsh/assets/nsh-updater.json",

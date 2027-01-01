@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on expect, test from "nsh/test", TextView from "nsh/base", sipApi from ../src/api/client, appStore, bookStore, and applyHighlightsToDocument
- * [OUTPUT]: 验证视频预取迟到按原篇回填并保留原封面。搜索保留当前文章，筛选内标已读不越界。验证预取不写已读，键盘到边界不重开原文。verifies Batch 1-3 core reliability guarantees: book exit progress flush serialization, universal channel/lifecycle reading heartbeats without background inflation, non-blocking singleflight fulltext enrichment, stream pagination beyond 120/200 items + zero-bootstrap feed refresh, and pure sub-10ms highlight AST injection
+ * [OUTPUT]: 验证上方已读失败不改状态，成功不越过筛选和当前行。验证视频预取迟到按原篇回填并保留原封面。搜索保留当前文章，筛选内标已读不越界。验证预取不写已读，键盘到边界不重开原文。verifies Batch 1-3 core reliability guarantees: book exit progress flush serialization, universal channel/lifecycle reading heartbeats without background inflation, non-blocking singleflight fulltext enrichment, stream pagination beyond 120/200 items + zero-bootstrap feed refresh, and pure sub-10ms highlight AST injection
  * [POS]: Automated regression guard preventing silent data loss, stale progress overwrites, synchronous click stalls, and deep-archive truncation
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -19,6 +19,7 @@ import {
   loadCurrentStream,
   loadOlderArticles,
   localAgents,
+  markArticlesReadById,
   markCurrentAllRead,
   listedUnreadIds,
   moreArticles,
@@ -33,7 +34,9 @@ import {
   socialPlatformFilter,
   toggleArticleRead,
   unifiedSettings,
+  visibleArticles,
 } from "../src/store/appStore";
+import { unreadIdsAbove } from "../src/utils/articleReadRange";
 import {
   books,
   reloadBooks,
@@ -583,12 +586,23 @@ test("终审打磨：阅读/切未读实时同步个人源与动态源侧栏未�
     await toggleArticleRead(activeArticle()!);
     expect(personalFeeds().find((f) => f.id === "feed-x")?.unreadCount).toBe(4);
 
+    // 仅处理当前筛选中位于第二条之前的动态，写入失败时保留未读状态。
+    articles.set(posts);
+    const above = unreadIdsAbove(visibleArticles(), "soc-x-2");
+    expect(above).toEqual(["soc-x-1"]);
+    sipApi.batchMarkArticlesRead = async () => { throw new Error("offline"); };
+    await markArticlesReadById(above);
+    expect(listedUnreadIds()).toEqual(["soc-x-1", "soc-x-2"]);
+
     // 菜单数量和写入范围一致，未选平台无论已读还是未读均不变。
     let submitted: string[] = [];
     sipApi.batchMarkArticlesRead = async (ids) => {
       submitted = ids;
       return { count: ids.length, personalFeeds: personalFeeds() };
     };
+    await markArticlesReadById(["soc-x-1", "soc-x-1"]);
+    expect(submitted).toEqual(["soc-x-1"]);
+    expect(activeArticle()?.isRead).toBe(false);
     expect(listedUnreadIds()).toEqual(["soc-x-2"]);
     await markCurrentAllRead("listed");
     expect(submitted).toEqual(["soc-x-2"]);

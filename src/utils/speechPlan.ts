@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 未改写的显示文本和朗读引擎。
- * [OUTPUT]: 统一 Speech Compiler：严格 Unicode 白名单投影、可发声判定、脚本检测、引擎能力匹配、朗读文本与安全断点。
+ * [OUTPUT]: Pokka 两种规格共享语言支持。统一 Speech Compiler：严格 Unicode 白名单投影、可发声判定、脚本检测、引擎能力匹配、朗读文本与安全断点。
  * [POS]: Mac 与移动端共用。替换与清洗只作用于语音指令，不改书页显示与高亮坐标。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -96,14 +96,10 @@ export function engineSupportsScripts(engine: string, scripts: SpeechScripts, _s
   ) {
     return true
   }
-  if (engine === "pokka") {
+  if (engine === "pokka" || engine === "pokka-full") {
     return !(scripts.hangul || scripts.other)
   }
   if (scripts.kana || scripts.hangul || scripts.other) return false
-  if (engine === "mili") {
-    if (scripts.latin && !scripts.han) return false
-    return true
-  }
   return true
 }
 

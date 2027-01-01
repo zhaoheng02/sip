@@ -1,9 +1,11 @@
 /**
  * [INPUT]: revealFileLabel 按系统显示文件位置。depends on MenuItem from "nsh/desktop", ChannelSelection and RssArticle from "../types"
- * [OUTPUT]: exports shouldShowRecommendationMenu and buildArticleContextMenu (4-group best-practice article context menu with native SF Symbols, clean separators, origin-aware options, and bottom-isolated destructive delete)
+ * [OUTPUT]: 按菜单打开时的列表顺序与未读数提供上方已读操作。 exports shouldShowRecommendationMenu and buildArticleContextMenu (4-group best-practice article context menu with native SF Symbols, clean separators, origin-aware options, and bottom-isolated destructive delete)
  * [POS]: Single source of truth for article right-click context menus across StreamList and SocialStreamView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { unreadIdsAbove } from "./articleReadRange";
+import { t } from "./i18n";
 import { revealFileLabel } from "./desktopFiles";
 import type { MenuItem } from "nsh/desktop";
 import type { ChannelSelection, RssArticle } from "../types";
@@ -12,6 +14,8 @@ export interface BuildArticleContextMenuOptions {
   activeChannelMode: ChannelSelection["mode"];
   isMac: boolean;
   canRetranslateTitle: boolean;
+  listedArticles: readonly RssArticle[];
+  onMarkAboveRead: (ids: string[]) => void;
   onToggleRead: () => void;
   onToggleBookmark: () => void;
   onOpenExternal: () => void;
@@ -60,6 +64,14 @@ export function buildArticleContextMenu(
       onSelect: opts.onToggleRead,
     },
   ];
+  const ids = unreadIdsAbove(opts.listedArticles, art.id);
+  if (ids.length) {
+    readingGroup.push({
+      label: t("stream.markAboveRead", { n: ids.length }),
+      symbol: "arrow.up.circle",
+      onSelect: () => opts.onMarkAboveRead(ids),
+    });
+  }
   if (!isXBookmark) {
     readingGroup.push({
       label: art.isBookmarked ? "取消收藏" : "收藏",

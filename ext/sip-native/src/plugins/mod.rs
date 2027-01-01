@@ -25,8 +25,8 @@ pub use comic::{
 pub use exec::{
     build_agent_prompt, dispatch_plugin_hooks_async, install_local_plugin_dir, is_plugin_feed_url,
     list_plugin_run_logs, plugin_feed_id, refresh_plugin_feed, run_assistant_call_tool,
-    run_assistant_list_tools, run_catalog_action, run_catalog_detail, run_catalog_import,
-    run_catalog_list, run_catalog_search,
+    run_assistant_list_tools, run_catalog_action, run_catalog_detail, run_catalog_download,
+    run_catalog_import, run_catalog_list, run_catalog_search,
     run_dynamic_setting_options, run_export, run_feed_fetch, run_hook_event, run_hook_transform,
     run_inbound_import, run_lookup_term, run_plugin_action, run_plugin_action_with_limits,
     run_sync, run_translate_batch, test_plugin_connection,

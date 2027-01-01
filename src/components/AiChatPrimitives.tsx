@@ -250,20 +250,90 @@ export function buildDiagramPromptFromAnswer(answer: string, title?: string): st
 }
 
 const CONTEXT_REF_RE =
-  /(?:这篇|本文|文章|当前内容|这期|节目|播客|视频|这一章|本章|本书|这段|上述|上面|核心内容|核心逻辑|核心观点|要点|总结|框架|思维导图|信息图|图解|this article|this chapter|this episode|this book|the text)/i;
+  /(?:这篇|本文|文章|当前内容|这期|节目|播客|视频|这一章|本章|本书|本页|当前页|论文|这段|上述|上面|上文|前面|刚才|刚刚|上一?[条段轮]|以上|前文|这个|这些|你(?:的回答|说的)|解释|讲解|说明|阐述|演示|梳理|对比|原理|机制|区别|概念|核心内容|核心逻辑|核心观点|要点|总结|框架|思维导图|信息图|图解|示意图|知识卡|this article|this chapter|this episode|this book|this paper|the text|explain|illustrate|visualize|infographic|diagram)/i;
+
+const EXPLICIT_SOURCE_REF_RE =
+  /(?:这篇|本文|文章|原文|这期|节目|播客|视频|这一章|本章|本书|本页|当前页|论文|this article|this chapter|this episode|this book|this paper|the text)/i;
+
+const BARE_CONTEXT_IMAGE_RE =
+  /^(?:请|麻烦)?(?:帮我|给我|直接|再)?(?:做|制作|生成|画|绘制|配|用|改|转|整理|输出|弄|来|变)(?:成|为|一下)?(?:一?[张幅个份])?(?:图解|图片|图像|信息图|示意图|图|插图|配图|海报|插画|知识卡片?)(?:来)?(?:展示|呈现|说明|表达|概括|总结|表示|显示|解释|讲解|阐述|演示|梳理|拆解|看看|看下|展示出来|展示一下|展示下)?(?:一下|下)?(?:吧|呢|啊)?[。！!~]*$/;
+
+const ERROR_TURN_PREFIX_RE = /^(?:生图失败|视频生成失败|AI 伴读失败|AI 问答失败)[：:]/;
+
+export interface ImagePromptContext {
+  title?: string;
+  body?: string;
+  kindLabel?: string;
+  conversationTurns?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
+  attachedQuote?: string | null;
+}
+
+function cleanConversationText(raw: string): string {
+  return raw
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")
+    .replace(/^`{3}sip-[^\n]*\n[\s\S]*?(?:^`{3}\s*$|(?![\s\S]))/gm, "")
+    .replace(/^\s*\[SIP_(?:TOOL|PREDICTION|MEMORY)\].*$/gm, "")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function clipHeadAndTail(text: string, limit: number): string {
+  const chars = Array.from(text.trim());
+  if (chars.length <= limit) return chars.join("");
+  const tailLen = Math.floor(limit / 3);
+  const headLen = Math.max(1, limit - tailLen - 3);
+  return `${chars.slice(0, headLen).join("")} … ${chars.slice(-tailLen).join("")}`;
+}
+
+function extractLatestAssistantExchange(
+  turns?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>
+): { question: string; answer: string } | null {
+  if (!turns?.length) return null;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const cur = turns[i];
+    if (!cur || cur.role !== "assistant") continue;
+    const cleaned = cleanConversationText(cur.content || "");
+    if (cleaned.length < 15 || ERROR_TURN_PREFIX_RE.test(cleaned)) continue;
+    const prev = i > 0 ? turns[i - 1] : undefined;
+    const question =
+      prev && prev.role === "user"
+        ? clipHeadAndTail(cleanConversationText(prev.content || ""), 220)
+        : "";
+    return { question, answer: cleaned };
+  }
+  return null;
+}
 
 /**
- * Enrich an image generation prompt with the active article / media / book title & excerpt
- * whenever the user references the current reading context, so image engines (especially Codex CLI)
- * immediately generate an image instead of asking the user to paste the article text.
+ * Enrich an image generation prompt with the active conversation reply, attached quote,
+ * or article / media / book title & excerpt whenever the user requests a contextual visual
+ * (e.g. "生成一张图片解释", "画一张图", "把这篇文章画成信息图"), so image engines stay grounded
+ * instead of hallucinating an unrelated illustration.
  */
 export function enrichImagePromptWithContext(
   prompt: string,
-  context?: { title?: string; body?: string; kindLabel?: string }
+  context?: ImagePromptContext
 ): string {
   const raw = prompt.trim();
   if (!raw || !context) return raw;
-  if (!CONTEXT_REF_RE.test(raw)) return raw;
+  const normalized = raw
+    .replace(/视觉风格：[\s\S]*$/, "")
+    .trim()
+    .replace(/[圖畫張個這剛轉為裡說幫來顯總結繪]/g,
+      (ch) => "图画张个这刚转为里说帮来显总结绘"["圖畫張個這剛轉為裡說幫來顯總結繪".indexOf(ch)]!);
+  const compact = normalized
+    .replace(/\s+/g, "")
+    .replace(/(?:[，,])?(?:比例)?(?:1:1|16:9|9:16|3:4|4:3|横版|竖版|横屏|竖屏)$/, "");
+  const attachedQuote = cleanConversationText(context.attachedQuote ?? "");
+  const isBareContext =
+    BARE_CONTEXT_IMAGE_RE.test(compact) ||
+    /^(?:draw (?:a )?(?:picture|image)(?: to explain)?|make an? (?:image|infographic)|visuali[sz]e (?:it|this))[.!。！]*$/i.test(
+      normalized
+    );
+  const shouldEnrich = Boolean(attachedQuote) || CONTEXT_REF_RE.test(normalized) || isBareContext;
+  if (!shouldEnrich) return raw;
+
   const title = (context.title ?? "").trim().slice(0, 80);
   const plainBody = (context.body ?? "")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -273,14 +343,37 @@ export function enrichImagePromptWithContext(
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 1500);
-  if (!title && !plainBody) return raw;
+  const latestExchange = extractLatestAssistantExchange(context.conversationTurns);
+  const explicitSourceRef = EXPLICIT_SOURCE_REF_RE.test(normalized);
   const label = context.kindLabel || "当前阅读内容";
+
+  if (!attachedQuote && !latestExchange && !title && !plainBody) return raw;
+
   const parts = [
-    `请直接调用图片生成工具生成一张高清中文视觉图（不要反问用户索要材料，也不要只返回文字）。`,
+    `请严格围绕下方提供的上下文内容直接调用图片生成工具生成一张高清中文视觉图（不要反问用户索要材料，也不要偏离主题自由发挥无关画面）。`,
     `用户要求：${raw}`,
   ];
   if (title) parts.push(`${label}标题：《${title}》`);
-  if (plainBody) parts.push(`${label}核心正文摘录：${plainBody}`);
+
+  if (attachedQuote) {
+    parts.push(`用户选中的重点摘录：${clipHeadAndTail(attachedQuote, 1500)}`);
+  } else if (!explicitSourceRef && latestExchange) {
+    if (latestExchange.question) {
+      parts.push(`上一轮讨论问题：${latestExchange.question}`);
+    }
+    parts.push(
+      `上一条 AI 回答（请紧扣这段回答的核心观点与结论绘制，严禁跑题）：${clipHeadAndTail(latestExchange.answer, 1600)}`
+    );
+  } else if (plainBody) {
+    parts.push(`${label}核心正文摘录：${plainBody}`);
+  } else if (latestExchange) {
+    if (latestExchange.question) {
+      parts.push(`上一轮讨论问题：${latestExchange.question}`);
+    }
+    parts.push(
+      `上一条 AI 回答（请紧扣这段回答的核心观点与结论绘制，严禁跑题）：${clipHeadAndTail(latestExchange.answer, 1600)}`
+    );
+  }
   return parts.join("\n\n");
 }
 
@@ -1456,24 +1549,112 @@ export function AiContextUsageRing(props: {
   onClearChat?: () => void;
 }) {
   const anchor = popupAnchor();
-  const open = signal(false);
-  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  const hovered = signal(false);
+  const pinned = signal(false);
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  let closeTimer: ReturnType<typeof setTimeout> | null = null;
   let lastEscRing = escapeDismissTick();
+
+  const clearTimers = () => {
+    if (openTimer) {
+      clearTimeout(openTimer);
+      openTimer = null;
+    }
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  };
+
+  const closeAll = () => {
+    clearTimers();
+    pinned.set(false);
+    hovered.set(false);
+  };
+
+  const scheduleHoverClose = () => {
+    if (pinned()) return;
+    if (closeTimer) clearTimeout(closeTimer);
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
+      hovered.set(false);
+    }, 320);
+  };
 
   effect(() => {
     const t = escapeDismissTick();
     if (t !== lastEscRing) {
       lastEscRing = t;
-      open.set(false);
+      closeAll();
     }
   });
 
-  cleanup(() => {
-    if (hoverTimer) clearTimeout(hoverTimer);
-  });
+  cleanup(clearTimers);
 
   const ringColor = (level: ChatContextUsage["level"]) =>
     level === "high" ? "#DC2626" : level === "warm" ? "#D97706" : SIP_ACCENT.mark;
+
+  const renderUsageCard = (u: () => ChatContextUsage, pct: () => number) => (
+    <SipPopoverCard testID="ai-context-usage-popover" class="p-3 gap-2" style={{ width: 224 }}>
+      <View class="flex-row items-center justify-between gap-2">
+        <Text class="text-[11.5px] font-semibold text-foreground">
+          上下文估算
+        </Text>
+        <Text
+          class="text-[11px] font-medium"
+          style={{ color: ringColor(u().level), fontVariant: ["tabular-nums"] }}
+        >
+          {`${pct()}%`}
+        </Text>
+      </View>
+      <View class="rounded-full bg-muted overflow-hidden" style={{ height: 4 }}>
+        <View
+          class="rounded-full"
+          style={{
+            height: 4,
+            width: `${Math.max(4, Math.min(100, Math.round(u().ratio * 100)))}%`,
+            backgroundColor: ringColor(u().level),
+          }}
+        />
+      </View>
+      <View class="gap-1">
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[10.5px] text-muted-foreground">总计 / 上限</Text>
+          <Text class="text-[10.5px] font-mono text-foreground">
+            {`≈ ${formatCompactTokens(u().totalTokens)} / ${formatCompactTokens(u().limitTokens)}`}
+          </Text>
+        </View>
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[10.5px] text-muted-foreground">正文背景</Text>
+          <Text class="text-[10.5px] font-mono text-muted-foreground">
+            {formatCompactTokens(u().sourceTokens)}
+          </Text>
+        </View>
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[10.5px] text-muted-foreground">{`对话历史（${u().turnCount} 条）`}</Text>
+          <Text class="text-[10.5px] font-mono text-muted-foreground">
+            {formatCompactTokens(u().historyTokens)}
+          </Text>
+        </View>
+      </View>
+      <If when={u().ratio >= 0.75 && Boolean(props.onClearChat)}>
+        <View
+          role="button"
+          focusable={false}
+          onPress={() => {
+            closeAll();
+            props.onClearChat?.();
+          }}
+          style={{ cursor: "pointer" }}
+          class="mt-0.5 rounded-lg border border-border bg-secondary hover:bg-accent py-1.5 items-center active:opacity-75"
+        >
+          <Text class="text-[11px] font-medium text-foreground">
+            开启新对话
+          </Text>
+        </View>
+      </If>
+    </SipPopoverCard>
+  );
 
   return (
     <If when={props.usage?.() && ((props.usage?.()?.turnCount ?? 0) > 0 || (props.usage?.()?.ratio ?? 0) >= 0.15) ? props.usage?.() : null}>
@@ -1488,23 +1669,34 @@ export function AiContextUsageRing(props: {
               focusable={false}
               accessibilityLabel={`上下文占用约 ${pct()}%`}
               onMouseEnter={() => {
-                if (hoverTimer) clearTimeout(hoverTimer);
-                hoverTimer = setTimeout(() => {
-                  hoverTimer = null;
-                  open.set(true);
-                }, 150);
+                if (closeTimer) {
+                  clearTimeout(closeTimer);
+                  closeTimer = null;
+                }
+                if (!pinned() && !hovered() && !openTimer) {
+                  openTimer = setTimeout(() => {
+                    openTimer = null;
+                    hovered.set(true);
+                  }, 120);
+                }
               }}
               onMouseLeave={() => {
-                if (hoverTimer) {
-                  clearTimeout(hoverTimer);
-                  hoverTimer = null;
+                if (openTimer) {
+                  clearTimeout(openTimer);
+                  openTimer = null;
                 }
-                hoverTimer = setTimeout(() => {
-                  hoverTimer = null;
-                  open.set(false);
-                }, 120);
+                scheduleHoverClose();
               }}
-              onPress={() => open.update((v) => !v)}
+              onPress={() => {
+                clearTimers();
+                if (pinned()) {
+                  pinned.set(false);
+                  hovered.set(false);
+                } else {
+                  pinned.set(true);
+                  hovered.set(false);
+                }
+              }}
               style={{ cursor: "pointer" }}
               class="w-6 h-6 rounded-full items-center justify-center hover:bg-accent active:opacity-75"
             >
@@ -1528,68 +1720,34 @@ export function AiContextUsageRing(props: {
                 }}
               />
             </View>
-            <If when={open()}>
-              <Popup anchor={anchor} close={() => open.set(false)} above align="end">
-                <SipPopoverCard testID="ai-context-usage-popover" class="p-3 gap-2" style={{ width: 224 }}>
-                  <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-[11.5px] font-semibold text-foreground">
-                      上下文估算
-                    </Text>
-                    <Text
-                      class="text-[11px] font-medium"
-                      style={{ color: ringColor(u().level), fontVariant: ["tabular-nums"] }}
-                    >
-                      {`${pct()}%`}
-                    </Text>
-                  </View>
-                  <View class="rounded-full bg-muted overflow-hidden" style={{ height: 4 }}>
-                    <View
-                      class="rounded-full"
-                      style={{
-                        height: 4,
-                        width: `${Math.max(4, Math.min(100, Math.round(u().ratio * 100)))}%`,
-                        backgroundColor: ringColor(u().level),
-                      }}
-                    />
-                  </View>
-                  <View class="gap-1">
-                    <View class="flex-row items-center justify-between">
-                      <Text class="text-[10.5px] text-muted-foreground">总计 / 上限</Text>
-                      <Text class="text-[10.5px] font-mono text-foreground">
-                        {`≈ ${formatCompactTokens(u().totalTokens)} / ${formatCompactTokens(u().limitTokens)}`}
-                      </Text>
-                    </View>
-                    <View class="flex-row items-center justify-between">
-                      <Text class="text-[10.5px] text-muted-foreground">正文背景</Text>
-                      <Text class="text-[10.5px] font-mono text-muted-foreground">
-                        {formatCompactTokens(u().sourceTokens)}
-                      </Text>
-                    </View>
-                    <View class="flex-row items-center justify-between">
-                      <Text class="text-[10.5px] text-muted-foreground">{`对话历史（${u().turnCount} 条）`}</Text>
-                      <Text class="text-[10.5px] font-mono text-muted-foreground">
-                        {formatCompactTokens(u().historyTokens)}
-                      </Text>
-                    </View>
-                  </View>
-                  <If when={u().ratio >= 0.75 && Boolean(props.onClearChat)}>
-                    <View
-                      role="button"
-                      focusable={false}
-                      onPress={() => {
-                        open.set(false);
-                        props.onClearChat?.();
-                      }}
-                      style={{ cursor: "pointer" }}
-                      class="mt-0.5 rounded-lg border border-border bg-secondary hover:bg-accent py-1.5 items-center active:opacity-75"
-                    >
-                      <Text class="text-[11px] font-medium text-foreground">
-                        开启新对话
-                      </Text>
-                    </View>
-                  </If>
-                </SipPopoverCard>
+            <If when={pinned()}>
+              <Popup anchor={anchor} close={closeAll} above align="end">
+                {renderUsageCard(u, pct)}
               </Popup>
+            </If>
+            <If when={!pinned() && hovered()}>
+              <Overlay
+                anchor={anchor.current()}
+                placement="top"
+                align="end"
+                margin={10}
+                offset={7}
+                onCancel={closeAll}
+              >
+                <View
+                  testID="ai-context-usage-hover-shell"
+                  focusable={false}
+                  onMouseEnter={() => {
+                    if (closeTimer) {
+                      clearTimeout(closeTimer);
+                      closeTimer = null;
+                    }
+                  }}
+                  onMouseLeave={scheduleHoverClose}
+                >
+                  {renderUsageCard(u, pct)}
+                </View>
+              </Overlay>
             </If>
           </View>
         );

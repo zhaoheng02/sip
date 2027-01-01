@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on expect, test from "nsh/test", MenuItem from "nsh/desktop", RssArticle from "../src/types", and buildArticleContextMenu / shouldShowRecommendationMenu from "../src/utils/articleContextMenu"
- * [OUTPUT]: verifies 4-group best-practice article context menu across local web clips, RSS feeds, saved view, and X bookmarks, including separator hygiene and bottom-isolated destructive delete
+ * [OUTPUT]: 覆盖上方未读范围与空操作。 verifies 4-group best-practice article context menu across local web clips, RSS feeds, saved view, and X bookmarks, including separator hygiene and bottom-isolated destructive delete
  * [POS]: Unit test suite for unified article right-click context menus
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -35,6 +35,8 @@ function makeOpts(overrides: Partial<Parameters<typeof buildArticleContextMenu>[
     activeChannelMode: "personal" as const,
     isMac: true,
     canRetranslateTitle: false,
+    listedArticles: [],
+    onMarkAboveRead: () => {},
     onToggleRead: () => {},
     onToggleBookmark: () => {},
     onOpenExternal: () => {},
@@ -69,6 +71,31 @@ function labelsOf(items: MenuItem[]): string[] {
     .filter((it): it is Exclude<MenuItem, { type: "separator" }> => !("type" in it))
     .map((it) => it.label ?? "");
 }
+
+test("mark above uses the filtered menu snapshot and excludes the clicked row", () => {
+  const anchor = makeArticle({ id: "anchor" });
+  const listedArticles = [
+    makeArticle({ id: "z" }), makeArticle({ id: "read", isRead: true }),
+    makeArticle({ id: "a" }), anchor, makeArticle({ id: "below" }),
+  ];
+  let submitted: string[] = [];
+  const items = buildArticleContextMenu(anchor, makeOpts({
+    listedArticles, onMarkAboveRead: (ids) => { submitted = ids; },
+  }));
+  const action = items[1];
+  expect(labelsOf(items)[1]).toContain("2");
+  listedArticles.reverse();
+  if ("onSelect" in action) action.onSelect?.();
+  expect(submitted).toEqual(["z", "a"]);
+});
+
+test("mark above is absent for first, missing, and already read prefixes", () => {
+  const anchor = makeArticle({ id: "anchor" });
+  const baseline = labelsOf(buildArticleContextMenu(anchor, makeOpts()));
+  for (const listedArticles of [[anchor], [makeArticle({ id: "1" }), makeArticle({ id: "2" })], [makeArticle({ isRead: true }), anchor]]) {
+    expect(labelsOf(buildArticleContextMenu(anchor, makeOpts({ listedArticles })))).toEqual(baseline);
+  }
+});
 
 test("local web clip (obsidian) hides recommendation noise, shows reveal file, and isolates delete at bottom", () => {
   const art = makeArticle({

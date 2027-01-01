@@ -1,6 +1,6 @@
 /**
  * [INPUT]: sipApi 报告下载状态。ttsCatalog 保存已校验的本机声音。
- * [OUTPUT]: 同步本机安装状态。支持一键下载、暂停续传、失败重试与可选文件导入。
+ * [OUTPUT]: 按缓存大小估算需补齐的文件量，同步本机安装状态。支持一键下载、暂停续传、失败重试与可选文件导入。
  * [POS]: 设置和朗读弹窗共享进度。关闭弹窗后仍保存用户选择。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -64,10 +64,14 @@ export function NeuDownload(props: { manual?: () => Promise<void>; enabled: (voi
     const voice = await install();
     if (visible && voice) props.enabled(voice);
   }
+  const downloadLabel = () => {
+    const cached = unifiedSettings()?.neuttsCachedBytes ?? 0;
+    return cached > 0 ? t("neu.complete", { mb: Math.ceil((94_998_216 - cached) / 1e6) }) : t("neu.download");
+  };
   const title = () => phase() === "downloading" ? t("neu.pause") + " · " + percent() + "%"
     : phase() === "verifying" ? t("neu.verify")
     : phase() === "cancelling" ? t("neu.pause") + "…"
-    : phase() === "cancelled" ? t("neu.resume") : t("neu.download");
+    : phase() === "cancelled" ? t("neu.resume") : downloadLabel();
   return <If when={!!unifiedSettings()?.neuttsSupported && !findTtsPreset("neutts")}>
     <View class="gap-1">
       <View class="flex-row flex-wrap items-center gap-2">

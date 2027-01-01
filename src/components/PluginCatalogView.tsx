@@ -26,6 +26,7 @@ import { sipApi } from "../api/client";
 import {
   activeChannel,
   notify,
+  notifyFileSaved,
   selectChannel,
   sidebarVisible,
   takeBrowseStep,
@@ -260,6 +261,8 @@ export function PluginCatalogView(props: {
   const error = signal<string | null>(null);
   const importingId = signal<string | null>(null);
   const openingReaderId = signal<string | null>(null);
+  const downloadingId = signal<string | null>(null);
+  const downloadedId = signal<string | null>(null);
   const copiedId = signal<string | null>(null);
   const detailLoadingId = signal<string | null>(null);
   const detailRevision = signal(0);
@@ -488,11 +491,13 @@ export function PluginCatalogView(props: {
   }
 
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+  let downloadedTimer: ReturnType<typeof setTimeout> | null = null;
 
   cleanup(() => {
     disposed = true;
     ++reqSeq;
     if (copiedTimer) clearTimeout(copiedTimer);
+    if (downloadedTimer) clearTimeout(downloadedTimer);
     if (prefetchTimer) clearTimeout(prefetchTimer);
   });
 
@@ -1141,6 +1146,69 @@ export function PluginCatalogView(props: {
     }
   }
 
+  function buildSuggestedFilename(title: string, ext: string): string {
+    const cleanExt = ext.trim().replace(/^\./, "").toLowerCase() || "pdf";
+    const safe = (title || "Sip-Paper")
+      .replace(/[\/\\:*?"<>|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80)
+      .replace(/\.+$/, "");
+    const suffix = `.${cleanExt}`;
+    const stem = safe.toLowerCase().endsWith(suffix)
+      ? safe.slice(0, -suffix.length).trim()
+      : safe;
+    return `${stem || "Sip-Paper"}${suffix}`;
+  }
+
+  async function downloadItem(item: PluginCatalogItem, variant?: PluginCatalogVariant | null) {
+    const p = plugin();
+    if (!p || downloadingId()) return;
+    const n = normalizeCatalogItem(item);
+    const ext = (variant?.format || item.format || n.formatLabel || "pdf").toLowerCase().replace(/^\./, "");
+    const defaultName = buildSuggestedFilename(n.title || item.name, ext);
+    let picked: { path: string | null };
+    try {
+      picked = await sipApi.pickSaveFile({
+        prompt: t("plugins.catalog.downloadPaperPrompt"),
+        defaultName,
+      });
+    } catch (e) {
+      notify(t("plugins.catalog.downloadFailed", { error: String(e).replace(/^Error:\s*/i, "") }), "error");
+      return;
+    }
+    if (!picked?.path) return;
+    downloadingId.set(item.id);
+    try {
+      const existing = findMatchingShelfBook(item, books(), session().importedBooks);
+      let res: { ok: boolean; path: string; bytes: number } | null = null;
+      if (existing && (existing.filePath || existing.remotePath)) {
+        try {
+          res = await sipApi.saveBookAs(existing.id, picked.path);
+        } catch {
+          res = null;
+        }
+      }
+      if (!res) {
+        res = await sipApi.downloadPluginCatalogItem(p.manifest.id, item.id, item.name, {
+          format: variant?.format,
+          variantId: variant?.id,
+          targetPath: picked.path,
+        });
+      }
+      downloadedId.set(item.id);
+      if (downloadedTimer) clearTimeout(downloadedTimer);
+      downloadedTimer = setTimeout(() => {
+        if (downloadedId() === item.id) downloadedId.set(null);
+      }, 2000);
+      notifyFileSaved(t("plugins.catalog.paperSaved", { path: res.path }), res.path);
+    } catch (e) {
+      notify(t("plugins.catalog.downloadFailed", { error: String(e).replace(/^Error:\s*/i, "") }), "error");
+    } finally {
+      if (downloadingId() === item.id) downloadingId.set(null);
+    }
+  }
+
   function copySummary(item: PluginCatalogItem) {
     const p = plugin();
     if (!p) return;
@@ -1267,6 +1335,8 @@ export function PluginCatalogView(props: {
     const isImporting = () => importingId() === item.id;
     const isOpening = () => openingReaderId() === item.id;
     const isCopied = () => copiedId() === item.id;
+    const isDownloading = () => downloadingId() === item.id;
+    const isDownloaded = () => downloadedId() === item.id;
     const isDetailLoading = () => detailLoadingId() === item.id;
     const activeVariant = () => {
       const list = n().variants;
@@ -1446,9 +1516,20 @@ export function PluginCatalogView(props: {
             {/* Full Summary / Abstract */}
             <If when={Boolean(n().summary)}>
               <View class="gap-1.5">
-                <Text class="text-[11.5px] font-semibold text-muted-foreground">
-                  {t("plugins.catalog.summaryLabel")}
-                </Text>
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[11.5px] font-semibold text-muted-foreground">
+                    {t("plugins.catalog.summaryLabel")}
+                  </Text>
+                  <If when={paper()}>
+                    <SipIconButton
+                      testID="catalog-detail-copy-summary-icon"
+                      icon={isCopied() ? Check : Copy}
+                      size="sm"
+                      tooltip={() => (isCopied() ? t("plugins.catalog.copied") : t("plugins.catalog.copySummary"))}
+                      onPress={() => copySummary(item)}
+                    />
+                  </If>
+                </View>
                 <Text
                   class="text-[13px] leading-[23px] text-foreground/90"
                 >
@@ -1641,13 +1722,35 @@ export function PluginCatalogView(props: {
                 onPress={() => void openUrl(n().webUrl)}
               />
             </If>
-            <SipButton
-              variant="ghost"
-              size="sm"
-              icon={isCopied() ? Check : Copy}
-              label={() => (isCopied() ? t("plugins.catalog.copied") : t("plugins.catalog.copySummary"))}
-              onPress={() => copySummary(item)}
-            />
+            <If
+              when={paper() && item.supported !== false}
+              else={
+                <SipButton
+                  variant="ghost"
+                  size="sm"
+                  icon={isCopied() ? Check : Copy}
+                  label={() => (isCopied() ? t("plugins.catalog.copied") : t("plugins.catalog.copySummary"))}
+                  onPress={() => copySummary(item)}
+                />
+              }
+            >
+              <SipButton
+                testID="catalog-detail-download-paper"
+                variant="ghost"
+                size="sm"
+                icon={isDownloaded() ? Check : Download}
+                loading={isDownloading}
+                disabled={isDownloading}
+                label={() =>
+                  isDownloading()
+                    ? t("plugins.catalog.downloadingPaper")
+                    : isDownloaded()
+                      ? t("plugins.catalog.paperDownloaded")
+                      : t("plugins.catalog.downloadPaper")
+                }
+                onPress={() => void downloadItem(item, activeVariant())}
+              />
+            </If>
             <Each of={n().actions}>
               {(act) => {
                 const actionBusyKey = () => `item:${item.id}:${act().id || act().actionId || act().label}`;

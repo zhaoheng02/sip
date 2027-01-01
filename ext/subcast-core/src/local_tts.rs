@@ -1,16 +1,19 @@
 //! [INPUT]: 固定清单、共享下载器、内置 Pokka/Mili 和外部 sherpa-onnx C-API/CLI 运行时。
-//! [OUTPUT]: 按模型报告就绪状态，支持从缓存或本机目录导入、下载、移除、melo/kokoro 常驻 C-API 进程内推理（120s 空闲卸载）、synthesize_raw_pcm 及统一韵律处理的 WAV 合成。
+//! [OUTPUT]: 按模型报告就绪状态，支持自定义存储位置、从缓存或本机目录导入 Pokka Mini、Pokka Q8 和 MiliTTS、下载、移除、melo/kokoro 常驻 C-API 进程内推理（120s 空闲卸载）、synthesize_raw_pcm 及统一韵律处理的 WAV 合成。
 //! [POS]: 统一桌面和浏览器的本机朗读。只有旧模型下载运行程序。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
+#[path = "tts_storage.rs"]
+pub mod storage;
 #[path = "local_tts_import.rs"]
 pub mod local_import;
 #[path = "pokka.rs"]
 mod pokka;
 pub(crate) fn reset_pokka_engine() { pokka::reset_engine(); }
 const POKKA: &str = "pokka";
+const FULL: &str = "pokka-full";
 const MILI: &str = "mili";
 
-fn is_in_process(id: &str) -> bool { id == POKKA || id == MILI }
+fn is_in_process(id: &str) -> bool { matches!(id, POKKA | FULL | MILI) }
 use crate::{asr, net, tts_prosody};
 use anyhow::{anyhow, Result};
 use futures_util::StreamExt;
@@ -46,6 +49,7 @@ struct FileSpec {
 }
 
 fn manifest(id: &str) -> Result<ModelFiles> {
+    if id == FULL { return Ok(serde_json::from_str(include_str!("pokka_q8.json"))?); }
     if id == POKKA { return Ok(serde_json::from_str(include_str!("pokka_mini.json"))?); }
     let mut all: std::collections::HashMap<String, ModelFiles> = serde_json::from_str(MANIFEST)?;
     all.remove(id).ok_or_else(|| anyhow!("未知的本地语音模型：{}", id))
@@ -71,7 +75,7 @@ pub fn supported() -> bool { cfg!(any(target_arch = "aarch64", target_arch = "x8
 
 pub fn supported_model(id: &str) -> bool {
     match id {
-        POKKA | MILI => supported(),
+        POKKA | FULL | MILI => supported(),
         "melo" | "kokoro" => sherpa_asset().is_some(),
         _ => false,
     }
@@ -79,7 +83,9 @@ pub fn supported_model(id: &str) -> bool {
 
 fn runtime_dir(data: &Path) -> PathBuf { data.join("bin").join(format!("sherpa-onnx-{SHERPA_VERSION}")) }
 fn runtime_bin(data: &Path) -> PathBuf { runtime_dir(data).join("bin").join("sherpa-onnx-offline-tts") }
-pub fn models_dir(data: &Path) -> PathBuf { data.join("tts-models") }
+pub fn models_dir(data: &Path) -> PathBuf {
+    storage::selected(data).unwrap_or_else(|| data.to_owned()).join("tts-models")
+}
 fn model_dir(data: &Path, id: &str) -> PathBuf { models_dir(data).join(id) }
 fn done_marker(data: &Path, id: &str) -> PathBuf { model_dir(data, id).join(".complete") }
 
@@ -109,19 +115,74 @@ fn onnxruntime_lib(data: &Path) -> PathBuf {
 fn runtime_ready(data: &Path) -> bool { runtime_bin(data).is_file() || c_api_lib(data).is_file() }
 fn installed_manifest(data: &Path, id: &str) -> Option<ModelFiles> {
     if !is_in_process(id) { return None; }
-    let revision = std::fs::read_to_string(done_marker(data, id)).ok()?;
+    let dir = storage::root(data).ok()?.join("tts-models").join(id);
+    let revision = std::fs::read_to_string(dir.join(".complete")).ok()?;
     let mut m = manifest(id).ok()?;
     if id == POKKA && m.revision != revision {
         m = local_import::mini_q8().ok()?;
     }
     (m.revision == revision && m.files.iter().all(|f|
-        file_ok_by_size(&model_dir(data, id).join(&f.path), f.size)
+        file_ok_by_size(&dir.join(&f.path), f.size)
     )).then_some(m)
 }
 
-fn model_ready(data: &Path, id: &str) -> bool {
+fn bundled_mili_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(override_dir) = std::env::var_os("SIP_MILI_BUNDLE_DIR").filter(|s| !s.is_empty()) {
+        candidates.push(PathBuf::from(override_dir));
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_owned))
+    {
+        if cfg!(target_os = "macos") {
+            candidates.push(exe_dir.join("../Resources/mili-tts"));
+        } else {
+            candidates.push(exe_dir.join("mili-tts"));
+            candidates.push(exe_dir.join("../share/sip/mili-tts"));
+        }
+    }
+    candidates
+}
+
+fn dir_matches_manifest(dir: &Path, m: &ModelFiles) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    if let Ok(rev) = std::fs::read_to_string(dir.join(".complete")) {
+        if rev.trim() != m.revision {
+            return false;
+        }
+    }
+    m.files.iter().all(|f| file_ok_by_size(&dir.join(&f.path), f.size))
+}
+
+pub fn bundled_mili_dir() -> Option<PathBuf> {
+    let m = manifest(MILI).ok()?;
+    bundled_mili_candidates()
+        .into_iter()
+        .find(|dir| dir_matches_manifest(dir, &m))
+}
+
+fn resolve_mili_dir_with_bundle(data: &Path, bundle: Option<PathBuf>) -> Option<PathBuf> {
+    if installed_manifest(data, MILI).is_some() {
+        return Some(storage::root(data).ok()?.join("tts-models").join(MILI));
+    }
+    bundle
+}
+
+pub fn resolve_mili_dir(data: &Path) -> Option<PathBuf> {
+    resolve_mili_dir_with_bundle(data, bundled_mili_dir())
+}
+
+pub fn manifest_revision(id: &str) -> Option<String> {
+    manifest(id).ok().map(|m| m.revision)
+}
+
+pub fn model_ready(data: &Path, id: &str) -> bool {
     if !supported_model(id) { return false; }
-    if !is_in_process(id) { return runtime_ready(data) && done_marker(data, id).is_file(); }
+    if id == MILI { return resolve_mili_dir(data).is_some(); }
+    if !is_in_process(id) { return runtime_ready(data) && storage::root(data).is_ok() && done_marker(data, id).is_file(); }
     installed_manifest(data, id).is_some()
 }
 
@@ -130,6 +191,9 @@ fn model_ready(data: &Path, id: &str) -> bool {
 pub struct ModelState {
     pub id: String,
     pub installed: bool,
+    /// True when the model is served from the read-only app bundle with no user override copy.
+    #[serde(default)]
+    pub bundled: bool,
     /// Download size of the model's files (not counting the ~20 MB runtime).
     pub bytes: u64,
 }
@@ -143,12 +207,22 @@ pub struct Status {
 }
 
 pub fn status(data: &Path) -> Status {
-    let models = [POKKA, MILI, "melo", "kokoro"].iter().filter(|id| supported_model(id)).map(|id| {
-        let installed = installed_manifest(data, id);
+    let bundled_mili = bundled_mili_dir();
+    let models = [POKKA, MILI, "melo", "kokoro", FULL].iter().filter(|id| supported_model(id)).map(|id| {
+        let user_installed = installed_manifest(data, id);
+        let is_bundled = *id == MILI && user_installed.is_none() && bundled_mili.is_some();
+        let installed = if *id == MILI {
+            user_installed.is_some() || is_bundled
+        } else if is_in_process(id) {
+            user_installed.is_some()
+        } else {
+            model_ready(data, id)
+        };
         ModelState {
             id: id.to_string(),
-            installed: if is_in_process(id) { installed.is_some() } else { model_ready(data, id) },
-            bytes: installed.or_else(|| manifest(id).ok())
+            installed,
+            bundled: is_bundled,
+            bytes: user_installed.or_else(|| manifest(id).ok())
                 .map(|m| m.files.iter().map(|f| f.size).sum()).unwrap_or(0),
         }
     }).collect();
@@ -157,8 +231,8 @@ pub fn status(data: &Path) -> Status {
 
 pub fn delete(data: &Path, id: &str) -> Result<()> {
     manifest(id)?;
-    let dir = model_dir(data, id);
-    if id == POKKA { pokka::unload(&dir); }
+    let dir = storage::root(data)?.join("tts-models").join(id);
+    if matches!(id, POKKA | FULL) { pokka::unload(&dir); }
     if id == MILI { crate::mili_tts::clear_cache(); }
     if !is_in_process(id) {
         let _ = WORKER_TX.send(WorkerCmd::Evict {
@@ -174,12 +248,12 @@ pub fn delete(data: &Path, id: &str) -> Result<()> {
 pub async fn install(data: &Path, id: &str, cancel: Arc<AtomicBool>, mirror_first: bool, mut progress: impl FnMut(u64, Option<u64>)) -> Result<()> {
     anyhow::ensure!(supported_model(id), "这个系统暂不支持该语音模型");
     anyhow::ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+    let dir = storage::root(data)?.join("tts-models").join(id);
     // Recheck the installed variant instead of replacing a local Q8 import with Web.
     let m = match installed_manifest(data, id) {
         Some(m) => m,
         None => manifest(id)?,
     };
-    let dir = model_dir(data, id);
     let mut missing = Vec::new();
     for f in &m.files {
         anyhow::ensure!(!cancel.load(Ordering::Relaxed), "已取消");
@@ -197,9 +271,9 @@ pub async fn install(data: &Path, id: &str, cancel: Arc<AtomicBool>, mirror_firs
         if !ready { missing.push(f.clone()); }
     }
     if !missing.is_empty() && is_in_process(id) {
-        if id == POKKA { pokka::unload(&dir); }
+        if matches!(id, POKKA | FULL) { pokka::unload(&dir); }
         if id == MILI { crate::mili_tts::clear_cache(); }
-        let marker = done_marker(data, id);
+        let marker = dir.join(".complete");
         if marker.exists() { std::fs::remove_file(marker)?; }
     }
     let model_total: u64 = missing.iter().map(|f| f.size).sum();
@@ -238,7 +312,13 @@ pub async fn install(data: &Path, id: &str, cancel: Arc<AtomicBool>, mirror_firs
     }
     anyhow::ensure!(!cancel.load(Ordering::Relaxed), "已取消");
     let version = if is_in_process(id) { m.revision.as_str() } else { SHERPA_VERSION };
-    std::fs::write(done_marker(data, id), version)?;
+    std::fs::write(dir.join(".complete"), version)?;
+    if id == MILI {
+        let legacy = dir.join("mili-tts-zh");
+        if legacy.exists() {
+            let _ = std::fs::remove_dir_all(legacy);
+        }
+    }
     progress(total, Some(total));
     Ok(())
 }
@@ -717,12 +797,13 @@ pub async fn synthesize_raw_pcm(data: &Path, model: &str, voice: &str, text: &st
     if !model_ready(data, model) {
         return Err(anyhow!("本地语音模型还没下载，请先在 设置 › 朗读 里下载"));
     }
-    if model == POKKA {
+    if matches!(model, POKKA | FULL) {
         let wav = pokka::synthesize(model_dir(data, model), voice, text).await?;
         return tts_prosody::decode_wav_mono_f32(&wav);
     }
     if model == MILI {
-        let dir = model_dir(data, model);
+        let dir = resolve_mili_dir(data)
+            .ok_or_else(|| anyhow!("本地语音模型还没下载，请先在 设置 › 朗读 里下载"))?;
         let voice = voice.to_string();
         let text = text.to_string();
         let wav = tokio::task::spawn_blocking(move || crate::mili_tts::synthesize_wav(&dir, &voice, &text, rate))
@@ -816,16 +897,40 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path();
         let m = manifest(MILI).unwrap();
-        assert_eq!(m.files.len(), 4);
+        assert_eq!(m.files.len(), 5);
         assert!(m.files.iter().all(|f| f.path.ends_with(".gguf") && f.sha256.as_ref().is_some_and(|h| h.len() == 64)));
         assert!(supported_model(MILI));
-        assert!(status(data).models.iter().any(|item| item.id == MILI && !item.installed));
-        assert!(synthesize(data, MILI, "suqing", "测试", 1.).await.is_err());
+        assert!(status(data).models.iter().any(|item| item.id == MILI && (!item.installed || item.bundled)));
         std::fs::create_dir_all(model_dir(data, MILI)).unwrap();
-        std::fs::write(done_marker(data, MILI), m.revision).unwrap();
-        assert!(!model_ready(data, MILI));
+        std::fs::write(done_marker(data, MILI), &m.revision).unwrap();
+        assert!(installed_manifest(data, MILI).is_none());
+
+        // Bundled fallback & user override precedence without mutating process env vars.
+        let bundle = tmp.path().join("bundled-mili");
+        for f in &m.files {
+            let p = bundle.join(&f.path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![0u8; f.size as usize]).unwrap();
+        }
+        std::fs::write(bundle.join(".complete"), &m.revision).unwrap();
+        assert!(dir_matches_manifest(&bundle, &m));
+        assert_eq!(
+            resolve_mili_dir_with_bundle(data, Some(bundle.clone())),
+            Some(bundle.clone())
+        );
+
+        let user_dir = model_dir(data, MILI);
+        for f in &m.files {
+            let p = user_dir.join(&f.path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![1u8; f.size as usize]).unwrap();
+        }
+        assert_eq!(
+            resolve_mili_dir_with_bundle(data, Some(bundle)),
+            Some(user_dir.clone())
+        );
         delete(data, MILI).unwrap();
-        assert!(!model_dir(data, MILI).exists());
+        assert!(!user_dir.exists());
     }
 
     #[tokio::test]
@@ -908,6 +1013,7 @@ mod tests {
                 ],
                 rate: Some(1.0),
                 needs_key: Some(false),
+                prefetch: false,
                 deepseek_key_source: None,
             };
             let win = crate::speech::synthesize_window(&data, req).await.unwrap();

@@ -1,5 +1,5 @@
 //! [INPUT]: 受信任的程序目录中的 2.0.1 原生库和固定摘要的 Mini 1 数据包。
-//! [OUTPUT]: 流式核验离线包、报告可用性、串行生成 24 kHz 单声道 WAV。
+//! [OUTPUT]: 跟随本机模型目录，流式核验离线包、报告可用性、串行生成 24 kHz 单声道 WAV。
 //! [POS]: 桌面与移动端共用。仅对合成副本校音。数据包不包含可执行代码。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::{Context, Result, ensure};
@@ -20,7 +20,7 @@ const HASH: &str = "554a5b363beb5c7937691e5645939b93d84c1a37a0e50a91a8d0cbe3e8db
 const NAME: &str = "NeuTTS-Mini-1.sipvoice";
 const BACK: &str = "neutts-backbone-q8_0.gguf";
 const DEC: &str = "neutts-decoder-q8_0.gguf";
-const DIR: &str = "neutts-mini-1-554a5b36";
+pub(crate) const DIR: &str = "neutts-mini-1-554a5b36";
 static INSTALL: Mutex<()> = Mutex::new(());
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 
@@ -81,7 +81,8 @@ fn files(dir: &Path) -> bool {
         && dir.join("voices/voices.json").is_file()
 }
 pub fn installed(data: &Path) -> bool {
-    let dir = data.join(DIR);
+    let Ok(root) = crate::local_tts::storage::root(data) else { return false };
+    let dir = root.join(DIR);
     files(&dir) && fs::read_to_string(dir.join(".ready")).is_ok_and(|s| s == HASH)
 }
 
@@ -126,11 +127,12 @@ pub(super) fn import_reader(data: &Path, mut reader: impl Read + Seek) -> Result
     );
     ensure!(supported(), "此版本没有兼容的 NeuTTS 运行库");
     let _guard = INSTALL.lock().unwrap_or_else(|p| p.into_inner());
-    let dest = data.join(DIR);
+    let root = crate::local_tts::storage::root(data)?;
+    let dest = root.join(DIR);
     if installed(data) {
         return Ok(());
     }
-    let stage = data.join(format!(".{DIR}-{}", std::process::id()));
+    let stage = root.join(format!(".{DIR}-{}", std::process::id()));
     if stage.exists() {
         fs::remove_dir_all(&stage)?;
     }
@@ -156,7 +158,7 @@ pub(super) fn import_reader(data: &Path, mut reader: impl Read + Seek) -> Result
 pub fn remove(data: &Path) -> Result<()> {
     let _guard = INSTALL.lock().unwrap_or_else(|p| p.into_inner());
     let mut session = ENGINE.lock().unwrap_or_else(|p| p.into_inner());
-    let dir = data.join(DIR);
+    let dir = crate::local_tts::storage::root(data)?.join(DIR);
     if session.as_ref().is_some_and(|s| s.dir == dir) {
         *session = None;
     }
@@ -413,7 +415,7 @@ pub fn synthesize(data: &Path, voice: &str, text: &str) -> Result<Vec<u8>> {
             )?;
         }
     }
-    let dir = data.join(DIR);
+    let dir = crate::local_tts::storage::root(data)?.join(DIR);
     let mut lock = ENGINE.lock().unwrap_or_else(|p| p.into_inner());
     if !lock.as_ref().is_some_and(|s| s.dir == dir) {
         *lock = None;

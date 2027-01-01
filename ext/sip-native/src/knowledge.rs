@@ -134,6 +134,8 @@ pub fn add_highlight(state: &SipState, payload: &Value) -> Result<Value> {
         external_id,
         color_updated_at: 0,
         range_updated_at: 0,
+        note_updated_at: 0,
+        quote_zh_updated_at: 0,
     };
     {
         let db = state.rss_db.lock();
@@ -1038,6 +1040,8 @@ mod tests {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         };
         state.rss_db.lock().insert_highlight(&weread_hl)?;
         assert!(update_highlight_color(&state, &weread_hl.id, "rose").is_err());
@@ -1068,6 +1072,8 @@ mod tests {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         };
         state.rss_db.lock().insert_highlight(&book_hl)?;
         state.book_db.lock().clear_sync_dirty();

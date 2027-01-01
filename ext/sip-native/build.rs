@@ -1,5 +1,5 @@
 /**
- * [INPUT]: macos_safari.m 读取扩展状态。macos_app_icon.m 绘制运行图标。release.sh 指定发布版本。仅在缺少覆盖值时跟踪并读取 nsh.json。macOS 的本机句向量、麦克风、媒体控制、文字识别、Cookie、PDF、WebKit 视频捕获、原生分镜及图层头文件。
+ * [INPUT]: macos_install.m 检查卷只读状态、目录可写性与应用包运行状态。macos_safari.m 读取扩展状态。macos_app_icon.m 绘制运行图标。release.sh 指定发布版本。仅在缺少覆盖值时跟踪并读取 nsh.json。macOS 的本机句向量、麦克风、媒体控制、文字识别、Cookie、PDF、WebKit 视频捕获、原生分镜及图层头文件。
  * [OUTPUT]: 为各端提供 SIP_APP_VERSION。编译 libsip_macos_cookies.a，链接系统框架。
  * [POS]: 只在 macOS 目标编译 Objective-C。Rust 通过 C ABI 调用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -56,6 +56,7 @@ fn main() {
         "macos_cookies",
         "macos_embedding",
         "macos_app_icon",
+        "macos_install",
         "macos_safari",
         "macos_icloud",
         "macos_microphone",

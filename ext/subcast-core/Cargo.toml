@@ -52,9 +52,10 @@ cosmic-text = "0.12"
 tiny-skia = "0.11"
 qrcode = { version = "0.14", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-zh_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "a99a6c7405bf063d47b5ae8d4765e6f239dc392d", features = ["neural-yomi"] }
-chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "114bf3142e45d5c21ad97385ec8c7d8a7a0c151d" }
-chibi-tts = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "114bf3142e45d5c21ad97385ec8c7d8a7a0c151d" }
+zh_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "72c36fb7873e4e01b6928cb77bc3e277a4cde4f3", features = ["neural-yomi"] }
+en_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "72c36fb7873e4e01b6928cb77bc3e277a4cde4f3" }
+chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "f0da3a1bb62d09ccec84401378bc63c64692b373" }
+chibi-tts = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "f0da3a1bb62d09ccec84401378bc63c64692b373" }
 
 [dev-dependencies]
 tempfile = "3"

@@ -40,7 +40,7 @@ fn default_true() -> bool {
 }
 
 fn default_remote_dir() -> String {
-    "/SipBooks".to_string()
+    "/Sip".to_string()
 }
 
 fn default_preset() -> String {
@@ -525,10 +525,32 @@ pub async fn webdav_test_connection(state: &SipState, payload: &Value) -> Result
             let mut rooms = Vec::new();
             for folder in root.propfind("", "1").await?.into_iter().filter(|f| f.is_dir &&
                 (f.name.eq_ignore_ascii_case("sip") || f.name.eq_ignore_ascii_case("sipbooks"))).take(8) {
-                let marked = root.propfind(&folder.name, "1").await?.iter().any(|item| item.is_dir && item.name=="_sip");
-                rooms.push(json!({"name": folder.name, "marked": marked}));
+                let children = root.propfind(&folder.name, "1").await?;
+                let marked = children.iter().any(|item| item.is_dir && item.name == "_sip");
+                let book_count = children
+                    .iter()
+                    .filter(|item| {
+                        !item.is_dir
+                            && !item.name.starts_with('.')
+                            && ext_of(&item.name).and_then(supported_book_format).is_some()
+                    })
+                    .count();
+                let has_sync = if marked {
+                    root.propfind(&format!("{}/_sip", folder.name), "1")
+                        .await
+                        .map(|items| !items.is_empty())
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                rooms.push(json!({
+                    "name": folder.name,
+                    "marked": marked,
+                    "hasSync": has_sync,
+                    "bookCount": book_count,
+                }));
             }
-            return Ok(json!({"rooms":rooms}));
+            return Ok(json!({"rooms": rooms}));
         }
         let client = WebDavClient::new(url, remote_dir, username, password)?;
         (SyncTransport::WebDav(client), normalize_remote_dir(remote_dir))
@@ -581,10 +603,41 @@ pub async fn webdav_sync_now(state: &SipState, force_scan: bool) -> Result<Value
     }
     let _guard = SyncLockGuard;
 
-    let (cfg, password) = {
+    let (mut cfg, password) = {
         let db = state.book_db.lock();
         (load_config(&db), get_password(state))
     };
+    let mut migration_note: Option<String> = None;
+    if cfg.mode == "folder" && cfg.local_folder.contains("Library/Mobile Documents/") {
+        match tokio::task::block_in_place(|| {
+            crate::webdav_client::reconcile_legacy_icloud_roots_into_container(&cfg.local_folder)
+        }) {
+            Ok(Some(mig)) => {
+                if mig.switched_current_folder {
+                    cfg.local_folder = mig.target_dir.clone();
+                    cfg.local_folder_label = mig.target_label.clone();
+                    cfg.last_index_etag.clear();
+                    cfg.last_remote_scan_at = 0;
+                    cfg.last_sync_error.clear();
+                    {
+                        let db = state.book_db.lock();
+                        let _ = db.set_kv(WEBDAV_SYNC_MARKS_KEY, "{}");
+                        let _ = save_config(&db, &cfg);
+                    }
+                    app_sync::clear_app_sync_marks(state);
+                    let _ = crate::sync_v2::reset_marks(state);
+                } else if mig.books_merged > 0 || mig.files_merged > 0 {
+                    cfg.last_remote_scan_at = 0;
+                    let _ = save_config(&state.book_db.lock(), &cfg);
+                }
+                migration_note = Some(mig.summary);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("sip icloud migration skipped: {err:#}");
+            }
+        }
+    }
     if cfg.last_sync_at == 0 {
         let _ = tokio::task::block_in_place(|| {
             if let Err(err) = crate::backup::ensure_pre_sync_backup(state, "首次云同步前") {
@@ -594,7 +647,19 @@ pub async fn webdav_sync_now(state: &SipState, force_scan: bool) -> Result<Value
     }
     let client = build_transport(&cfg, &password)?;
     match run_sync_with_client(state, &client, cfg.clone(), force_scan).await {
-        Ok(report) => {
+        Ok(mut report) => {
+            if let Some(note) = migration_note {
+                report.up_to_date = false;
+                report.summary = if report.summary.is_empty() || report.summary == "已是最新" {
+                    note
+                } else {
+                    format!("{note} · {}", report.summary)
+                };
+                let db = state.book_db.lock();
+                let mut updated = load_config(&db);
+                updated.last_sync_summary = report.summary.clone();
+                let _ = save_config(&db, &updated);
+            }
             let status = webdav_get_status(state)?;
             Ok(json!({ "report": report, "status": status }))
         }

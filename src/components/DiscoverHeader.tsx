@@ -35,7 +35,7 @@ const EVERYINFRA_QUICK_SCOPES: { id: DiscoverSearchScope; label: string }[] = [
   { id: "medium", label: "Medium" },
 ];
 
-export type DiscoverTab = "overview" | "books" | "media" | "social" | "qiaomu" | "wechat" | "blogs" | "manage";
+export type DiscoverTab = "overview" | "luminaries" | "books" | "media" | "social" | "qiaomu" | "wechat" | "blogs" | "manage";
 
 export interface DiscoverFinder {
   focus: () => void;
@@ -229,6 +229,7 @@ export function DiscoverHeader(props: HeaderProps) {
         <If when={!searching()} else={<View style={{height:2}}/>}>
           <View class="flex-row flex-wrap items-center gap-1 pb-2.5">
             <Tab id="overview" label={t("discover.tabFeatured")}/>
+            <Tab id="luminaries" label={t("discover.tabLuminaries")}/>
             <Tab id="books" label={t("discover.tabBooks")}/>
             <Tab id="media" label={t("discover.tabMedia")}/>
             <If when={sipSettings().showSocial!==false}><Tab id="social" label={t("discover.tabSocial")}/></If>

@@ -775,6 +775,8 @@ pub async fn sync_single_weread_book_notes(
                 external_id: ext_id,
                 color_updated_at: 0,
                 range_updated_at: 0,
+                note_updated_at: 0,
+                quote_zh_updated_at: 0,
             };
             db.upsert_external_highlight(&hl)?;
             count += 1;
@@ -833,6 +835,8 @@ pub async fn sync_single_weread_book_notes(
             external_id: ext_id,
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         };
         db.upsert_external_highlight(&hl)?;
         count += 1;

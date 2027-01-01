@@ -2,6 +2,7 @@
 > L2 | Parent: ../AGENTS.md
 
 ShelfFolders.tsx: 预览一级目录。按原有导入模式逐项建单并重试失败项。
+MacosInstallDialog.tsx: macOS 从 DMG 磁盘镜像或只读路径启动时的提示弹窗，展示旧版替换说明并提供一键移入「应用程序」并重启或手动打开目录入口。
 AssistantBookCard.tsx: 复用书架想读。按书号区分版本与待核对书名。展开原句并回跳。
 SettingsIconShelf.tsx: 展示六款图标。锁定项展示来源、五色色盘、分集计时或七日拼片。
 SettingsMcpClientsCard.tsx: 克制的外部远程 MCP 客户端卡片（HTTP/SSE + 标准 OAuth 2.1 + Notion/GitHub/Composio/Renoise/自定义预设 + 启停开关）。
@@ -191,9 +192,9 @@ ReadingProgress.tsx: 返回原段短暂标记视口锚点。连续滚动共用�
 ReadingProgressSettings.tsx: 选择进度样式。Mac 与 Windows 试读区共用正文滚轮偏好。独立样文支持手动滚动与演示。可选 `borderedTop` 控制外部分割线。
 BookLookupSettings.tsx: 读写电子书浮卡偏好。分开设置双击动作、选文翻译与目标语言。
 SettingsReadingPanel.tsx: 嵌入 BookLookupSettings。Settings › 阅读与输出 panel，使用顶部四子标签（正文与布局 / 双语与翻译 / 音视频字幕 / 选文与导出）收敛阅读设置：双栏并排 `article-tabs` / `media-tabs`、独立 `阅读体验`（进度+计时器+后台预加载）、统一分段控件的双语与查词、集中管理的音视频字幕开关与 `SubtitleStyleEditor`、双列紧凑选文工具栏与拆分的金句海报/知识卡片（目录失焦/选中即存），注册锚点 reading-progress、article-tabs、media-tabs、prefetch、bilingual、subtitles、selection、poster；全局剪藏快捷键统一收归「快捷键」页。
-LocalVoiceModels.tsx: 识别本机缓存，支持从文件夹导入。首屏展示轻量模型与已下载项。展示下载进度和取消入口。管理列表显示大小，确认后逐项删除本机副本。
-NeuDownload.tsx: 设置与朗读弹窗共用下载进度。核验后保存声音，保留期间的新选择。
-SettingsVoicePanel.tsx: 切换本机模型时保存匹配的音色。下载或导入 NeuTTS 后启用。倍速交给播放器。 提供语音密钥入口。支持 DeepSeek 双音色、密钥切换与试听。允许关闭短句高亮。M5 试听由播放器应用倍速。系统音色优先显示当前选择与前十二项。Standalone Settings › 语音与朗读 panel with segmented sub-tabs for ASR (mutually exclusive local/cloud mode tabs + saved-key masking) and TTS (hydrated engine/voice/rate read-aloud settings with click-to-preview voice chips, sequence-token cancellation, and auto-save on ready engines).
+LocalVoiceModels.tsx: 可切换模型目录，识别本机缓存，支持从文件夹导入。首屏展示轻量模型与已下载项。展示下载进度和取消入口。管理列表显示大小，确认后逐项删除本机副本。
+NeuDownload.tsx: 根据本机缓存估算待下载量。设置与朗读弹窗共用下载进度。核验后保存声音，保留期间的新选择。
+SettingsVoicePanel.tsx: Pokka 完整版沿用 Mini 的倍速处理。切换本机模型时保存匹配的音色。下载或导入 NeuTTS 后启用。倍速交给播放器。 提供语音密钥入口。支持 DeepSeek 双音色、密钥切换与试听。允许关闭短句高亮。M5 试听由播放器应用倍速。系统音色优先显示当前选择与前十二项。Standalone Settings › 语音与朗读 panel with segmented sub-tabs for ASR (mutually exclusive local/cloud mode tabs + saved-key masking) and TTS (hydrated engine/voice/rate read-aloud settings with click-to-preview voice chips, sequence-token cancellation, and auto-save on ready engines).
 SettingsSocialPanel.tsx: Pinterest 提供登录、退出和公开订阅。公众号设置打开时每秒读取本机冷却状态，关闭即停。 Standalone Settings › 社交平台 workspace ([X] [微博] [即刻] [知乎] [公众号] [YouTube] [B 站] [更多平台], with feature-flagged [小红书] via `SHOW_XHS_UI_ENTRY`) uniting account connection, inline per-platform subscriptions, X Bookmarks, WeChat MP dual-track setup, and collapsed advanced options.
 SocialWechatTab.tsx: 公众号设置显示会话检测和直连冷却。到期恢复检测。保留极致了与自定义桥接设置。
 WechatCatalogPanel.tsx: Discover › 微信公众号 panel offering instant 0-cost local filtering over 375+ BestBlogs & curated free WeChat feeds, with explicit on-demand Dajiala direct-subscribe (~¥0.14) and account search (~¥4, 10m cache) shown only when configured.
@@ -238,7 +239,7 @@ PlaybackControls.tsx: 主窗口和桌面字幕共用静音与速率。SeekBar �
 
 DeepReader.tsx: 当前加载、播放或暂停的句子按偏好高亮。接入共享 `sipTts` 与 `GlobalMiniPlayer` 纯悬浮播控条，离开仅解绑回调不中断朗读，返回原精读自动重连并滚动到当前句。
 TtsTransportBar.tsx: 倍速旁按需显示朗读语言菜单。窄栏折叠音色名与原句预览。播放和暂停时标出原句。零抖动统一朗读控制条，提供可搜索音色触发器、按句 `PanResponder` 进度滑块（拖动预览、松手跳转且保持暂停态）、常驻跟随/定位回读按钮与实时倍速切换，供电子书、文章与精读面板共用。
-TtsVoicePopover.tsx: 按已安装模型过滤本机音色和历史。支持安装 NeuTTS，展示已就绪的本机音色。 同一就绪状态下优先 DeepSeek 和豆包。macOS 支持打开朗读设置并刷新音色。与设置共用系统音色和加载状态。一站式可搜索朗读语音选择器弹窗（显式滚动高度防塌陷、左对齐锚点），按就绪态优先排列引擎芯片、标记当前朗读引擎、弹窗内直接切换模型与音色、一键直切引擎、未配 Key 引导、最近 8 组「引擎+模型+音色」历史（不含密钥、可清空）、macOS 本机音色加载、无损试听（试听中选音色自动恢复并续播）及全局持久化保存。
+TtsVoicePopover.tsx: 顶部按「云端 / 本地」两行分组（所有已安装离线模型如 Pokka Mini、MiliTTS、Pokka Q8、NeuTTS Mini、M5、系统语音平铺为一级芯片，未配置云端折叠进「+ 更多」）；点击整行音色即选中并播放/试听（朗读中直切续播、暂停或空闲无损试听并保留选择）；搜索跨全部就绪引擎检索并标注来源；最近使用精简为最多 4 枚胶囊（不含密钥、可清空）。支持安装 NeuTTS、macOS 刷新本机音色、云端多模型切换与全局持久化保存。
 
 StudyDialog.tsx: 字幕导出沿用字幕字体和英文偏好。按实际译文启用导出选项。标明缺译句。字幕 PDF 导出可在后台任务中定位。字幕修改交给 applyEpisodeStudyDetail 保留当前收藏。章节、字幕轨、补译、校准、校订、导出、下载和队列共用一个弹窗。修改带上字幕版本。
 SocialStreamView.tsx: 640 pt 居中纸感动态卡片速览视图。仅在聚合「全部动态」保留轻量「找博主」按钮，自动隐藏 `uid:...`/UUID 内部 ID 并修复时间戳隔点；支持按已订阅平台筛选、`SocialAvatar` 头像角标、长文 5 行收起、长引用 2 行收起、微博截断正文与引用按需点击拉取完整长文（`/social/weibo-hydrate`）、顶栏 `双语 | 中文 | 原文` 模式切换与 4 套排印样式、内嵌 `SocialVideoPlayer`、多外链展示、`MediaLightbox` 全屏多图灯箱、收金句、做海报、自定义 `SipTooltip` 与一键切回三栏精读。

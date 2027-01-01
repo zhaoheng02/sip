@@ -19,6 +19,8 @@ const ENGINE_CSS: &[u8] = include_bytes!("../assets/book-engine/book-engine.css"
 const JOKA_JS_GZ: &[u8] = include_bytes!("../assets/sip-joka.js.gz");
 const INFOGRAPHIC_JS_GZ: &[u8] = include_bytes!("../assets/infographic.min.js.gz");
 pub(crate) const SIP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/sip-logo.png");
+const LUMINARY_AVATAR_DYP: &[u8] = include_bytes!("../assets/luminary-avatars/duan-yongping.jpg");
+const LUMINARY_AVATAR_ZYM: &[u8] = include_bytes!("../assets/luminary-avatars/zhang-yiming.jpg");
 
 const MAC_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
 
@@ -156,6 +158,30 @@ impl BookAssetServer {
             self.port,
             urlencoding::encode(raw_url),
             self.token
+        )
+    }
+
+    pub fn cached_thumb_url(&self, raw_url: &str) -> String {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("http://127.0.0.1:")
+            || !is_allowed_luminary_thumb_url(trimmed)
+        {
+            return trimmed.to_string();
+        }
+        format!(
+            "http://127.0.0.1:{}/luminary-thumb?url={}&token={}",
+            self.port,
+            urlencoding::encode(trimmed),
+            self.token
+        )
+    }
+
+    pub fn luminary_avatar_url(&self, file: &str) -> String {
+        format!(
+            "http://127.0.0.1:{}/luminary-avatar/{}",
+            self.port,
+            file.trim_start_matches('/')
         )
     }
 
@@ -298,6 +324,12 @@ pub(crate) fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
         .any(|d| host_matches(&host, d))
     {
         return Some("https://www.v2ex.com/");
+    }
+    if ["doubanio.com", "douban.com"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
+        return Some("https://book.douban.com/");
     }
     if host_matches(&host, "pximg.net") {
         return Some("https://www.pixiv.net/");
@@ -701,6 +733,49 @@ fn format_cors_headers(allowed_origin: Option<&str>) -> String {
     }
 }
 
+pub(crate) fn is_allowed_luminary_thumb_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    [
+        "i.ytimg.com",
+        "img.youtube.com",
+        "yt3.ggpht.com",
+        "googleusercontent.com",
+        "hdslb.com",
+        "mzstatic.com",
+        "silicon-valley.tech",
+        "elon.qiaomu.ai",
+        "qiaomu.ai",
+        "wikimedia.org",
+        "doubanio.com",
+        "douban.com",
+        "openlibrary.org",
+        "archive.org",
+        "tedcdn.com",
+        "talkstar-photos.s3.amazonaws.com",
+        "talkstar-assets.s3.amazonaws.com",
+        "forbes.com",
+        "pbs.twimg.com",
+        "cdn.bsky.app",
+        "xyzcdn.net",
+        "xiaoyuzhoufm.com",
+        "cloudfront.net",
+        "imgix.net",
+        "simplecastcdn.com",
+        "megaphone.fm",
+    ]
+    .iter()
+    .any(|d| host_matches(&host, d))
+}
+
 async fn write_bytes_response(
     stream: &mut TcpStream,
     status: &str,
@@ -709,14 +784,19 @@ async fn write_bytes_response(
     extra_headers: &str,
     allowed_origin: Option<&str>,
 ) -> Result<()> {
-    let default_cache = if extra_headers.to_ascii_lowercase().contains("cache-control:") {
+    let normalized_extra = if extra_headers.is_empty() || extra_headers.ends_with("\r\n") {
+        std::borrow::Cow::Borrowed(extra_headers)
+    } else {
+        std::borrow::Cow::Owned(format!("{extra_headers}\r\n"))
+    };
+    let default_cache = if normalized_extra.to_ascii_lowercase().contains("cache-control:") {
         ""
     } else {
         "Cache-Control: no-cache\r\n"
     };
     let cors_hdr = format_cors_headers(allowed_origin);
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{cors_hdr}{default_cache}Connection: close\r\n{extra_headers}\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{cors_hdr}{default_cache}Connection: close\r\n{normalized_extra}\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;
@@ -1496,6 +1576,116 @@ async fn handle_conn(
         }
     }
 
+    if path_only == "/luminary-thumb" {
+        let tok = parse_query_param(query, "token").unwrap_or_default();
+        if tok != expected_token {
+            return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "", allowed_origin).await;
+        }
+        let target_url = parse_query_param(query, "url").unwrap_or_default();
+        let Ok(parsed) = reqwest::Url::parse(&target_url) else {
+            return write_bytes_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid url", "", allowed_origin).await;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return write_bytes_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid scheme", "", allowed_origin).await;
+        }
+        if !is_allowed_luminary_thumb_url(&target_url) {
+            return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Host not allowed", "", allowed_origin).await;
+        }
+        let cache_dir = std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join("Library/Caches/sip-luminary-thumbs"))
+            .unwrap_or_else(|| std::env::temp_dir().join("sip-luminary-thumbs"));
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let key = crate::book_db::sha256_bytes(target_url.as_bytes());
+        let short = &key[..24.min(key.len())];
+        let img_path = cache_dir.join(format!("{short}.img"));
+        let mime_path = cache_dir.join(format!("{short}.mime"));
+        if let Ok(bytes) = std::fs::read(&img_path) {
+            if !bytes.is_empty() {
+                let ct = std::fs::read_to_string(&mime_path)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| s.starts_with("image/"))
+                    .unwrap_or_else(|| "image/jpeg".to_string());
+                return write_bytes_response(
+                    &mut stream,
+                    "200 OK",
+                    &ct,
+                    &bytes,
+                    "Cache-Control: public, max-age=2592000\r\n",
+                    allowed_origin,
+                )
+                .await;
+            }
+        }
+        let http = crate::http_client::client();
+        let mut req = http.get(&target_url).header("User-Agent", MAC_SAFARI_UA);
+        if let Some(referer) = allowed_proxy_referer(&target_url) {
+            req = req.header("Referer", referer).header("Origin", referer.trim_end_matches('/'));
+        }
+        match req.timeout(std::time::Duration::from_secs(10)).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let ct = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("image/jpeg")
+                    .split(';')
+                    .next()
+                    .unwrap_or("image/jpeg")
+                    .trim()
+                    .to_string();
+                if !ct.starts_with("image/") {
+                    return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Not an image", "", allowed_origin).await;
+                }
+                if let Ok(bytes) = resp.bytes().await {
+                    if !bytes.is_empty() && bytes.len() <= 4 * 1024 * 1024 {
+                        let tmp = cache_dir.join(format!("{short}.tmp"));
+                        if std::fs::write(&tmp, &bytes).is_ok() {
+                            let _ = std::fs::rename(&tmp, &img_path);
+                            let _ = std::fs::write(&mime_path, ct.as_bytes());
+                        }
+                        return write_bytes_response(
+                            &mut stream,
+                            "200 OK",
+                            &ct,
+                            &bytes,
+                            "Cache-Control: public, max-age=2592000\r\n",
+                            allowed_origin,
+                        )
+                        .await;
+                    }
+                }
+                return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Empty or oversized image", "", allowed_origin).await;
+            }
+            _ => {
+                return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Upstream thumb error", "", allowed_origin).await;
+            }
+        }
+    }
+
+    if path_only == "/luminary-avatar/duan-yongping.jpg" {
+        return write_bytes_response(
+            &mut stream,
+            "200 OK",
+            "image/jpeg",
+            LUMINARY_AVATAR_DYP,
+            "Cache-Control: public, max-age=604800\r\n",
+            allowed_origin,
+        )
+        .await;
+    }
+    if path_only == "/luminary-avatar/zhang-yiming.jpg" {
+        return write_bytes_response(
+            &mut stream,
+            "200 OK",
+            "image/jpeg",
+            LUMINARY_AVATAR_ZYM,
+            "Cache-Control: public, max-age=604800\r\n",
+            allowed_origin,
+        )
+        .await;
+    }
+
     if path_only == "/img-proxy" {
         let tok = parse_query_param(query, "token").unwrap_or_default();
         if tok != expected_token {
@@ -1739,6 +1929,10 @@ mod tests {
         assert_eq!(
             allowed_proxy_referer("https://avatars.githubusercontent.com/u/1?v=4"),
             Some("https://github.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://img1.doubanio.com/view/subject/l/public/s34000000.jpg"),
+            Some("https://book.douban.com/")
         );
         assert_eq!(
             allowed_proxy_referer("https://cdn.v2ex.co/avatar/1.png"),
@@ -2035,6 +2229,73 @@ mod tests {
         assert!(evil.starts_with("HTTP/1.1 403 Forbidden\r\n"));
         assert!(rebind.starts_with("HTTP/1.1 403 Forbidden\r\n"));
         assert!(cross_site.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+    }
+
+    #[test]
+    fn luminary_avatar_and_thumb_routes_return_valid_http_headers_and_jpeg_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Mutex::new(BookDb::open(&dir.path().join("books.db"), dir.path()).unwrap()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let srv = BookAssetServer::start(&rt, Arc::clone(&db), dir.path().to_path_buf()).unwrap();
+
+        let unlisted = "https://unlisted.example.com/cover.jpg";
+        assert_eq!(srv.cached_thumb_url(unlisted), unlisted);
+        assert!(srv.cached_thumb_url("https://covers.openlibrary.org/b/id/1-L.jpg").contains("/luminary-thumb?"));
+        assert!(srv.cached_thumb_url("https://i.ytimg.com/vi/abc/hqdefault.jpg").contains("/luminary-thumb?"));
+
+        let unique_thumb = format!("https://i.ytimg.com/vi/sip_test_{}/hqdefault.jpg", std::process::id());
+        let fake_jpeg = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0xFF, 0xD9];
+        let cache_dir = std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join("Library/Caches/sip-luminary-thumbs"))
+            .unwrap_or_else(|| std::env::temp_dir().join("sip-luminary-thumbs"));
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let key = crate::book_db::sha256_bytes(unique_thumb.as_bytes());
+        let short = &key[..24.min(key.len())];
+        let img_path = cache_dir.join(format!("{short}.img"));
+        let mime_path = cache_dir.join(format!("{short}.mime"));
+        std::fs::write(&img_path, &fake_jpeg).unwrap();
+        std::fs::write(&mime_path, b"image/jpeg").unwrap();
+
+        let dyp_url = srv.luminary_avatar_url("duan-yongping.jpg");
+        let zym_url = srv.luminary_avatar_url("zhang-yiming.jpg");
+        let thumb_url = srv.cached_thumb_url(&unique_thumb);
+
+        let res = rt.block_on(async {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let fetch = |u: String| {
+                let c = client.clone();
+                async move {
+                    let r = c.get(&u).send().await.unwrap();
+                    let status = r.status();
+                    let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                    let cc = r.headers().get("cache-control").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                    let body = r.bytes().await.unwrap().to_vec();
+                    (status, ct, cc, body)
+                }
+            };
+            (fetch(dyp_url).await, fetch(zym_url).await, fetch(thumb_url).await)
+        });
+
+        let _ = std::fs::remove_file(&img_path);
+        let _ = std::fs::remove_file(&mime_path);
+
+        let (dyp, zym, th) = res;
+        assert_eq!(dyp.0, reqwest::StatusCode::OK);
+        assert_eq!(dyp.1, "image/jpeg");
+        assert_eq!(dyp.2, "public, max-age=604800");
+        assert!(dyp.3.starts_with(&[0xFF, 0xD8, 0xFF]));
+        assert_eq!(dyp.3, LUMINARY_AVATAR_DYP);
+
+        assert_eq!(zym.0, reqwest::StatusCode::OK);
+        assert_eq!(zym.1, "image/jpeg");
+        assert_eq!(zym.2, "public, max-age=604800");
+        assert!(zym.3.starts_with(&[0xFF, 0xD8, 0xFF]));
+        assert_eq!(zym.3, LUMINARY_AVATAR_ZYM);
+
+        assert_eq!(th.0, reqwest::StatusCode::OK);
+        assert_eq!(th.1, "image/jpeg");
+        assert_eq!(th.2, "public, max-age=2592000");
+        assert_eq!(th.3, fake_jpeg);
     }
 
     #[test]

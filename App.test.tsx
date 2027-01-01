@@ -196,7 +196,7 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa Podcast Captions, Draggable
   expect(app.shows("text:本机模型库")).toBe(false);
   await app.press("id:settings-tab-tts");
   await app.waitFor("text:朗读引擎");
-  expect(app.shows("text:试听朗读")).toBe(true);
+  expect(app.shows("text:· 点击音色即可试听")).toBe(true);
 
   await app.press("id:settings-nav-social");
   await app.waitFor("id:social-settings-card");

@@ -711,6 +711,8 @@ fn extract_inline_highlights(
             external_id: ext_id,
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         });
     }
     out
@@ -1749,6 +1751,8 @@ mod tests {
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         };
         let out = apply_non_destructive_writeback(raw, &art, &[hl]);
         assert!(out.contains("custom_field: keep_me"));

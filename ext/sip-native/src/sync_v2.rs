@@ -188,6 +188,8 @@ async fn ensure_v2_dirs(client: &SyncTransport, device_id: &str) -> Result<()> {
     client.ensure_dir(V2_TRANSCRIPTS_DIR).await?;
     client.ensure_dir(V2_CLIPS_DIR).await?;
     client.ensure_dir(V2_MEDIA_DIR).await?;
+    client.ensure_dir(V2_EPISODE_ARTIFACTS_DIR).await?;
+    client.ensure_dir(V2_ARTICLE_ARTIFACTS_DIR).await?;
     Ok(())
 }
 
@@ -448,9 +450,24 @@ fn parse_anchor_json(raw: &str) -> Option<CrossEngineBookAnchor> {
     serde_json::from_str::<CrossEngineBookAnchor>(trimmed).ok()
 }
 
-fn map_episode_key(ep: &media_model::Episode) -> Option<String> {
-    canonical_episode_key(
+pub(crate) fn map_episode_key(ep: &media_model::Episode) -> Option<String> {
+    episode_key_from_parts(
         ep.audio_url.as_deref(),
+        ep.link.as_deref(),
+        if ep.guid.trim().is_empty() {
+            None
+        } else {
+            Some(ep.guid.as_str())
+        },
+        ep.video_id.as_deref(),
+        ep.content_hash.as_deref(),
+    )
+}
+
+pub(crate) fn map_episode_key_aliases(ep: &media_model::Episode) -> Vec<String> {
+    episode_key_aliases(
+        ep.audio_url.as_deref(),
+        ep.link.as_deref(),
         if ep.guid.trim().is_empty() {
             None
         } else {
@@ -472,7 +489,7 @@ pub async fn run_sync_v2(
     let scopes = &cfg.scopes;
     if ![scopes.books, scopes.subscriptions, scopes.media_shows, scopes.reading_state,
         scopes.highlights, scopes.vocab, scopes.transcripts, scopes.clips,
-        scopes.memory, scopes.settings, scopes.ai_config, scopes.api_keys].contains(&true) {
+        scopes.memory, scopes.settings, scopes.ai_config, scopes.api_keys, scopes.quick_prompts].contains(&true) {
         return Ok(SyncV2Report::default());
     }
     let ts = now_ms();
@@ -487,10 +504,16 @@ pub async fn run_sync_v2(
         ensure_v2_dirs(client, &device_id).await?;
         own_hashes.insert("__media_dir_v1__".to_string(), "1".to_string());
         own_hashes.insert("__content_dirs_v1__".to_string(), "1".to_string());
+        own_hashes.insert("__v21_artifact_dirs__".to_string(), "1".to_string());
     } else {
         if !own_hashes.contains_key("__media_dir_v1__") {
             client.ensure_dir(V2_MEDIA_DIR).await?;
             own_hashes.insert("__media_dir_v1__".to_string(), "1".to_string());
+        }
+        if !own_hashes.contains_key("__v21_artifact_dirs__") {
+            client.ensure_dir(V2_EPISODE_ARTIFACTS_DIR).await?;
+            client.ensure_dir(V2_ARTICLE_ARTIFACTS_DIR).await?;
+            own_hashes.insert("__v21_artifact_dirs__".to_string(), "1".to_string());
         }
         if (scopes.transcripts || scopes.clips) && !own_hashes.contains_key("__content_dirs_v1__") {
             if scopes.transcripts {
@@ -648,6 +671,33 @@ pub async fn run_sync_v2(
         any_pushed |= pushed_items;
     }
 
+    // 2.5 Pinned Items (Zero-Eviction Favorites / Single Media / Clips / X Bookmarks / Highlight Parents)
+    if scopes.subscriptions
+        || scopes.media_shows
+        || scopes.reading_state
+        || scopes.highlights
+        || scopes.clips
+        || scopes.transcripts
+    {
+        let pushed = sync_v2_pinned_items(
+            state,
+            client,
+            &device_id,
+            &mut clock,
+            &peer_manifests,
+            &peer_marks,
+            &mut own_hashes,
+            &mut own_manifest,
+            &mut pending,
+            &mut peer_mismatch,
+            ts,
+            force_scan,
+            &mut report,
+        )
+        .await?;
+        any_pushed |= pushed;
+    }
+
     // 3. Reading & Playback State
     if scopes.reading_state {
         let pushed = sync_v2_reading_state(
@@ -754,6 +804,46 @@ pub async fn run_sync_v2(
         any_pushed |= pushed;
     }
 
+    // 7.5 Episode & Article AI Artifacts (Podcasts, Videos & Articles)
+    if scopes.transcripts || scopes.reading_state || scopes.highlights {
+        let pushed = sync_v2_episode_artifacts(
+            state,
+            client,
+            &device_id,
+            &mut clock,
+            &peer_manifests,
+            &peer_marks,
+            &mut own_hashes,
+            &mut own_manifest,
+            &mut pending,
+            &mut peer_mismatch,
+            ts,
+            force_scan,
+            &mut report,
+        )
+        .await?;
+        any_pushed |= pushed;
+    }
+    if scopes.transcripts || scopes.reading_state || scopes.highlights || scopes.clips {
+        let pushed = sync_v2_article_artifacts(
+            state,
+            client,
+            &device_id,
+            &mut clock,
+            &peer_manifests,
+            &peer_marks,
+            &mut own_hashes,
+            &mut own_manifest,
+            &mut pending,
+            &mut peer_mismatch,
+            ts,
+            force_scan,
+            &mut report,
+        )
+        .await?;
+        any_pushed |= pushed;
+    }
+
     // 8. AI Reading Memory
     if scopes.memory {
         let pushed = sync_v2_memory(
@@ -775,8 +865,8 @@ pub async fn run_sync_v2(
         any_pushed |= pushed;
     }
 
-    // 9. Settings, Non-Local AI Config & API Keys
-    if scopes.settings || scopes.ai_config || scopes.api_keys {
+    // 9. Settings, Non-Local AI Config, API Keys & Quick Prompts
+    if scopes.settings || scopes.ai_config || scopes.api_keys || scopes.quick_prompts {
         let pushed = sync_v2_settings(
             state,
             client,
@@ -791,6 +881,7 @@ pub async fn run_sync_v2(
             scopes.settings,
             scopes.ai_config,
             scopes.api_keys,
+            scopes.quick_prompts,
             ts,
             force_scan,
             &mut report,
@@ -892,7 +983,10 @@ use subscriptions::sync_v2_subscriptions;
 mod reading;
 use reading::{sync_v2_reading_state, highlight_item_to_synced, save_synced_highlight, sync_v2_highlights, sync_v2_vocab};
 mod content;
-use content::{sync_v2_transcripts, sync_v2_clips, sync_v2_feed_items};
+use content::{
+    sync_v2_article_artifacts, sync_v2_clips, sync_v2_episode_artifacts, sync_v2_feed_items,
+    sync_v2_pinned_items, sync_v2_transcripts,
+};
 mod settings;
 use settings::{sync_v2_memory, sync_v2_settings};
 mod keys;

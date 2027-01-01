@@ -1,6 +1,6 @@
 /**
- * [INPUT]: APP_VERSION 提供实际构建版本。Linux 端区分 GStreamer 元件列表与插件文件探测。depends on state::SipState, book_webdav::load_config, mcp_server::get_mcp_info, capabilities::all_capabilities, subcast_core::{net::effective_proxy, settings}, assets/assets-manifest.json
- * [OUTPUT]: MCP 明细只汇总本次进程的匿名计数。exports SipErrorCode, DiagnosticCheck, DiagnosticsReport, LinuxGstreamerProbe, evaluate_linux_gstreamer_codecs, evaluate_media_toolchain, verify_embedded_asset_manifest, run_diagnostics, format_diagnostics_markdown
+ * [INPUT]: APP_VERSION 提供实际构建版本。Linux 端区分 GStreamer 元件列表与插件文件探测。macOS 端读取 macos_install 的磁盘镜像运行检测。depends on state::SipState, book_webdav::load_config, mcp_server::get_mcp_info, capabilities::all_capabilities, subcast_core::{net::effective_proxy, settings}, assets/assets-manifest.json
+ * [OUTPUT]: MCP 明细只汇总本次进程的匿名计数。exports SipErrorCode, DiagnosticCheck, DiagnosticsReport, LinuxGstreamerProbe, evaluate_linux_gstreamer_codecs, evaluate_media_toolchain, evaluate_windows_updater, evaluate_macos_install, verify_embedded_asset_manifest, run_diagnostics, format_diagnostics_markdown
  * [POS]: Structured error taxonomy and zero-leak local doctor diagnostics for Sip (DB, bundled assets manifest, MCP server, sync, AI readiness, network proxy, media extraction toolchain, and Linux GStreamer codecs)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -362,6 +362,48 @@ pub(crate) fn evaluate_windows_updater(result: Result<(), String>) -> Diagnostic
     }
 }
 
+pub(crate) fn evaluate_macos_install(
+    status: &crate::macos_install::MacosInstallStatus,
+) -> DiagnosticCheck {
+    if !status.needs_move {
+        return DiagnosticCheck {
+            id: "macos_install".into(),
+            label: "macOS 应用安装位置".into(),
+            status: "ok".into(),
+            code: None,
+            summary: "应用运行在可写安装位置，支持应用内更新与正常推出磁盘镜像".into(),
+            detail: "未检测到从只读 DMG 镜像或 AppTranslocation 临时路径运行。".into(),
+        };
+    }
+    let summary = match status.reason {
+        Some(crate::macos_install::InstallIssueReason::DiskImage) => {
+            "应用正在从安装磁盘镜像运行，磁盘无法推出且无法执行应用内更新"
+        }
+        Some(crate::macos_install::InstallIssueReason::Translocated) => {
+            "应用正在从系统临时隔离路径运行，无法执行应用内更新"
+        }
+        Some(crate::macos_install::InstallIssueReason::ReadOnly) | None => {
+            "应用运行在只读位置，无法执行应用内更新"
+        }
+    };
+    let mut detail = format!(
+        "当前路径：{}；建议移至 {}。",
+        status.app_path.as_deref().unwrap_or("未知"),
+        status.target_path.as_deref().unwrap_or("/Applications/Sip.app")
+    );
+    if let Some(existing) = status.existing_target_version.as_deref() {
+        detail.push_str(&format!("目标位置当前版本为 v{existing}。"));
+    }
+    DiagnosticCheck {
+        id: "macos_install".into(),
+        label: "macOS 应用安装位置".into(),
+        status: "warn".into(),
+        code: None,
+        summary: summary.into(),
+        detail,
+    }
+}
+
 pub fn run_diagnostics(state: &SipState) -> DiagnosticsReport {
     let mut checks = Vec::with_capacity(8);
 
@@ -550,6 +592,14 @@ pub fn run_diagnostics(state: &SipState) -> DiagnosticsReport {
     {
         checks.push(evaluate_windows_updater(
             crate::desktop_release::diagnose_windows_replace(state),
+        ));
+    }
+
+    // 8. macOS disk image / read-only install location check
+    #[cfg(target_os = "macos")]
+    {
+        checks.push(evaluate_macos_install(
+            &crate::macos_install::inspect_current_install(),
         ));
     }
 
@@ -819,6 +869,30 @@ libav:  avdec_aac: AAC decoder
         assert_eq!(warn.code, None);
         assert_eq!(warn.summary, "当前安装目录不支持应用内自动更新");
         assert!(warn.detail.contains("笔记.txt"));
+    }
+
+    #[test]
+    fn macos_install_diagnostic_reports_ok_and_warn() {
+        let ok = evaluate_macos_install(&crate::macos_install::MacosInstallStatus::ok());
+        assert_eq!(ok.id, "macos_install");
+        assert_eq!(ok.status, "ok");
+
+        let warn = evaluate_macos_install(&crate::macos_install::MacosInstallStatus {
+            needs_move: true,
+            reason: Some(crate::macos_install::InstallIssueReason::DiskImage),
+            app_path: Some("/Volumes/Sip/Sip.app".into()),
+            target_path: Some("/Applications/Sip.app".into()),
+            target_dir: Some("/Applications".into()),
+            volume_path: Some("/Volumes/Sip".into()),
+            current_version: Some("0.5.15".into()),
+            existing_target_version: Some("0.2.0".into()),
+            can_auto_move: true,
+        });
+        assert_eq!(warn.id, "macos_install");
+        assert_eq!(warn.status, "warn");
+        assert!(warn.summary.contains("磁盘"));
+        assert!(warn.detail.contains("/Volumes/Sip/Sip.app"));
+        assert!(warn.detail.contains("v0.2.0"));
     }
 
     #[test]

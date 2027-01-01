@@ -254,6 +254,7 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
   const pdfViewMode = signal<"original" | "split" | "reflow" | "translation">("original");
   const layoutModelBusy = signal(false);
   const exportingAnnotatedPdf = signal(false);
+  const savingBookAs = signal(false);
   const smartCandidates = signal<SmartAnnotationCandidate[]>([]);
   const smartAnnotBusy = signal(false);
   const smartAnnotIntensity = signal<"concise" | "standard" | "detailed">("standard");
@@ -612,6 +613,10 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
 
   const detail = computed(() => activeBookDetail());
   const book = computed(() => detail()?.book ?? null);
+  const canSaveBookAs = computed(() => {
+    const b = book();
+    return Boolean(b && b.format.toLowerCase() !== "legado" && (b.filePath || b.remotePath));
+  });
   const bookTtsOwner = computed(() => {
     const id = book()?.id;
     return id ? `book:${id}` : "";
@@ -1953,6 +1958,46 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
       await acceptSmartCandidate(c);
     }
     notify(`已全部采纳 ${list.length} 条标重点候选`);
+  }
+
+  async function saveBookFileAs() {
+    const b = book();
+    if (!b || savingBookAs()) return;
+    const rawExtSource = (b.fileName || b.filePath || "").split(".").pop()?.trim().toLowerCase() || "";
+    const ext = (rawExtSource && rawExtSource.length <= 6 ? rawExtSource : b.format || "pdf")
+      .toLowerCase()
+      .replace(/^\./, "");
+    const safeBase = (b.title || b.fileName || "Sip-Book")
+      .replace(/[\/\\:*?"<>|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80)
+      .replace(/\.+$/, "");
+    const suffix = `.${ext}`;
+    const stem = safeBase.toLowerCase().endsWith(suffix)
+      ? safeBase.slice(0, -suffix.length).trim()
+      : safeBase;
+    const defaultName = `${stem || "Sip-Book"}${suffix}`;
+    let picked: { path: string | null };
+    try {
+      picked = await sipApi.pickSaveFile({
+        prompt: t("moreMenu.saveAsPrompt"),
+        defaultName,
+      });
+    } catch (e) {
+      notify(t("moreMenu.saveAsFailed", { error: String(e).replace(/^Error:\s*/i, "") }), "error");
+      return;
+    }
+    if (!picked?.path) return;
+    savingBookAs.set(true);
+    try {
+      const res = await sipApi.saveBookAs(b.id, picked.path);
+      notifyFileSaved(t("moreMenu.saveAsDone", { path: res.path }), res.path);
+    } catch (e) {
+      notify(t("moreMenu.saveAsFailed", { error: String(e).replace(/^Error:\s*/i, "") }), "error");
+    } finally {
+      savingBookAs.set(false);
+    }
   }
 
   async function exportBookNoteToFolder() {
@@ -3492,6 +3537,18 @@ export function BookReaderWorkspace(props: { canvasComponent?: (props: WebViewPr
                     />
                   )}
                 </Each>
+                <If when={canSaveBookAs()}>
+                  <MoreMenuItem
+                    icon={Download}
+                    testID="book-overflow-save-as"
+                    busy={savingBookAs}
+                    label={() => t(savingBookAs() ? "moreMenu.saveAsBusy" : "moreMenu.saveAs")}
+                    onPress={() => {
+                      overflowOpen.set(false);
+                      void saveBookFileAs();
+                    }}
+                  />
+                </If>
                 <If when={isPdf()}>
                   <MoreMenuDivider />
                   <MoreMenuItem icon={Eye}

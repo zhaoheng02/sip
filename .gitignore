@@ -32,3 +32,4 @@ extensions/sip-extension/.dev-cache/
 extensions/sip-extension/.tsbuildinfo
 
 .wrangler/
+scripts/luminary-forge/dist/

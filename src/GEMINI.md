@@ -6,9 +6,10 @@ shelfPlan.ts: 按稳定书号管理书单、想读和撤销。保留多选与原
 shelfDesk.tsx: 以虚拟列表展示书单和来源。支持跨范围查找、版本确认、单层选书顶栏、实心选中标、筛选胶囊与居中命令胶囊。
 shelfHost.tsx: 从 bookStore 读取摘要并补充 tint/onButton/button 语义色与 bottomInset。核对书号和可读性后关联本地版本。
 utils/bookAdvice.ts: 按主题与范围选书。匹配原句编号。追问沿用上轮顺序。
+utils/macosInstall.ts: 提供 macOS 磁盘镜像/AppTranslocation/只读运行提示触发条件、文案键映射与目标版本替换判定纯函数。
 utils/highlightOverlap.ts: 按选区锚点识别已有划线。区分同文不同位置。
 utils/sipUi.ts: 解析和校验对话中的交互卡片。分离完整数据与流式片段。
-types.ts: 插件清单和目录条目共享 icon。本机朗读模型附带安装状态与字节数。区分 NeuTTS 下载副本、运行库支持和预设就绪。 声明模型官方地址与朗读密钥来源。声明字幕、剪藏和模型配置的可选同步范围。外部书目可附本机书号。声明快捷提示词同步范围。声明小歪线索、全文分析范围、协作报告和私密会话编号。声明阅读列表和书页授权范围。声明听读回执、授权与待查看问答。声明记忆回执、检索结果与版本。AssistantSessions 约定当前会话和其他对话标题。约定书库插件、传书、PDF 批注与术语类型。资料卡携带可选原句和起播秒数。学习回顾与主动提醒独立配置。区分普通消息和本轮输入预测。区分本地未读笔记和网页剪藏。导读和对读用各自的文章编号和原句定位。出处保留答题时的前后文。练习按划线或词条关联例句、译文、批注和作答。推荐条目和选读卡共用原因编号和原始主题。定义主动建议和限时选读的原句、学习建议、助理消息、多处例句与剪藏定位。区分音频和视频的字幕开关。PdfFonts 约定本次 A4 导出的字体。简报携带待补译数量。定义 `ClipsMixedItem`、`mode: "clips"` 与 `collection: "imported"` 支持「剪藏与导入」三栏混排。定义下载能力、选项、字幕样本和实测进度。MediaEpisode 携带单集收藏标记。MediaEpisode 将命中译名和频道别名分开。日报新建和重绘分别用 creativeHint 与 reuseAction.creativeHint 传递本次风格。定义 `SidebarSortMode` 与 `sidebarExpandedFolders`、本机字体条目（`SystemFontEntry`）、可扩展社交平台连接器（`SocialPlatformSpec`）、Hacker News 双轨结构（`HnMeta`、`HnDiscussionBundle`、`HnTopicId`、`hnOrigin`/`hnSourceMode`）、视频与外链卡片（`SocialVideoMeta`、`SocialLinkCard`）、双语排印模式/顺序/样式（`BilingualDisplayMode`、`BilingualOrder`、`BilingualStyle`、`autoBilingual`）、跨模态学习统计与开关偏好、`PersonalFeed` 入库时间与内容活跃度字段。EpisodeDetail 引用 study 的章节、校准和离线音频路径。 单集详情携带上一版标识。定义 Sip 独立的转写偏好、节目倍速与朗读语速。 定义阅读、媒体、文件夹、书架、学习和设置的 IPC 数据结构。
+types.ts: 插件清单和目录条目共享 icon。提供朗读模型目录、安装状态与 NeuTTS 缓存字节数。区分 NeuTTS 下载副本、运行库支持和预设就绪。 声明模型官方地址与朗读密钥来源。声明字幕、剪藏和模型配置的可选同步范围。外部书目可附本机书号。声明快捷提示词同步范围。声明小歪线索、全文分析范围、协作报告和私密会话编号。声明阅读列表和书页授权范围。声明听读回执、授权与待查看问答。声明记忆回执、检索结果与版本。AssistantSessions 约定当前会话和其他对话标题。约定书库插件、传书、PDF 批注与术语类型。资料卡携带可选原句和起播秒数。学习回顾与主动提醒独立配置。区分普通消息和本轮输入预测。区分本地未读笔记和网页剪藏。导读和对读用各自的文章编号和原句定位。出处保留答题时的前后文。练习按划线或词条关联例句、译文、批注和作答。推荐条目和选读卡共用原因编号和原始主题。定义主动建议和限时选读的原句、学习建议、助理消息、多处例句与剪藏定位。区分音频和视频的字幕开关。PdfFonts 约定本次 A4 导出的字体。简报携带待补译数量。定义 `ClipsMixedItem`、`mode: "clips"` 与 `collection: "imported"` 支持「剪藏与导入」三栏混排。定义下载能力、选项、字幕样本和实测进度。MediaEpisode 携带单集收藏标记。MediaEpisode 将命中译名和频道别名分开。日报新建和重绘分别用 creativeHint 与 reuseAction.creativeHint 传递本次风格。定义 `SidebarSortMode` 与 `sidebarExpandedFolders`、本机字体条目（`SystemFontEntry`）、可扩展社交平台连接器（`SocialPlatformSpec`）、Hacker News 双轨结构（`HnMeta`、`HnDiscussionBundle`、`HnTopicId`、`hnOrigin`/`hnSourceMode`）、视频与外链卡片（`SocialVideoMeta`、`SocialLinkCard`）、双语排印模式/顺序/样式（`BilingualDisplayMode`、`BilingualOrder`、`BilingualStyle`、`autoBilingual`）、跨模态学习统计与开关偏好、`PersonalFeed` 入库时间与内容活跃度字段。EpisodeDetail 引用 study 的章节、校准和离线音频路径。 单集详情携带上一版标识。定义 Sip 独立的转写偏好、节目倍速与朗读语速。 定义阅读、媒体、文件夹、书架、学习和设置的 IPC 数据结构。
 api/client.ts: 按版本查询单集的实时字幕。小歪按编号和标题请求全文。提供桌面独占的 Safari 启用状态和设置入口。成功写入后通知图标挑战。助理会话切换和图片写入传递会话编号。查询 Pinterest 作者与画板。调用传书、书库和 PDF 批注接口。传递本轮图片编号和创作意图。查询 Pinterest 会话与画板，按域退出。听写绑定原生录音编号。主动消息传递语言。请求可选的输入预测。助理追问重试区分学习轮次和输出流。约定同主题选读、助理动作和原句反馈、按划线编号回到原文和前后台的剪藏轮询。简报可只读本机译文。previewCatalogFont 下载指定开源字体。addCatalogFont 将预览加入导入列表。发现目录按偏移复用分页接口。按播放位置查询单集画质、字幕选项和预览样本。getSavedCounts 分列站内收藏。listEpisodes 按 onlyFavorites 筛选。换篇传递 issueDate。封装 SipEngine 请求。提供 `reorderFolders`/`saveSubscriptionOrder` 侧栏分组与订阅手动排序接口、本机字体扫描（`listSystemFonts`）与自定义字体导入/移除接口（`importBookFont`、`deleteBookFont`）、动态搜索/预览/订阅（含即刻、Bluesky 连接测试与小红书单篇按需水合 `hydrateXhsArticle`）、批量恢复（`restorePersonalFeeds`）与批量标已读（`batchMarkSourcesRead`）、Hacker News 双轨接口（`fetchHnStories`/`fetchHnDiscussion`/`generateHnDiscussion`/`translateHnComments`）、全文抓取、段落批量双语对照翻译（`translateBilingualParagraphs`，附带文章标题与作者语境）、学习心跳与跨模态统计、本地订阅、选文翻译、查词、生词收藏、逐书同步和海报预览与保存。
 utils/assistantImage.ts: 识别省略主题的绘图追问。先取选文，再取当前会话最后一条完整回复。
 utils/assistantLinks.ts: 区分助理回答中的本地内容、订阅预览和外部链接，并在渲染期将原始 `.xml`/RSS/媒体/社交/外链改写为短 `sip://` 预览链接与可读悬停提示。
@@ -30,6 +31,7 @@ utils/articlePrefetch.ts: 停留 800ms 后预取后两篇正文、媒体和首�
 utils/hudPlacement.ts: 按 NSH 坐标选屏。根据屏幕可用区域定位桌面提示。
 utils/globalClipper.ts: 一次剪藏固定使用同一块屏幕。剪贴板全局快捷动作引擎（静默剪藏网页全文/音视频/文字闪念 `triggerGlobalClipboardClip` 与唤起直读 `triggerGlobalClipboardOpen`，默认仅启用 `⌥⌘O`，全分支提供应用内 Toast + 后台浮动 HUD + 系统通知点击直达的「查看」反馈）。
 utils/globalShortcuts.ts: 统一系统级全局快捷键注册中心（5 项核心全局动作，默认仅绑定 `⌥⌘O` 静默剪藏以规避冲突、其余留空按需录制；规范化与平台键帽格式化、GPUI macOS Option 键逆映射录制器、冲突检测与互换补丁、录制期间自动挂起 OS 热键）。
+utils/articleReadRange.ts: 按列表顺序获取指定文章上方的未读编号。
 utils/articleContextMenu.ts: 统一文章右键菜单构建器（阅读状态 / 原文与文件 / 工具与偏好 / 底部独立危险删除 4 组最佳实践结构，含原生 SF Symbols 与场景感知推荐噪声过滤）。
 utils/bilingual.ts: 剪藏地址按字符或括号组匹配。保留并排图片与图后链接。 支持 `html` 与 `markdown` 两种源格式切分与 `stripMarkdownToPlain`。translateArticleBatches 每批 10 段，首批单独请求，其余两路并行。切文后丢弃迟到结果并停止后续批次。导出 `bilingualToggleTick` 快捷键信号、`isPredominantlyForeignArticle` 全篇语种判定与标签感知的逐行/逐段非中文自然语言切分（严禁切破跨行 HTML 标签或混入 CSS/属性碎片），并提供降级双语 HTML 合成，供 `BilingualArticleBody`、`ArticleReader` 与 `SipShell` 共用。
 utils/pdfTranslationQueue.ts: PDF 双轨渐进翻译调度器（cache 自动回显、fast 初译与 AI 精翻并行分批、视口优先、有限并发、取消及手动翻译抢占下一页静默预译）。
@@ -66,7 +68,7 @@ utils/useChatImageGen.ts: 读图方案跳过正文拼接。文章、音视频与
 utils/updater.ts: 按开关、安装权限和跳过记录决定下载。合并分片回调。Windows 检查签名正式版。独立目录支持后台下载与退出安装。统一更新决策、Beta 频道解析（`defaultBetaChannel`/`resolveUpdateChannel`）、传输速度/ETA 平滑测速器、版本跳过键、相对检查时间与分类错误诊断工具（原生内核更新优先于 TSX 增量热更、不吞网络/签名异常、实时字节/速率/ETA 进度、AbortError 识别与 GitHub Releases 兜底链接）。
 utils/appMenu.ts: 下载和准备安装各设置一次菜单。macOS 原生顶部菜单栏（`Menu.setApplicationMenu`），响应式联动 `updaterState()` 与界面语言提供「检查更新… / 下载进度 / 立即重启更新」，同时完整保留系统标准编辑与窗口角色快捷键。
 utils/threadLedger.ts: 对话与伴读按发送编号合并历史，保留已删除记录的边界。
-utils/whatsNew.ts: 0.5.15 说明音视频加速转写与播客日历、PDF 双轨渐进翻译、离线朗读管理、插件导出与缓存及豆包助理。0.5.14 说明市场、插件图标与论文库。0.5.11 说明播客站内试听。说明 Pokka Mini 按需下载。0.5.10 说明设备互通与离线朗读。播客说明包含官网时间稿和 B 站长视频续播。说明播放条语言菜单、朗读和自定义协议。同条说明荐书和依据回看。说明文章空格翻屏和 Mac 与 Windows 滚轮设置。0.5.9 增补想读、书单与版本关联。0.5.9 说明视频首播、原声与 Linux 诊断、朗读高亮、双语选读、小歪的全文与摘录分析、Markdown 回答、插画书单优先与公共书库联搜、伴读、接续、配色与菜单分组。0.5.8 说明 Safari 剪藏 X 的修复。0.5.7 说明内置 Safari、播客桌面字幕、可选来源、对读回跳与体验修复、Mac CLI 与 MCP。0.5.6 说明图标、会话、图解、订阅与剪藏。按运行版本筛选离线说明。0.5.5 的五条说明与三端候选共用词典顺序。
+utils/whatsNew.ts: 0.5.16 说明朗读模型导入、补齐与目录选择。0.5.15 说明音视频加速转写与播客日历、PDF 双轨渐进翻译、离线朗读管理、插件导出与缓存及豆包助理。0.5.14 说明市场、插件图标与论文库。0.5.11 说明播客站内试听。说明 Pokka Mini 按需下载。0.5.10 说明设备互通与离线朗读。播客说明包含官网时间稿和 B 站长视频续播。说明播放条语言菜单、朗读和自定义协议。同条说明荐书和依据回看。说明文章空格翻屏和 Mac 与 Windows 滚轮设置。0.5.9 增补想读、书单与版本关联。0.5.9 说明视频首播、原声与 Linux 诊断、朗读高亮、双语选读、小歪的全文与摘录分析、Markdown 回答、插画书单优先与公共书库联搜、伴读、接续、配色与菜单分组。0.5.8 说明 Safari 剪藏 X 的修复。0.5.7 说明内置 Safari、播客桌面字幕、可选来源、对读回跳与体验修复、Mac CLI 与 MCP。0.5.6 说明图标、会话、图解、订阅与剪藏。按运行版本筛选离线说明。0.5.5 的五条说明与三端候选共用词典顺序。
 utils/bookFields.ts: 从书架查询编译书名与作者条件。普通关键词沿用原逻辑。
 utils/publicBooks.ts: 提供公共目录地址。按站点选词。区分作品和文件标识。
 utils/bookEditions.ts: 按古腾堡书号取荐语和译名。折叠镜像。按本机、完整本与格式推荐版本。保留全部可选来源。
@@ -104,7 +106,7 @@ store/videoDownload.ts: 根据片源限定选项。切换行序、样本、字�
 utils/downloadProgress.ts: 统一下载浮窗与任务中心的阶段说明。绘制字幕时显示已完成句数。
 utils/kubaiIconsData.ts: 向 KubaiIcon 提供双色图标数据。
 utils/uiTypography.ts: 定义全局界面字体预设（现代精密 / 人文书房）、中英等宽字族栈（西文严格优先于中文且不插入 `-apple-system` 抢占中文）与字号缩放归一化。
-utils/speechPlan.ts: 与移动端共用数字读法、缩写词典和短句边界。
+utils/speechPlan.ts: Pokka 两种规格共用语种判断。与移动端共用数字读法、缩写词典和短句边界。
 utils/ttsText.ts: NeuTTS 和 M5 按短句分段。 双语按段号映射。M5 优先按标点拆成最多 62 字。清理朗读文本。按合成引擎分句。
 utils/highlightAnchor.ts: 同版正文按需构建折叠和宽松索引。生成选文锚点。原文修改后按位置和上下文重定位。
 utils/ttsController.ts: Pokka 首句无需等待第二句。各引擎只改合成副本。根据实测合成速度和倍速逐段预读 M5。用本机路径往返封装音频地址。协调文章、精读和书籍的语音播放。
@@ -114,7 +116,7 @@ utils/noteMarkdown.ts: 规范显示时的换行和项目符号，保留代码块
 utils/aiChatNotes.ts: 校验勾选消息身份。保存回执绑定原来源与会话。逐条保存保留失败项。AI 伴读微信式多选状态与笔记排版工具（过滤 `<think>`、压缩内置提示词、抓取 `[mm:ss]` 时间戳、单轮/合并/逐条保存格式）。
 utils/quickPrompts.ts: 默认列表与原生合并基线一致。按伴读场景读取常用提示词，含 `/笔记` 多选对话斜杠操作。
 utils/providerKeys.ts: 模型、转写与朗读共用官方密钥入口。区分豆包语音与方舟。
-utils/ttsCatalog.ts: 预设按本机模型隔离。未安装时回到系统朗读。首推已就绪的 NeuTTS，独立保存三个音色。 提供朗读推荐顺序、文档和双音色校验。保存双语选读与高亮开关。按移动版顺序列出五种 M5 音色。统一系统音色查询和旧引擎映射。按朗读配置提供模型和声音选项。
+utils/ttsCatalog.ts: Pokka 两种规格共用音色。预设按本机模型隔离。未安装时回到系统朗读。首推已就绪的 NeuTTS，独立保存三个音色。 提供朗读推荐顺序、文档和双音色校验。保存双语选读与高亮开关。按移动版顺序列出五种 M5 音色。统一系统音色查询和旧引擎映射。按朗读配置提供模型和声音选项。
 
 utils/readingLocator.ts - 原句和前后文定位段内偏移。重复命中不跳转。
 [PROTOCOL]: Update this header on change, then check AGENTS.md

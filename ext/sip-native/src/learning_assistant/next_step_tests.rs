@@ -105,6 +105,8 @@ fn next_step_ranks_real_signals_supports_recall_and_persists_snooze_skip_and_fee
             external_id: String::new(),
             color_updated_at: 0,
             range_updated_at: 0,
+            note_updated_at: 0,
+            quote_zh_updated_at: 0,
         })?;
 
     // 在读进度可用作候选。

@@ -17,6 +17,7 @@ import {
   prependRecentChoice,
   resolveActiveTtsProfile,
   systemVoices,
+  ttsPreviewKey,
   type TtsProfile,
 } from "./ttsCatalog";
 import {
@@ -225,7 +226,7 @@ const FIXED_RATE_TTS_ENGINES = new Set(["neutts", "m5", "deepseek", "qwen"]);
 
 export function ttsSupportsSpeedAbove2(engine: string, model?: string): boolean {
   if (FIXED_RATE_TTS_ENGINES.has(engine)) return false;
-  if (engine === "local" && model === "pokka") return false;
+  if (engine === "local" && (model === "pokka" || model === "pokka-full")) return false;
   return true;
 }
 
@@ -287,6 +288,7 @@ export class SipTtsController {
   private activeWindow: ActiveWindowState | null = null;
   private preloaded: PreloadedWindowState | null = null;
   private prefetchingWindowKey: string | null = null;
+  private prefetchTimer: ReturnType<typeof setTimeout> | null = null;
   private callbacks: TtsOwnerCallbacks | undefined;
   private progressKey: string | undefined;
   private fingerprint: string | undefined;
@@ -591,7 +593,15 @@ export class SipTtsController {
     return this.cache.has(this.cacheKey(profile, spokenText, this.playbackRatesFor(profile).synthRate));
   }
 
+  private clearPrefetchTimer(): void {
+    if (this.prefetchTimer !== null) {
+      clearTimeout(this.prefetchTimer);
+      this.prefetchTimer = null;
+    }
+  }
+
   private disposePreloaded(): void {
+    this.clearPrefetchTimer();
     const pre = this.preloaded;
     this.preloaded = null;
     this.prefetchingWindowKey = null;
@@ -631,7 +641,7 @@ export class SipTtsController {
     return SYSTEM_TTS_ENGINE === "macos" ? (preferEn ? "Samantha" : "Tingting") : "";
   }
 
-  private async synthesizeOne(profile: TtsProfile, text: string): Promise<string> {
+  private async synthesizeOne(profile: TtsProfile, text: string, prefetch = false): Promise<string> {
     const normalized = normalizeSpeechPronunciation(text, {
       isEnglishDocument: this.documentIsEnglish,
     });
@@ -659,10 +669,16 @@ export class SipTtsController {
         model: profile.engine === "m5" ? "0718f4d8-tn2" : profile.model,
         baseUrl: profile.baseUrl,
         resource: profile.resource,
+        ...(prefetch ? { prefetch: true } : {}),
       })
       .catch((err) => {
         if (!system || !resolvedVoice) throw err;
-        return sipApi.synthesizeBookTts({ engine: SYSTEM_TTS_ENGINE, text: spokenText, rate: synthRate });
+        return sipApi.synthesizeBookTts({
+          engine: SYSTEM_TTS_ENGINE,
+          text: spokenText,
+          rate: synthRate,
+          ...(prefetch ? { prefetch: true } : {}),
+        });
       })
       .then((res) => {
         if (profile.engine === "m5" && res.seconds && res.seconds > 0) {
@@ -686,9 +702,9 @@ export class SipTtsController {
     return promise;
   }
 
-  private async synthesizeWindow(profile: TtsProfile, texts: string[]): Promise<TtsWindowEntry> {
+  private async synthesizeWindow(profile: TtsProfile, texts: string[], prefetch = false): Promise<TtsWindowEntry> {
     if (texts.length === 1) {
-      const url = await this.synthesizeOne(profile, texts[0]);
+      const url = await this.synthesizeOne(profile, texts[0], prefetch);
       return { url, seconds: 0, spans: [{ index: 0, start: 0, end: 0 }] };
     }
     const spokenTexts = texts.map((t) => {
@@ -719,6 +735,7 @@ export class SipTtsController {
         model: profile.engine === "m5" ? "0718f4d8-tn2" : profile.model,
         baseUrl: profile.baseUrl,
         resource: profile.resource,
+        ...(prefetch ? { prefetch: true } : {}),
       })
       .then((res) => {
         if (profile.engine === "m5" && res.seconds && res.seconds > 0) {
@@ -792,55 +809,67 @@ export class SipTtsController {
       return;
     }
     if (this.prefetchingWindowKey === inflightKey) return;
+    this.clearPrefetchTimer();
     this.prefetchingWindowKey = inflightKey;
 
-    void this.synthesizeWindow(prof, range.texts)
-      .then((entry) => {
-        if (this.prefetchingWindowKey === inflightKey) {
-          this.prefetchingWindowKey = null;
-        }
-        if (gen !== this.generation || this.ownerId() === PREVIEW_OWNER_ID) return;
-        if (this.profileKey(this.profile()) !== profKey) return;
-        if (this.activeWindow && range.startIdx !== this.activeWindow.endIdx + 1) return;
-        if (
-          this.preloaded &&
-          this.preloaded.gen === gen &&
-          this.preloaded.startIdx === range.startIdx
-        ) {
-          return;
-        }
-        this.disposePreloaded();
-        const { playRate } = this.playbackRatesFor(prof);
-        const nextPlayer = new AudioPlayer(entry.url, { rate: playRate });
-        this.preloaded = {
-          gen,
-          startIdx: range.startIdx,
-          endIdx: range.endIdx,
-          spans: entry.spans,
-          url: entry.url,
-          profileKey: profKey,
-          player: nextPlayer,
-        };
-        // Short-dialogue lookahead for cloud engines: warm disk cache for one more sentence
-        if (!offline && range.texts[0] && range.texts[0].length < 40) {
-          let scan2 = range.endIdx + 1;
-          while (list[scan2]) {
-            const norm2 = normalizeSpeechPronunciation(list[scan2].text, {
-              isEnglishDocument: this.documentIsEnglish,
-            });
-            if (compileSpeech(norm2, activeEngineId).kind === "speak") break;
-            scan2++;
+    this.prefetchTimer = setTimeout(() => {
+      this.prefetchTimer = null;
+      if (gen !== this.generation || this.ownerId() === PREVIEW_OWNER_ID) {
+        if (this.prefetchingWindowKey === inflightKey) this.prefetchingWindowKey = null;
+        return;
+      }
+      if (this.profileKey(this.profile()) !== profKey) {
+        if (this.prefetchingWindowKey === inflightKey) this.prefetchingWindowKey = null;
+        return;
+      }
+      void this.synthesizeWindow(prof, range.texts, true)
+        .then((entry) => {
+          if (this.prefetchingWindowKey === inflightKey) {
+            this.prefetchingWindowKey = null;
           }
-          if (list[scan2]) {
-            void this.synthesizeOne(prof, list[scan2].text).catch(() => {});
+          if (gen !== this.generation || this.ownerId() === PREVIEW_OWNER_ID) return;
+          if (this.profileKey(this.profile()) !== profKey) return;
+          if (this.activeWindow && range.startIdx !== this.activeWindow.endIdx + 1) return;
+          if (
+            this.preloaded &&
+            this.preloaded.gen === gen &&
+            this.preloaded.startIdx === range.startIdx
+          ) {
+            return;
           }
-        }
-      })
-      .catch(() => {
-        if (this.prefetchingWindowKey === inflightKey) {
-          this.prefetchingWindowKey = null;
-        }
-      });
+          this.disposePreloaded();
+          const { playRate } = this.playbackRatesFor(prof);
+          const nextPlayer = new AudioPlayer(entry.url, { rate: playRate });
+          this.preloaded = {
+            gen,
+            startIdx: range.startIdx,
+            endIdx: range.endIdx,
+            spans: entry.spans,
+            url: entry.url,
+            profileKey: profKey,
+            player: nextPlayer,
+          };
+          // Short-dialogue lookahead for cloud engines: warm disk cache for one more sentence
+          if (!offline && range.texts[0] && range.texts[0].length < 40) {
+            let scan2 = range.endIdx + 1;
+            while (list[scan2]) {
+              const norm2 = normalizeSpeechPronunciation(list[scan2].text, {
+                isEnglishDocument: this.documentIsEnglish,
+              });
+              if (compileSpeech(norm2, activeEngineId).kind === "speak") break;
+              scan2++;
+            }
+            if (list[scan2]) {
+              void this.synthesizeOne(prof, list[scan2].text, true).catch(() => {});
+            }
+          }
+        })
+        .catch(() => {
+          if (this.prefetchingWindowKey === inflightKey) {
+            this.prefetchingWindowKey = null;
+          }
+        });
+    }, 550);
   }
 
   /**
@@ -1321,6 +1350,7 @@ export class SipTtsController {
     const s = this.state();
     if (s !== "playing" && s !== "loading") return;
     this.clearContinuationLoadTimer();
+    this.clearPrefetchTimer();
     this.stopProgressPolling();
     this.state.set("paused");
     this.player?.pause();
@@ -1427,12 +1457,14 @@ export class SipTtsController {
     const wasPaused = this.state() === "paused";
     const idx = this.index();
     this.generation++;
+    this.clearPrefetchTimer();
     this.releasePlayer();
     this.error.set(null);
     if (wasPaused) {
       this.deferred = true;
       this.state.set("paused");
     } else if (this.state() === "playing" || this.state() === "loading" || this.state() === "error") {
+      this.state.set("loading");
       void this.playCurrent(this.generation, { isFirstWindow: true });
     } else {
       this.index.set(idx);
@@ -1460,7 +1492,7 @@ export class SipTtsController {
    * and restores the previous session in paused state when finished or stopped.
    */
   startPreview(profile: TtsProfile, sampleText = "细品慢读，不离开书页，留下一条真正有用的笔记。"): void {
-    const previewKey = `${profile.engine}:${profile.voice}`;
+    const previewKey = ttsPreviewKey(profile);
     if (this.ownerId() === PREVIEW_OWNER_ID && this.previewingVoice() === previewKey && this.state() !== "ended") {
       this.stopPreview();
       return;
@@ -1494,6 +1526,39 @@ export class SipTtsController {
       rate: 1.0,
       profile,
     });
+  }
+
+  /**
+   * Unified whole-row interaction:
+   * - Clicking the currently previewing voice stops the preview (retaining the selected profile).
+   * - While actively reading aloud (or previewing over a running session), seamlessly switches live playback.
+   * - While paused/idle/ended/error, selects the profile and immediately starts a lossless sample preview.
+   */
+  selectAndAudition(profile: TtsProfile, sampleText: string): void {
+    const previewKey = ttsPreviewKey(profile);
+    if (this.ownerId() === PREVIEW_OWNER_ID && this.previewingVoice() === previewKey && this.state() !== "ended") {
+      this.stopPreview();
+      return;
+    }
+    const curOwner = this.ownerId();
+    const curState = this.state();
+    const liveReading =
+      (curOwner !== null && curOwner !== PREVIEW_OWNER_ID && (curState === "playing" || curState === "loading")) ||
+      (curOwner === PREVIEW_OWNER_ID && Boolean(this.savedForPreview?.wasRunning));
+    if (liveReading && curOwner !== PREVIEW_OWNER_ID) {
+      const cur = this.profile();
+      if (cur.engine === profile.engine && cur.voice === profile.voice && (cur.model ?? "") === (profile.model ?? "")) {
+        return;
+      }
+      this.applyProfile(profile);
+      return;
+    }
+    if (liveReading) {
+      this.applyProfile(profile);
+      return;
+    }
+    this.applyProfile(profile);
+    this.startPreview(profile, sampleText);
   }
 
   stopPreview(): void {
